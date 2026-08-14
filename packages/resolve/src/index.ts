@@ -1,0 +1,605 @@
+import type { GraphDb } from '@codegraph/core';
+
+/**
+ * Reference resolution.
+ *
+ * Everything runs in SQL, batched over a set of files. The working set is one
+ * batch of references plus indexed lookups, never the whole graph -- which is
+ * what makes multi-million-LOC repositories viable without moving the resolver
+ * to a native language. Prototype loads every node in the repository into memory and
+ * rebuilds six maps on *every* incremental index.
+ *
+ * The ladder, highest confidence first. Each step only touches rows still
+ * unresolved, so earlier steps win:
+ *
+ *   1.00  explicitly qualified in source (`\Foo\bar()`)
+ *   0.95  a binding in the enclosing scope chain (`use`, parameter type, `self`)
+ *   0.90  a receiver whose type is known
+ *   0.88  a member inherited from an ancestor class
+ *   0.80  declared in the same file, and the right kind of thing
+ *   0.70  declared in the same file
+ *   0.60  globally unique, and the right kind of thing
+ *   0.45  globally unique
+ *   0.25  ambiguous -- best candidate recorded, full candidate list in meta
+ *
+ * Nothing is ever silently dropped. A reference that resolves to nothing keeps
+ * its row at confidence 0, which is the queryable backlog showing where the
+ * language and framework packs are still blind.
+ */
+
+/** Guard against pathological or cyclic scope and inheritance chains. */
+const MAX_CHAIN_DEPTH = 64;
+/** An ambiguous name records at most this many candidates. */
+const MAX_AMBIGUOUS_CANDIDATES = 8;
+
+export interface ResolveOptions {
+  db: GraphDb;
+  /** Resolve only these files and everything depending on them. Omit for all. */
+  files?: readonly string[];
+  onProgress?: (phase: string) => void;
+}
+
+export interface ResolveReport {
+  filesResolved: number;
+  refsConsidered: number;
+  resolved: number;
+  unresolved: number;
+  ambiguous: number;
+  edges: number;
+  byConfidence: Record<string, number>;
+  seconds: number;
+}
+
+type Raw = GraphDb['db'];
+
+const ROLE_TO_EDGE: Record<string, string> = {
+  call: 'calls',
+  new: 'constructs',
+  extends: 'extends',
+  implements: 'implements',
+  'return-type': 'returns',
+  read: 'reads',
+  write: 'writes',
+};
+
+/**
+ * Apply a resolution pass.
+ *
+ * The candidate set is materialised before the UPDATE rather than left as a
+ * CTE. A CTE referenced twice -- once in the SET subquery and once in WHERE --
+ * is re-evaluated per updated row by SQLite, which measured 36.8s of a 40s
+ * resolve on WordPress core. Materialising it makes the same pass ~0.2s.
+ *
+ * `select` must yield columns (ref_id, sym).
+ */
+function applyPass(raw: Raw, select: string, confidence: number): void {
+  raw.exec(`DROP TABLE IF EXISTS _hit`);
+  raw.exec(`CREATE TEMP TABLE _hit AS ${select}`);
+  raw.exec(`CREATE UNIQUE INDEX _hit_ref ON _hit(ref_id)`);
+  raw.exec(`
+    UPDATE refs SET
+      resolved_symbol = (SELECT sym FROM _hit WHERE _hit.ref_id = refs.id),
+      confidence = ${confidence}
+    WHERE id IN (SELECT ref_id FROM _hit)
+  `);
+  raw.exec(`DROP TABLE IF EXISTS _hit`);
+}
+
+/** The same materialisation, for bindings (keyed by rowid). */
+function applyBindingPass(raw: Raw, select: string): void {
+  raw.exec(`DROP TABLE IF EXISTS _bhit`);
+  raw.exec(`CREATE TEMP TABLE _bhit AS ${select}`);
+  raw.exec(`CREATE UNIQUE INDEX _bhit_rid ON _bhit(rid)`);
+  raw.exec(`
+    UPDATE bindings SET target_symbol = (SELECT sym FROM _bhit WHERE _bhit.rid = bindings.rowid)
+    WHERE rowid IN (SELECT rid FROM _bhit)
+  `);
+  raw.exec(`DROP TABLE IF EXISTS _bhit`);
+}
+
+export function resolve(options: ResolveOptions): ResolveReport {
+  const started = performance.now();
+  const { db } = options;
+  const raw = db.db;
+  const progress = (phase: string) => options.onProgress?.(phase);
+
+  const report: ResolveReport = {
+    filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0,
+    ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
+  };
+
+  db.transaction(() => {
+    scopeToFiles(raw, options.files);
+    report.filesResolved = count(raw, `SELECT count(*) c FROM _target_files`);
+    report.refsConsidered = count(
+      raw, `SELECT count(*) c FROM refs WHERE file_id IN (SELECT file_id FROM _target_files)`,
+    );
+
+    progress('scope chains');
+    buildScopeTables(raw);
+
+    progress('symbol table');
+    buildSymbolTable(raw);
+
+    progress('bindings');
+    resolveBindings(raw);
+
+    progress('qualified names');
+    resolveQualified(raw);
+
+    progress('scope bindings');
+    resolveViaBindings(raw);
+
+    progress('typed receivers');
+    resolveTypedReceivers(raw);
+
+    // Type references must resolve before the hierarchy is built from them.
+    progress('type names');
+    resolveTypeNames(raw);
+
+    progress('inherited members');
+    buildAncestors(raw);
+    resolveInherited(raw);
+
+    resolveByName(raw, progress);
+
+    progress('ambiguous candidates');
+    report.ambiguous = recordAmbiguous(raw);
+
+    progress('edges');
+    buildEdges(raw);
+
+    progress('dependencies');
+    buildDeps(raw);
+
+    report.resolved = count(
+      raw,
+      `SELECT count(*) c FROM refs WHERE resolved_symbol IS NOT NULL
+        AND file_id IN (SELECT file_id FROM _target_files)`,
+    );
+    report.unresolved = report.refsConsidered - report.resolved;
+    report.edges = count(raw, `SELECT count(*) c FROM edges WHERE type != 'contains'`);
+    report.byConfidence = confidenceHistogram(raw);
+
+    dropTemp(raw);
+    db.setMeta('resolved_at', String(Date.now()));
+  });
+
+  report.seconds = (performance.now() - started) / 1000;
+  return report;
+}
+
+// ---------------------------------------------------------------------------
+
+/**
+ * Decide which files to resolve, and clear their prior results.
+ *
+ * A changed file invalidates its own references and those of every file that
+ * depended on it -- not the whole repository. This is the incrementality prototype
+ * never had: its "incremental" index deletes and rebuilds every non-containment
+ * edge on every run.
+ */
+function scopeToFiles(raw: Raw, files: readonly string[] | undefined): void {
+  raw.exec(`DROP TABLE IF EXISTS _target_files`);
+  raw.exec(`CREATE TEMP TABLE _target_files (file_id INTEGER PRIMARY KEY)`);
+
+  if (files && files.length > 0) {
+    const insert = raw.prepare(
+      `INSERT OR IGNORE INTO _target_files (file_id) SELECT id FROM files WHERE path = ?`,
+    );
+    for (const path of files) insert.run(path);
+    raw.exec(`
+      INSERT OR IGNORE INTO _target_files (file_id)
+      SELECT d.file_id FROM deps d JOIN _target_files t ON d.depends_on = t.file_id
+    `);
+  } else {
+    raw.exec(`INSERT INTO _target_files (file_id) SELECT id FROM files`);
+  }
+
+  raw.exec(`
+    UPDATE refs SET resolved_symbol = NULL, confidence = 0.0
+    WHERE file_id IN (SELECT file_id FROM _target_files)
+  `);
+  raw.exec(`DELETE FROM deps WHERE file_id IN (SELECT file_id FROM _target_files)`);
+  raw.exec(`
+    DELETE FROM edges WHERE type != 'contains' AND src IN (
+      SELECT s.id FROM symbols s JOIN _target_files t ON s.file_id = t.file_id
+    )
+  `);
+}
+
+function buildScopeTables(raw: Raw): void {
+  // Every reference paired with each scope enclosing it, nearest first.
+  raw.exec(`DROP TABLE IF EXISTS _chain`);
+  raw.exec(`
+    CREATE TEMP TABLE _chain AS
+    WITH RECURSIVE chain(ref_id, scope_id, depth) AS (
+      SELECT r.id, r.scope_id, 0
+        FROM refs r JOIN _target_files t ON r.file_id = t.file_id
+       WHERE r.scope_id IS NOT NULL
+      UNION ALL
+      SELECT c.ref_id, s.parent_id, c.depth + 1
+        FROM chain c JOIN scopes s ON s.id = c.scope_id
+       WHERE s.parent_id IS NOT NULL AND c.depth < ${MAX_CHAIN_DEPTH}
+    )
+    SELECT * FROM chain
+  `);
+  raw.exec(`CREATE INDEX _chain_ref ON _chain(ref_id, depth)`);
+  raw.exec(`CREATE INDEX _chain_scope ON _chain(scope_id)`);
+
+  // Every scope paired with its ancestors, for resolving bindings.
+  raw.exec(`DROP TABLE IF EXISTS _sc`);
+  raw.exec(`
+    CREATE TEMP TABLE _sc AS
+    WITH RECURSIVE up(scope_id, anc, depth) AS (
+      SELECT sc.id, sc.id, 0
+        FROM scopes sc JOIN _target_files t ON sc.file_id = t.file_id
+      UNION ALL
+      SELECT u.scope_id, s.parent_id, u.depth + 1
+        FROM up u JOIN scopes s ON s.id = u.anc
+       WHERE s.parent_id IS NOT NULL AND u.depth < ${MAX_CHAIN_DEPTH}
+    )
+    SELECT * FROM up
+  `);
+  raw.exec(`CREATE INDEX _sc_scope ON _sc(scope_id, depth)`);
+  raw.exec(`CREATE INDEX _sc_anc ON _sc(anc)`);
+
+  // Nearest enclosing scope that a symbol owns, so a reference can be
+  // attributed to the function it was written in.
+  raw.exec(`DROP TABLE IF EXISTS _scope_owner`);
+  raw.exec(`
+    CREATE TEMP TABLE _scope_owner AS
+    SELECT u.scope_id AS scope_id, sc.symbol_id AS symbol_id, MIN(u.depth) AS depth
+      FROM _sc u JOIN scopes sc ON sc.id = u.anc
+     WHERE sc.symbol_id IS NOT NULL
+     GROUP BY u.scope_id
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _owner_scope ON _scope_owner(scope_id)`);
+}
+
+/**
+ * Symbols classified by what their name denotes.
+ *
+ * Kind matters for precision: a bare `is_singular()` should prefer the global
+ * function over the same-named WP_Query method, and `new Foo` should prefer a
+ * class over a function. Matching on name alone picks arbitrarily.
+ */
+function buildSymbolTable(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _sym`);
+  raw.exec(`
+    CREATE TEMP TABLE _sym AS
+    SELECT id, file_id, name, qname,
+           CASE kind
+             WHEN 'function'  THEN 'function'
+             WHEN 'method'    THEN 'method'
+             WHEN 'class'     THEN 'type'
+             WHEN 'interface' THEN 'type'
+             WHEN 'trait'     THEN 'type'
+             ELSE 'member'
+           END AS klass
+      FROM symbols
+  `);
+  raw.exec(`CREATE INDEX _sym_name ON _sym(name, klass)`);
+  raw.exec(`CREATE INDEX _sym_file ON _sym(file_id, name, klass)`);
+  raw.exec(`CREATE INDEX _sym_qname ON _sym(qname)`);
+}
+
+/**
+ * Resolve what each binding points at.
+ *
+ * A parameter type is written as the source spells it -- `Service`, not
+ * `B\Service`. Resolving the binding itself first is what makes typed-receiver
+ * lookup correct; without it every typed receiver silently misses.
+ */
+function resolveBindings(raw: Raw): void {
+  raw.exec(`
+    UPDATE bindings SET target_symbol = (
+      SELECT s.id FROM symbols s WHERE s.qname = bindings.target_qname ORDER BY s.id LIMIT 1
+    )
+    WHERE target_symbol IS NULL AND target_qname IS NOT NULL
+      AND scope_id IN (SELECT scope_id FROM _sc)
+      AND EXISTS (SELECT 1 FROM symbols s WHERE s.qname = bindings.target_qname)
+  `);
+
+  // A bare type name resolved through a `use` binding in an enclosing scope.
+  applyBindingPass(raw, `
+    SELECT b.rowid AS rid, s.id AS sym, MIN(c.depth) AS d
+      FROM bindings b
+      JOIN _sc c      ON c.scope_id = b.scope_id
+      JOIN bindings u ON u.scope_id = c.anc AND u.local_name = b.target_qname
+      JOIN _sym s     ON s.qname = u.target_qname
+     WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
+       AND b.scope_id IN (SELECT scope_id FROM _sc)
+     GROUP BY b.rowid
+  `);
+
+  // Last resort: a globally unique type of that name.
+  applyBindingPass(raw, `
+    SELECT b.rowid AS rid, MIN(s.id) AS sym
+      FROM bindings b
+      JOIN _sym s ON s.name = b.target_qname AND s.klass = 'type'
+     WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
+       AND b.scope_id IN (SELECT scope_id FROM _sc)
+     GROUP BY b.rowid HAVING count(DISTINCT s.id) = 1
+  `);
+}
+
+function resolveQualified(raw: Raw): void {
+  applyPass(raw, `
+    SELECT r.id AS ref_id, MIN(s.id) AS sym
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN _sym s ON s.qname = json_extract(r.meta, '$.qualified')
+     WHERE r.resolved_symbol IS NULL AND json_extract(r.meta, '$.qualified') IS NOT NULL
+     GROUP BY r.id
+  `, 1.0);
+}
+
+/**
+ * A binding in the enclosing scope chain: `use Foo\Bar;` makes the bare name
+ * `Bar` mean `Foo\Bar` here and nowhere else. Prototype has no equivalent step,
+ * which is why `use` statements never resolve there.
+ */
+function resolveViaBindings(raw: Raw): void {
+  applyPass(raw, `
+    SELECT c.ref_id AS ref_id, s.id AS sym, MIN(c.depth) AS d
+      FROM _chain c
+      JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
+      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.name
+      JOIN _sym s     ON s.qname = b.target_qname
+     GROUP BY c.ref_id
+  `, 0.95);
+}
+
+/** `$this->run()`, `self::make()`, and any parameter with a type hint. */
+function resolveTypedReceivers(raw: Raw): void {
+  applyPass(raw, `
+    SELECT c.ref_id AS ref_id, s.id AS sym, MIN(c.depth) AS d
+      FROM _chain c
+      JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
+      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+      JOIN _sym bt    ON bt.id = b.target_symbol
+      JOIN _sym s     ON s.qname = bt.qname || '::' || r.name
+     GROUP BY c.ref_id
+  `, 0.90);
+}
+
+/**
+ * `class Child extends Base` in the same namespace has no `use` binding, so it
+ * only resolves by name. That has to happen before the hierarchy is built from
+ * these references, or _ancestors is empty and no inherited member resolves.
+ */
+function resolveTypeNames(raw: Raw): void {
+  const TYPE_ROLES = `('new','extends','implements','return-type')`;
+  applyPass(raw, `
+    SELECT r.id AS ref_id, MIN(s.id) AS sym
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN _sym s ON s.name = r.name AND s.klass = 'type' AND s.file_id = r.file_id
+     WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
+     GROUP BY r.id HAVING count(DISTINCT s.id) = 1
+  `, 0.60);
+
+  applyPass(raw, `
+    SELECT r.id AS ref_id, MIN(s.id) AS sym
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN _sym s ON s.name = r.name AND s.klass = 'type'
+     WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
+     GROUP BY r.id HAVING count(DISTINCT s.id) = 1
+  `, 0.55);
+}
+
+/** The class hierarchy, from resolved extends/implements references. */
+function buildAncestors(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _parent`);
+  raw.exec(`
+    CREATE TEMP TABLE _parent AS
+    SELECT DISTINCT owner.qname AS child, p.qname AS ancestor
+      FROM refs r
+      JOIN scopes sc  ON sc.id = r.scope_id
+      JOIN _sym owner ON owner.id = sc.symbol_id
+      JOIN _sym p     ON p.id = r.resolved_symbol
+     WHERE r.role IN ('extends','implements') AND r.resolved_symbol IS NOT NULL
+  `);
+  raw.exec(`CREATE INDEX _parent_child ON _parent(child)`);
+
+  raw.exec(`DROP TABLE IF EXISTS _ancestors`);
+  raw.exec(`
+    CREATE TEMP TABLE _ancestors AS
+    WITH RECURSIVE up(child, ancestor, depth) AS (
+      SELECT child, ancestor, 1 FROM _parent
+      UNION
+      SELECT u.child, p.ancestor, u.depth + 1
+        FROM up u JOIN _parent p ON p.child = u.ancestor
+       WHERE u.depth < ${MAX_CHAIN_DEPTH}
+    )
+    SELECT child, ancestor, MIN(depth) AS depth FROM up GROUP BY child, ancestor
+  `);
+  raw.exec(`CREATE INDEX _anc_child ON _ancestors(child, depth)`);
+}
+
+/** A member missing from the receiver's own class, found on an ancestor. */
+function resolveInherited(raw: Raw): void {
+  applyPass(raw, `
+    SELECT c.ref_id AS ref_id, s.id AS sym, MIN(a.depth) AS d
+      FROM _chain c
+      JOIN refs r       ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
+      JOIN bindings b   ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+      JOIN _sym bt      ON bt.id = b.target_symbol
+      JOIN _ancestors a ON a.child = bt.qname
+      JOIN _sym s       ON s.qname = a.ancestor || '::' || r.name
+     GROUP BY c.ref_id
+  `, 0.88);
+}
+
+/** What each still-unresolved reference is looking for. */
+function buildWorklist(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _want`);
+  raw.exec(`
+    CREATE TEMP TABLE _want AS
+    SELECT r.id AS ref_id, r.file_id AS file_id, r.name AS name,
+           CASE
+             WHEN r.role IN ('new','extends','implements','return-type') THEN 'type'
+             WHEN r.receiver IS NOT NULL THEN 'method'
+             ELSE 'function'
+           END AS klass
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+     WHERE r.resolved_symbol IS NULL
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _want_ref ON _want(ref_id)`);
+  raw.exec(`CREATE INDEX _want_name ON _want(name, klass)`);
+  raw.exec(`CREATE INDEX _want_file ON _want(file_id, name)`);
+}
+
+function resolveByName(raw: Raw, progress: (phase: string) => void): void {
+  buildWorklist(raw);
+
+  const passes = [
+    { label: 'same file', confidence: 0.80, where: `s.file_id = w.file_id AND s.klass = w.klass` },
+    { label: 'same file (any kind)', confidence: 0.70, where: `s.file_id = w.file_id` },
+    { label: 'global unique', confidence: 0.60, where: `s.klass = w.klass` },
+    { label: 'global unique (any kind)', confidence: 0.45, where: `1 = 1` },
+  ] as const;
+
+  for (const pass of passes) {
+    progress(pass.label);
+    applyPass(raw, `
+      SELECT w.ref_id AS ref_id, MIN(s.id) AS sym
+        FROM _want w
+        JOIN _sym s ON s.name = w.name AND (${pass.where})
+       GROUP BY w.ref_id
+      HAVING count(DISTINCT s.id) = 1
+    `, pass.confidence);
+
+    // Shrink the worklist, so later passes do not rescan what already resolved.
+    raw.exec(`
+      DELETE FROM _want WHERE EXISTS (
+        SELECT 1 FROM refs r WHERE r.id = _want.ref_id AND r.resolved_symbol IS NOT NULL
+      )
+    `);
+  }
+}
+
+/**
+ * Ambiguous names.
+ *
+ * Prototype drops these outright -- it resolves only when a name is globally unique.
+ * Here the best candidate of the right kind is recorded at low confidence and
+ * the full candidate list kept in meta, so the information survives without
+ * inflating the graph with one edge per candidate, which would cost an agent
+ * far more tokens than the extra recall is worth.
+ */
+function recordAmbiguous(raw: Raw): number {
+  raw.exec(`DROP TABLE IF EXISTS _cand`);
+  raw.exec(`
+    CREATE TEMP TABLE _cand AS
+    SELECT w.ref_id AS ref_id, s.id AS sym,
+           ROW_NUMBER() OVER (PARTITION BY w.ref_id ORDER BY (s.klass = w.klass) DESC, s.id) AS rn,
+           COUNT(*)     OVER (PARTITION BY w.ref_id) AS total
+      FROM _want w
+      JOIN _sym s ON s.name = w.name
+  `);
+  raw.exec(`DELETE FROM _cand WHERE rn > ${MAX_AMBIGUOUS_CANDIDATES}`);
+
+  raw.exec(`DROP TABLE IF EXISTS _ambiguous`);
+  raw.exec(`
+    CREATE TEMP TABLE _ambiguous AS
+    SELECT ref_id, MAX(total) AS total,
+           json_group_array(sym) AS candidates,
+           MIN(CASE WHEN rn = 1 THEN sym END) AS sym
+      FROM (SELECT * FROM _cand ORDER BY ref_id, rn)
+     GROUP BY ref_id
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _amb_ref ON _ambiguous(ref_id)`);
+
+  raw.exec(`
+    UPDATE refs SET
+      resolved_symbol = (SELECT sym FROM _ambiguous a WHERE a.ref_id = refs.id),
+      confidence = 0.25,
+      meta = json_set(
+               json_set(meta, '$.ambiguous', (SELECT total FROM _ambiguous a WHERE a.ref_id = refs.id)),
+               '$.candidates', json((SELECT candidates FROM _ambiguous a WHERE a.ref_id = refs.id)))
+    WHERE id IN (SELECT ref_id FROM _ambiguous)
+  `);
+
+  return count(raw, `SELECT count(*) c FROM _ambiguous`);
+}
+
+/**
+ * Collapse resolved references into edges.
+ *
+ * Repeat calls become one row carrying every call site, so "who calls X" is
+ * answerable with exact coordinates and without opening a file -- the single
+ * biggest token saving available to an agent.
+ */
+function buildEdges(raw: Raw): void {
+  const cases = Object.entries(ROLE_TO_EDGE)
+    .map(([role, edge]) => `WHEN '${role}' THEN '${edge}'`)
+    .join(' ');
+
+  raw.exec(`
+    INSERT INTO edges (src, dst, type, confidence, weight, meta)
+    SELECT o.symbol_id AS src,
+           r.resolved_symbol AS dst,
+           CASE r.role ${cases} ELSE 'calls' END AS type,
+           MAX(r.confidence) AS confidence,
+           COUNT(*) AS weight,
+           json_object('call_sites', json_group_array(
+             json_object('path', f.path, 'line', r.line, 'col', r.col, 'off', r.off)
+           )) AS meta
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN files f        ON f.id = r.file_id
+      JOIN _scope_owner o ON o.scope_id = r.scope_id
+     WHERE r.resolved_symbol IS NOT NULL AND o.symbol_id != r.resolved_symbol
+     GROUP BY o.symbol_id, r.resolved_symbol, type
+    ON CONFLICT(src, dst, type) DO UPDATE SET
+      weight = weight + excluded.weight,
+      confidence = MAX(confidence, excluded.confidence)
+  `);
+}
+
+/**
+ * Which files each file's resolution depended on.
+ *
+ * Derived from what actually resolved, which is more precise than import
+ * statements and is exactly the dependency that matters for relinking.
+ */
+function buildDeps(raw: Raw): void {
+  raw.exec(`
+    INSERT OR IGNORE INTO deps (file_id, depends_on)
+    SELECT DISTINCT r.file_id, s.file_id
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol
+     WHERE r.resolved_symbol IS NOT NULL AND s.file_id != r.file_id
+  `);
+}
+
+function confidenceHistogram(raw: Raw): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const row of raw
+    .query<{ bucket: string; c: number }, []>(
+      `SELECT CAST(confidence AS TEXT) bucket, count(*) c FROM refs
+        WHERE file_id IN (SELECT file_id FROM _target_files) AND resolved_symbol IS NOT NULL
+        GROUP BY confidence ORDER BY confidence DESC`,
+    )
+    .all()) {
+    out[row.bucket] = row.c;
+  }
+  return out;
+}
+
+function dropTemp(raw: Raw): void {
+  const tables = [
+    '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
+    '_ambiguous', '_parent', '_ancestors', '_target_files',
+  ];
+  for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
+}
+
+function count(raw: Raw, sql: string): number {
+  return raw.query<{ c: number }, []>(sql).get()?.c ?? 0;
+}

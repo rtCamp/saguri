@@ -66,6 +66,9 @@ export interface ExtractedSymbol {
   signature?: string;
   /** Small bodies are inlined so an agent can read them without a file round trip. */
   inlineSource?: string;
+  /** The scope this declaration opens, if any. Lets a reference be attributed
+   *  to its enclosing symbol by walking the scope chain, rather than by line. */
+  opensScopeLocalId?: number;
   meta?: Record<string, unknown>;
 }
 

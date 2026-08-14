@@ -19,6 +19,9 @@ export interface WriteStats {
   bindings: number;
   refs: number;
   duplicateQnames: number;
+  /** Ids already owned by a different file -- a pack emitting non-unique
+   *  qualified names. Reported rather than silently skipped. */
+  crossFileCollisions: number;
 }
 
 /**
@@ -36,9 +39,14 @@ export class Writer {
   readonly #insertSymbol: Statement;
   readonly #insertBinding: Statement;
   readonly #insertRef: Statement;
+  readonly #linkScope: Statement;
+  readonly #clearRefs: Statement;
+  readonly #clearSymbols: Statement;
+  readonly #clearScopes: Statement;
+  readonly #ownerOf: Statement;
 
   readonly stats: WriteStats = {
-    files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0,
+    files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0, crossFileCollisions: 0,
   };
 
   constructor(db: GraphDb) {
@@ -53,8 +61,14 @@ export class Writer {
          size = excluded.size, mtime = excluded.mtime, indexed_at = excluded.indexed_at
        RETURNING id`,
     );
-    // Cascades clear scopes, symbols, bindings and refs for the file.
     this.#deleteFile = raw.prepare(`DELETE FROM files WHERE path = ?`);
+    // Children are cleared individually rather than by deleting the file row.
+    // Deleting the row would allocate a NEW file id on re-insert, and
+    // deps.depends_on cascades -- silently destroying every inbound dependency
+    // and leaving dependents un-relinked after an edit.
+    this.#clearRefs = raw.prepare(`DELETE FROM refs WHERE file_id = ?`);
+    this.#clearSymbols = raw.prepare(`DELETE FROM symbols WHERE file_id = ?`);
+    this.#clearScopes = raw.prepare(`DELETE FROM scopes WHERE file_id = ?`);
     this.#insertScope = raw.prepare(
       `INSERT INTO scopes (file_id, parent_id, kind, name, line_start, line_end, off_start, off_end)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
@@ -70,6 +84,8 @@ export class Writer {
       `INSERT INTO bindings (scope_id, local_name, target_qname, target_symbol, kind)
        VALUES (?, ?, ?, NULL, ?) ON CONFLICT(scope_id, local_name) DO NOTHING`,
     );
+    this.#ownerOf = raw.prepare(`SELECT file_id FROM symbols WHERE id = ?`);
+    this.#linkScope = raw.prepare(`UPDATE scopes SET symbol_id = ? WHERE id = ?`);
     this.#insertRef = raw.prepare(
       `INSERT INTO refs (file_id, scope_id, name, receiver, role, line, col, off,
          resolved_symbol, confidence, meta)
@@ -77,15 +93,19 @@ export class Writer {
     );
   }
 
-  /** Replaces a file wholesale. Cheap because the cascade does the deletion. */
+  /** Replaces a file's contents, preserving its id. */
   write(input: FileWriteInput): number {
-    this.#deleteFile.run(input.path);
-
     const row = this.#insertFile.get(
       input.path, input.lang, input.contentHash, input.size, input.mtime, Date.now(),
     ) as { id: number } | null;
     if (!row) throw new Error(`failed to insert file row for ${input.path}`);
     const fileId = row.id;
+
+    // refs before symbols before scopes: refs and scopes both reference
+    // symbols, and symbols reference scopes.
+    this.#clearRefs.run(fileId);
+    this.#clearSymbols.run(fileId);
+    this.#clearScopes.run(fileId);
     this.stats.files++;
 
     const scopeIds = new Map<number, number>();
@@ -103,7 +123,7 @@ export class Writer {
 
     const seen = new Set<string>();
     for (const symbol of input.result.symbols) {
-      const id = symbolId(input.lang, symbol.qname, symbol.discriminator);
+      const id = symbolId(input.lang, input.path, symbol.qname, symbol.discriminator);
       if (seen.has(id)) {
         // Two declarations sharing a qualified name in one file: conditional
         // definitions, or a pack that forgot a discriminator. Counted and
@@ -112,6 +132,9 @@ export class Writer {
         continue;
       }
       seen.add(id);
+
+      const owner = this.#ownerOf.get(id) as { file_id: number } | null;
+      if (owner && owner.file_id !== fileId) this.stats.crossFileCollisions++;
 
       this.#insertSymbol.run(
         id, fileId,
@@ -123,6 +146,13 @@ export class Writer {
         JSON.stringify(symbol.meta ?? {}),
       );
       this.stats.symbols++;
+
+      // Link the scope this declaration opens back to it, so a reference can be
+      // attributed to its enclosing symbol by walking the scope chain.
+      if (symbol.opensScopeLocalId !== undefined) {
+        const opened = scopeIds.get(symbol.opensScopeLocalId);
+        if (opened !== undefined) this.#linkScope.run(id, opened);
+      }
     }
 
     for (const binding of input.result.bindings) {

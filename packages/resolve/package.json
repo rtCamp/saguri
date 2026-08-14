@@ -1,0 +1,9 @@
+{
+  "name": "@codegraph/resolve",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@codegraph/core": "workspace:*" },
+  "devDependencies": { "@codegraph/indexer": "workspace:*", "@codegraph/registry": "workspace:*" }
+}

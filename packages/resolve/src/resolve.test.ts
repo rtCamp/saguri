@@ -1,0 +1,297 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+import { GraphDb } from '@codegraph/core';
+import { index } from '@codegraph/indexer';
+import { buildRegistry } from '@codegraph/registry/packs';
+
+import { resolve } from './index.ts';
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+async function build(files: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), 'cg-resolve-'));
+  dirs.push(root);
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  const db = GraphDb.open({ path: ':memory:', root });
+  await index({ root, db, registry: buildRegistry() });
+  const report = resolve({ db });
+  return { db, root, report };
+}
+
+const edge = (db: GraphDb, from: string, to: string, type = 'calls') =>
+  db.db
+    .query<{ confidence: number; weight: number; meta: string }, [string, string, string]>(
+      `SELECT e.confidence, e.weight, e.meta FROM edges e
+        JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst
+        WHERE s.qname = ? AND d.qname = ? AND e.type = ?`,
+    )
+    .get(from, to, type);
+
+const ref = (db: GraphDb, name: string) =>
+  db.db
+    .query<{ confidence: number; resolved_symbol: string | null; meta: string }, [string]>(
+      `SELECT confidence, resolved_symbol, meta FROM refs WHERE name = ? LIMIT 1`,
+    )
+    .get(name);
+
+describe('scope-aware resolution', () => {
+  test('a use statement resolves a bare name to the imported class', async () => {
+    // The case prototype cannot do at all: it has no PSR-4 and no scope, so
+    // `use App\Models\User;` never resolves.
+    const { db } = await build({
+      'src/User.php': `<?php namespace App\\Models; class User { public function save() {} }`,
+      'src/Repo.php': `<?php
+namespace App\\Data;
+use App\\Models\\User;
+class Repo { public function make(): void { $u = new User(); } }
+`,
+    });
+    const e = edge(db, 'App\\Data\\Repo::make', 'App\\Models\\User', 'constructs');
+    expect(e).toBeTruthy();
+    expect(e!.confidence).toBeGreaterThanOrEqual(0.95);
+  });
+
+  test('an aliased import resolves through the alias, not the original name', async () => {
+    const { db } = await build({
+      'a.php': `<?php namespace App; class Mailer { public function send() {} }`,
+      'b.php': `<?php
+namespace Other;
+use App\\Mailer as Post;
+class C { public function f() { $m = new Post(); } }
+`,
+    });
+    expect(edge(db, 'Other\\C::f', 'App\\Mailer', 'constructs')).toBeTruthy();
+  });
+
+  test('two same-named classes in different namespaces do not cross-link', async () => {
+    // Name-based resolution links these wrongly; scope-based must not.
+    const { db } = await build({
+      'a.php': `<?php namespace A; class Service { public function run() {} }`,
+      'b.php': `<?php namespace B; class Service { public function run() {} }`,
+      'c.php': `<?php
+namespace App;
+use B\\Service;
+class C { public function f(Service $s) { $s->run(); } }
+`,
+    });
+    expect(edge(db, 'App\\C::f', 'B\\Service::run')).toBeTruthy();
+    expect(edge(db, 'App\\C::f', 'A\\Service::run')).toBeFalsy();
+  });
+
+  test('$this resolves to the enclosing class', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+namespace App;
+class C {
+  public function outer() { $this->inner(); }
+  private function inner() {}
+}`,
+    });
+    const e = edge(db, 'App\\C::outer', 'App\\C::inner');
+    expect(e).toBeTruthy();
+    expect(e!.confidence).toBeGreaterThanOrEqual(0.9);
+  });
+
+  test('self:: resolves to the enclosing class', async () => {
+    const { db } = await build({
+      'a.php': `<?php namespace App; class C { static function make() { return self::build(); } static function build() {} }`,
+    });
+    expect(edge(db, 'App\\C::make', 'App\\C::build')).toBeTruthy();
+  });
+
+  test('a typed parameter resolves method calls on it', async () => {
+    const { db } = await build({
+      'a.php': `<?php namespace App; class Mailer { public function send() {} }`,
+      'b.php': `<?php
+namespace App;
+class Job { public function run(Mailer $m) { $m->send(); } }`,
+    });
+    expect(edge(db, 'App\\Job::run', 'App\\Mailer::send')).toBeTruthy();
+  });
+
+  test('inherited methods resolve through the class hierarchy', async () => {
+    const { db } = await build({
+      'a.php': `<?php namespace App; class Base { public function shared() {} }`,
+      'b.php': `<?php namespace App; class Child extends Base {}`,
+      'c.php': `<?php
+namespace App;
+class Caller { public function go(Child $c) { $c->shared(); } }`,
+    });
+    const e = edge(db, 'App\\Caller::go', 'App\\Base::shared');
+    expect(e).toBeTruthy();
+    expect(e!.confidence).toBeGreaterThan(0.8);
+  });
+
+  test('extends produces an edge between the classes', async () => {
+    const { db } = await build({
+      'a.php': `<?php namespace App; class Base {}`,
+      'b.php': `<?php namespace App; class Child extends Base {}`,
+    });
+    // Regression: emitting this ref outside the class scope attaches it to a
+    // scope no symbol owns, and every inheritance edge silently disappears.
+    expect(edge(db, 'App\\Child', 'App\\Base', 'extends')).toBeTruthy();
+  });
+});
+
+describe('honesty about uncertainty', () => {
+  test('an ambiguous name is low confidence and keeps its candidates', async () => {
+    const { db } = await build({
+      'a.php': `<?php class A { public function handle() {} }`,
+      'b.php': `<?php class B { public function handle() {} }`,
+      'c.php': `<?php function go($x) { $x->handle(); }`,
+    });
+    const r = ref(db, 'handle');
+    // Not dropped, not asserted -- recorded with its ambiguity visible.
+    expect(r?.resolved_symbol).toBeTruthy();
+    expect(r?.confidence).toBeLessThanOrEqual(0.25);
+    expect(JSON.parse(r!.meta).ambiguous).toBeGreaterThan(1);
+    expect(JSON.parse(r!.meta).candidates.length).toBeGreaterThan(1);
+  });
+
+  test('an unresolvable reference is kept, not deleted', async () => {
+    const { db } = await build({ 'a.php': `<?php function f() { totally_unknown_fn(); }` });
+    const r = ref(db, 'totally_unknown_fn');
+    expect(r).toBeTruthy();
+    expect(r!.resolved_symbol).toBeNull();
+    expect(r!.confidence).toBe(0);
+  });
+
+  test('a call to a builtin stays unresolved rather than matching something wrong', async () => {
+    const { db } = await build({ 'a.php': `<?php function f() { return sprintf('%s', 1); }` });
+    expect(ref(db, 'sprintf')?.resolved_symbol).toBeNull();
+  });
+});
+
+describe('call sites', () => {
+  test('repeat calls collapse into one edge carrying every site', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+function target() {}
+function caller() { target(); target(); target(); }`,
+    });
+    const e = edge(db, 'caller', 'target');
+    expect(e!.weight).toBe(3);
+    const sites = JSON.parse(e!.meta).call_sites;
+    // Exact coordinates, so an agent can locate callers without opening a file.
+    expect(sites).toHaveLength(3);
+    expect(sites[0]).toMatchObject({ path: 'a.php', line: 3 });
+  });
+});
+
+describe('incremental relink', () => {
+  test('changing a file relinks only it and its dependents', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cg-inc-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }`);
+    writeFileSync(join(root, 'user.php'), `<?php
+namespace App;
+class User { public function f(Lib $l) { $l->go(); } }`);
+    writeFileSync(join(root, 'lonely.php'), `<?php namespace App; class Lonely { public function q() {} }`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    const registry = buildRegistry();
+    await index({ root, db, registry });
+    resolve({ db });
+
+    // user.php depends on lib.php, lonely.php depends on nothing.
+    const deps = db.db
+      .query<{ c: number }, []>(
+        `SELECT count(*) c FROM deps d
+          JOIN files a ON a.id=d.file_id JOIN files b ON b.id=d.depends_on
+          WHERE a.path='user.php' AND b.path='lib.php'`,
+      )
+      .get();
+    expect(deps?.c).toBe(1);
+
+    const scoped = resolve({ db, files: ['lib.php'] });
+    // lib.php plus user.php -- never lonely.php, and never the whole repo.
+    expect(scoped.filesResolved).toBe(2);
+  });
+
+  test('a scoped relink leaves other files edges intact', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cg-inc2-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'x.php'), `<?php function xa() {} function xb() { xa(); }`);
+    writeFileSync(join(root, 'y.php'), `<?php function ya() {} function yb() { ya(); }`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    await index({ root, db, registry: buildRegistry() });
+    resolve({ db });
+    expect(edge(db, 'xb', 'xa')).toBeTruthy();
+
+    resolve({ db, files: ['y.php'] });
+    expect(edge(db, 'xb', 'xa')).toBeTruthy();
+    expect(edge(db, 'yb', 'ya')).toBeTruthy();
+  });
+});
+
+describe('convergence', () => {
+  test('an incremental relink lands on the same graph as a full one', async () => {
+    // The property that makes incrementality safe. Two bugs broke it: deleting
+    // the files row on rewrite (which cascaded away inbound deps), and symbol
+    // ids that ignored the declaring file (so same-named declarations in two
+    // files collapsed and ownership flipped on re-index).
+    const root = mkdtempSync(join(tmpdir(), 'cg-conv-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }`);
+    writeFileSync(join(root, 'a.php'), `<?php
+namespace App;
+class A { public function f(Lib $l) { $l->go(); $x = function() { return 1; }; } }`);
+    writeFileSync(join(root, 'b.php'), `<?php
+namespace App;
+class B { public function g(Lib $l) { $l->go(); $y = function() { return 2; }; } }`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    const registry = buildRegistry();
+    await index({ root, db, registry });
+    resolve({ db });
+
+    const snapshot = () =>
+      db.db.query<{ s: string }, []>(
+        `SELECT COALESCE(group_concat(src||'>'||dst||':'||type),'') s
+           FROM (SELECT src,dst,type FROM edges ORDER BY src,dst,type)`,
+      ).get()?.s;
+    const full = snapshot();
+
+    writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }\n// edit`);
+    const rerun = await index({ root, db, registry });
+    resolve({ db, files: rerun.changedPaths });
+
+    expect(snapshot()).toBe(full);
+  });
+
+  test('closures in different files are different symbols', async () => {
+    const { db } = await build({
+      'a.php': `<?php $f = function() { return 1; };`,
+      'b.php': `<?php $g = function() { return 2; };`,
+    });
+    const ids = db.db
+      .query<{ id: string }, []>(`SELECT id FROM symbols WHERE name = '{closure}'`)
+      .all()
+      .map((r) => r.id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
+});
+
+describe('determinism', () => {
+  test('resolving twice yields identical edges', async () => {
+    const { db } = await build({
+      'a.php': `<?php namespace App; class C { function a() { $this->b(); } function b() {} }`,
+    });
+    const snapshot = () =>
+      db.db.query<{ s: string }, []>(`SELECT group_concat(src||'>'||dst||':'||type) s FROM (SELECT * FROM edges ORDER BY src,dst,type)`).get()?.s;
+    const before = snapshot();
+    resolve({ db });
+    expect(snapshot()).toBe(before);
+  });
+});

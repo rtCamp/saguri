@@ -127,8 +127,23 @@ export async function run(argv: readonly string[]): Promise<number> {
         });
         if (!quiet) process.stderr.write('\r\x1b[K');
 
+        // Resolution is a separate phase with its own incrementality: only the
+        // changed files and their dependents are relinked, never the whole repo.
+        const { resolve: resolveRefs } = await import('@codegraph/resolve');
+        const changed = report.parsed > 0 || report.removed > 0;
+        const resolution = flags.get('no-resolve') === true
+          ? null
+          : resolveRefs({
+              db,
+              ...(report.unchanged > 0 && changed && !flags.get('full')
+                ? { files: report.changedPaths }
+                : {}),
+              ...(quiet ? {} : { onProgress: (phase) => process.stderr.write(`\r\x1b[K  resolving: ${phase}`) }),
+            });
+        if (!quiet) process.stderr.write('\r\x1b[K');
+
         if (json) {
-          process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+          process.stdout.write(`${JSON.stringify({ ...report, resolution }, null, 2)}\n`);
         } else {
           process.stdout.write(
             `indexed ${report.parsed} files in ${report.seconds.toFixed(2)}s` +
@@ -149,6 +164,16 @@ export async function run(argv: readonly string[]): Promise<number> {
             process.stdout.write(`  ${report.failed.length} files failed:\n`);
             for (const f of report.failed.slice(0, 5)) process.stdout.write(`    ${f.path}: ${f.error}\n`);
             if (report.failed.length > 5) process.stdout.write(`    ... and ${report.failed.length - 5} more\n`);
+          }
+          if (resolution) {
+            const pct = resolution.refsConsidered > 0
+              ? ((resolution.resolved / resolution.refsConsidered) * 100).toFixed(1)
+              : '0.0';
+            process.stdout.write(
+              `resolved ${resolution.resolved}/${resolution.refsConsidered} refs (${pct}%)` +
+                ` into ${resolution.edges} edges in ${resolution.seconds.toFixed(2)}s\n` +
+                `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous\n`,
+            );
           }
         }
         return report.failed.length > 0 ? 1 : 0;

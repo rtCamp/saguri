@@ -12,6 +12,7 @@
   "dependencies": {
     "@codegraph/core": "workspace:*",
     "@codegraph/registry": "workspace:*",
-    "@codegraph/indexer": "workspace:*"
+    "@codegraph/indexer": "workspace:*",
+    "@codegraph/resolve": "workspace:*"
   }
 }

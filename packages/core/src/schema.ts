@@ -197,6 +197,19 @@ CREATE VIRTUAL TABLE symbol_fts USING fts5(
 );
 `,
   },
+  {
+    version: 3,
+    name: 'scope-owner',
+    sql: `
+-- Which symbol opens this scope, so a reference can be attributed to the
+-- function or method it was written in by walking the scope chain upward.
+-- Prototype attributes by line number instead, picking the smallest declaration
+-- whose span covers the line, which mis-attributes anything sharing a line and
+-- silently drops references outside any declaration.
+ALTER TABLE scopes ADD COLUMN symbol_id TEXT REFERENCES symbols(id) ON DELETE SET NULL;
+CREATE INDEX idx_scopes_symbol ON scopes(symbol_id);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -86,15 +86,23 @@ describe('meta', () => {
 
 describe('ids', () => {
   test('symbol ids are stable and independent of position', () => {
-    expect(symbolId('php', 'Foo\\Bar::baz')).toBe(symbolId('php', 'Foo\\Bar::baz'));
-    expect(symbolId('php', 'Foo\\Bar::baz')).toHaveLength(16);
+    expect(symbolId('php', 'a.php', 'Foo\\Bar::baz')).toBe(symbolId('php', 'a.php', 'Foo\\Bar::baz'));
+    expect(symbolId('php', 'a.php', 'Foo\\Bar::baz')).toHaveLength(16);
   });
 
-  test('language, qname, and discriminator each change the id', () => {
-    const base = symbolId('php', 'Foo::bar');
-    expect(symbolId('python', 'Foo::bar')).not.toBe(base);
-    expect(symbolId('php', 'Foo::baz')).not.toBe(base);
-    expect(symbolId('php', 'Foo::bar', '1')).not.toBe(base);
+  test('language, path, qname, and discriminator each change the id', () => {
+    const base = symbolId('php', 'a.php', 'Foo::bar');
+    expect(symbolId('python', 'a.php', 'Foo::bar')).not.toBe(base);
+    expect(symbolId('php', 'b.php', 'Foo::bar')).not.toBe(base);
+    expect(symbolId('php', 'a.php', 'Foo::baz')).not.toBe(base);
+    expect(symbolId('php', 'a.php', 'Foo::bar', '1')).not.toBe(base);
+  });
+
+  test('the same declaration in two files is two symbols', () => {
+    // WordPress defines maybe_create_table in two files. Collapsing them makes
+    // the owning file depend on index order, and edges flip on re-index.
+    expect(symbolId('php', 'x.php', 'maybe_create_table'))
+      .not.toBe(symbolId('php', 'y.php', 'maybe_create_table'));
   });
 
   test('entity ids are namespaced by framework, so same-named events cannot collide', () => {

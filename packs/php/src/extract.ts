@@ -212,18 +212,25 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   const qname = qualify(ctx.namespace, name);
   const pos = positionOf(node);
   const kind = CLASS_LIKE[node.type] ?? 'class';
+  const outer = ctx.scope;
 
+  const previousContainer = ctx.container;
+  ctx.container = qname;
+  const opened = ctx.openScope('class', name, node);
   ctx.addSymbol({
-    scopeLocalId: ctx.scope,
+    scopeLocalId: outer,
     kind,
     name,
     qname,
+    opensScopeLocalId: opened,
     ...pos,
     ...docOf(node, input),
     ...signatureOf(node, input, name),
   });
 
-  // extends / implements, recorded as refs so M2 resolves them through scope.
+  // extends / implements are emitted inside the class scope so they attribute
+  // to the class symbol. Emitting them in the enclosing scope attaches them to
+  // a scope no symbol owns, and the edges vanish.
   for (const child of node.namedChildren) {
     if (child.type === 'base_clause') {
       for (const base of child.namedChildren) {
@@ -238,13 +245,9 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
       }
     }
   }
-
-  const previousContainer = ctx.container;
-  ctx.container = qname;
-  ctx.openScope('class', name, node);
   // Bind `self`/`static` so M2 can resolve them without a special case.
   const scope = ctx.scope!;
-  for (const alias of ['self', 'static']) {
+  for (const alias of ['self', 'static', '$this']) {
     ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
   }
   visitChildren(node, ctx, input);
@@ -282,22 +285,23 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   const qname = isMethod && ctx.container ? `${ctx.container}::${name}` : qualify(ctx.namespace, name);
 
   const pos = positionOf(node);
+  const outer = ctx.scope;
+  const returnType = returnTypeNode(node);
+  const opened = ctx.openScope('function', name, node);
   ctx.addSymbol({
-    scopeLocalId: ctx.scope,
+    scopeLocalId: outer,
     kind: CALLABLE[node.type] ?? 'function',
     name,
     qname,
+    opensScopeLocalId: opened,
     ...pos,
     ...docOf(node, input),
     ...signatureOf(node, input, name),
     ...inlineOf(node, input),
   });
 
-  // Declared return type, resolved through scope in M2.
-  const returnType = returnTypeNode(node);
+  // Declared return type, inside the function scope so it attributes here.
   if (returnType) pushReturnTypeRef(ctx, returnType);
-
-  ctx.openScope('function', name, node);
   bindParameters(node, ctx);
   visitChildren(node, ctx, input);
   ctx.closeScope();
@@ -305,22 +309,27 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
 
 function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
   const ordinal = ctx.anonymousCount++;
+  // The path is part of the name: a closure has no name of its own, so without
+  // it the Nth closure of every file collides on the same symbol id, and one
+  // file silently takes ownership of another's. The path is stable under edits,
+  // which is what the id contract requires.
   const base = ctx.container ?? qualify(ctx.namespace, '');
-  const qname = `${base}{closure#${ordinal}}`;
+  const qname = `${input.path}:${base}{closure#${ordinal}}`;
   const pos = positionOf(node);
 
+  const outer = ctx.scope;
+  const opened = ctx.openScope('function', null, node);
   ctx.addSymbol({
-    scopeLocalId: ctx.scope,
+    scopeLocalId: outer,
     kind: 'function',
     name: `{closure}`,
     qname,
     discriminator: String(ordinal),
+    opensScopeLocalId: opened,
     ...pos,
     ...inlineOf(node, input),
     meta: { anonymous: true },
   });
-
-  ctx.openScope('function', null, node);
   bindParameters(node, ctx);
   visitChildren(node, ctx, input);
   ctx.closeScope();

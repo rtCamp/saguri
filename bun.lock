@@ -22,6 +22,7 @@
         "@codegraph/core": "workspace:*",
         "@codegraph/indexer": "workspace:*",
         "@codegraph/registry": "workspace:*",
+        "@codegraph/resolve": "workspace:*",
       },
     },
     "packages/core": {
@@ -49,6 +50,17 @@
       "name": "@codegraph/registry",
       "version": "0.1.0",
     },
+    "packages/resolve": {
+      "name": "@codegraph/resolve",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+      },
+      "devDependencies": {
+        "@codegraph/indexer": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+      },
+    },
     "packs/php": {
       "name": "@codegraph/pack-php",
       "version": "0.1.0",
@@ -71,6 +83,8 @@
     "@codegraph/parse": ["@codegraph/parse@workspace:packages/parse"],
 
     "@codegraph/registry": ["@codegraph/registry@workspace:packages/registry"],
+
+    "@codegraph/resolve": ["@codegraph/resolve@workspace:packages/resolve"],
 
     "@types/bun": ["@types/bun@1.3.14", "", { "dependencies": { "bun-types": "1.3.14" } }, "sha512-h1hFqFVcvAvD9j9K7ZW7vd82aSA+rTdznZa+5bwvCwqSB1jmmfLcbIWhOLx1/+boy/xmjgCs/OMUL8hRJSmnPw=="],
 

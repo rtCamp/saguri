@@ -31,6 +31,8 @@ export interface IndexReport {
   stats: WriteStats;
   seconds: number;
   truncated: boolean;
+  /** Paths reparsed or removed this run -- the input to incremental relink. */
+  changedPaths: string[];
 }
 
 /**
@@ -70,9 +72,10 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     removed: 0,
     failed: [],
     withSyntaxErrors: 0,
-    stats: { files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0 },
+    stats: { files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0, crossFileCollisions: 0 },
     seconds: 0,
     truncated: found.truncated,
+    changedPaths: [],
   };
 
   const writer = new Writer(db);
@@ -82,6 +85,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     for (const path of previous.keys()) {
       if (!present.has(path)) {
         writer.removeFile(path);
+        report.changedPaths.push(path);
         report.removed++;
       }
     }
@@ -121,6 +125,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
           mtime: stat?.mtime ?? null,
           result: outcome.result,
         });
+        report.changedPaths.push(path);
         report.parsed++;
       } catch (error) {
         // One malformed file must not abort a whole index.
