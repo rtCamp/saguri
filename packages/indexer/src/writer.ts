@@ -1,0 +1,152 @@
+import type { Statement } from 'bun:sqlite';
+
+import { type GraphDb, symbolId } from '@codegraph/core';
+import type { ExtractResult } from '@codegraph/parse';
+
+export interface FileWriteInput {
+  path: string;
+  lang: string;
+  contentHash: string;
+  size: number;
+  mtime: number | null;
+  result: ExtractResult;
+}
+
+export interface WriteStats {
+  files: number;
+  scopes: number;
+  symbols: number;
+  bindings: number;
+  refs: number;
+  duplicateQnames: number;
+}
+
+/**
+ * Persists extraction output.
+ *
+ * Pack-local scope ids are remapped to database ids here, so a pack never has
+ * to know anything about storage. Symbol ids are derived from (lang, qname,
+ * discriminator), which is what makes them survive edits -- see ids.ts.
+ */
+export class Writer {
+  readonly #db: GraphDb;
+  readonly #insertFile: Statement;
+  readonly #deleteFile: Statement;
+  readonly #insertScope: Statement;
+  readonly #insertSymbol: Statement;
+  readonly #insertBinding: Statement;
+  readonly #insertRef: Statement;
+
+  readonly stats: WriteStats = {
+    files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0,
+  };
+
+  constructor(db: GraphDb) {
+    this.#db = db;
+    const raw = db.db;
+
+    this.#insertFile = raw.prepare(
+      `INSERT INTO files (path, lang, content_hash, size, mtime, indexed_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(path) DO UPDATE SET
+         lang = excluded.lang, content_hash = excluded.content_hash,
+         size = excluded.size, mtime = excluded.mtime, indexed_at = excluded.indexed_at
+       RETURNING id`,
+    );
+    // Cascades clear scopes, symbols, bindings and refs for the file.
+    this.#deleteFile = raw.prepare(`DELETE FROM files WHERE path = ?`);
+    this.#insertScope = raw.prepare(
+      `INSERT INTO scopes (file_id, parent_id, kind, name, line_start, line_end, off_start, off_end)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+    );
+    this.#insertSymbol = raw.prepare(
+      `INSERT INTO symbols (id, file_id, scope_id, kind, name, qname, lang,
+         line_start, line_end, col_start, col_end, off_start, off_end,
+         doc, signature, inline_source, meta)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO NOTHING`,
+    );
+    this.#insertBinding = raw.prepare(
+      `INSERT INTO bindings (scope_id, local_name, target_qname, target_symbol, kind)
+       VALUES (?, ?, ?, NULL, ?) ON CONFLICT(scope_id, local_name) DO NOTHING`,
+    );
+    this.#insertRef = raw.prepare(
+      `INSERT INTO refs (file_id, scope_id, name, receiver, role, line, col, off,
+         resolved_symbol, confidence, meta)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0.0, ?)`,
+    );
+  }
+
+  /** Replaces a file wholesale. Cheap because the cascade does the deletion. */
+  write(input: FileWriteInput): number {
+    this.#deleteFile.run(input.path);
+
+    const row = this.#insertFile.get(
+      input.path, input.lang, input.contentHash, input.size, input.mtime, Date.now(),
+    ) as { id: number } | null;
+    if (!row) throw new Error(`failed to insert file row for ${input.path}`);
+    const fileId = row.id;
+    this.stats.files++;
+
+    const scopeIds = new Map<number, number>();
+    // Scopes are emitted parent-before-child, so a single pass resolves parents.
+    for (const scope of input.result.scopes) {
+      const parent = scope.parentLocalId === null ? null : (scopeIds.get(scope.parentLocalId) ?? null);
+      const inserted = this.#insertScope.get(
+        fileId, parent, scope.kind, scope.name,
+        scope.lineStart, scope.lineEnd, scope.offStart, scope.offEnd,
+      ) as { id: number } | null;
+      if (!inserted) continue;
+      scopeIds.set(scope.localId, inserted.id);
+      this.stats.scopes++;
+    }
+
+    const seen = new Set<string>();
+    for (const symbol of input.result.symbols) {
+      const id = symbolId(input.lang, symbol.qname, symbol.discriminator);
+      if (seen.has(id)) {
+        // Two declarations sharing a qualified name in one file: conditional
+        // definitions, or a pack that forgot a discriminator. Counted and
+        // reported rather than silently overwriting.
+        this.stats.duplicateQnames++;
+        continue;
+      }
+      seen.add(id);
+
+      this.#insertSymbol.run(
+        id, fileId,
+        symbol.scopeLocalId === null ? null : (scopeIds.get(symbol.scopeLocalId) ?? null),
+        symbol.kind, symbol.name, symbol.qname, input.lang,
+        symbol.lineStart, symbol.lineEnd, symbol.colStart, symbol.colEnd,
+        symbol.offStart, symbol.offEnd,
+        symbol.doc ?? null, symbol.signature ?? null, symbol.inlineSource ?? null,
+        JSON.stringify(symbol.meta ?? {}),
+      );
+      this.stats.symbols++;
+    }
+
+    for (const binding of input.result.bindings) {
+      const scopeId = scopeIds.get(binding.scopeLocalId);
+      if (scopeId === undefined) continue;
+      this.#insertBinding.run(scopeId, binding.localName, binding.targetQname, binding.kind);
+      this.stats.bindings++;
+    }
+
+    for (const ref of input.result.refs) {
+      const meta = { ...(ref.meta ?? {}), ...(ref.qualified ? { qualified: ref.qualified } : {}) };
+      this.#insertRef.run(
+        fileId,
+        ref.scopeLocalId === null ? null : (scopeIds.get(ref.scopeLocalId) ?? null),
+        ref.name, ref.receiver, ref.role, ref.line, ref.col, ref.off,
+        JSON.stringify(meta),
+      );
+      this.stats.refs++;
+    }
+
+    return fileId;
+  }
+
+  removeFile(path: string): void {
+    this.#deleteFile.run(path);
+  }
+}

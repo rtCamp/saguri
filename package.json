@@ -20,5 +20,8 @@
   },
   "engines": {
     "bun": ">=1.3.0"
+  },
+  "dependencies": {
+    "web-tree-sitter": "0.24.7"
   }
 }

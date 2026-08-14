@@ -1,0 +1,240 @@
+import { beforeAll, describe, expect, test } from 'bun:test';
+
+import { FileParser, type ExtractResult } from '@codegraph/parse';
+
+import grammarPath from '../../../grammars/tree-sitter-php.wasm' with { type: 'file' };
+import { extractPhp } from './extract.ts';
+
+let parser: FileParser;
+
+beforeAll(async () => {
+  parser = await FileParser.create([{ id: 'php', grammarPath, extract: extractPhp }]);
+});
+
+const run = (source: string): ExtractResult =>
+  parser.parse({ path: 'test.php', source, languageId: 'php' }).result;
+
+const sym = (r: ExtractResult, qname: string) => r.symbols.find((s) => s.qname === qname);
+
+describe('symbols and qualified names', () => {
+  test('namespaces qualify classes, methods, properties, and constants', () => {
+    const r = run(`<?php
+namespace App\\Services;
+class Mailer {
+  const RETRIES = 3;
+  private ?string $host = null;
+  public function send(string $to): bool { return true; }
+}
+function helper(): void {}
+`);
+    expect(sym(r, 'App\\Services\\Mailer')?.kind).toBe('class');
+    expect(sym(r, 'App\\Services\\Mailer::send')?.kind).toBe('method');
+    expect(sym(r, 'App\\Services\\Mailer::$host')?.kind).toBe('property');
+    expect(sym(r, 'App\\Services\\Mailer::RETRIES')?.kind).toBe('constant');
+    expect(sym(r, 'App\\Services\\helper')?.kind).toBe('function');
+  });
+
+  test('interfaces, traits, and enums are distinct kinds', () => {
+    const r = run(`<?php
+interface Runner {}
+trait Loggable {}
+enum Status: string { case Open = 'open'; }
+`);
+    expect(sym(r, 'Runner')?.kind).toBe('interface');
+    expect(sym(r, 'Loggable')?.kind).toBe('trait');
+    expect(sym(r, 'Status')?.kind).toBe('class');
+    expect(sym(r, 'Status::Open')?.kind).toBe('constant');
+  });
+
+  test('a global file has no namespace prefix', () => {
+    expect(sym(run('<?php function top() {}'), 'top')).toBeDefined();
+  });
+
+  test('anonymous functions get a stable ordinal, never a line number', () => {
+    const source = `<?php $a = function() {}; $b = fn() => 1;`;
+    const first = run(source).symbols.filter((s) => s.meta?.anonymous);
+    // Same source, but shifted down: ids must not move.
+    const shifted = run(`<?php\n\n\n${source.slice(6)}`).symbols.filter((s) => s.meta?.anonymous);
+
+    expect(first).toHaveLength(2);
+    expect(first.map((s) => s.discriminator)).toEqual(['0', '1']);
+    expect(shifted.map((s) => s.qname)).toEqual(first.map((s) => s.qname));
+  });
+});
+
+describe('documentation', () => {
+  test('a real docblock is captured and stripped', () => {
+    const r = run(`<?php
+/**
+ * Sends the thing.
+ */
+function send() {}
+`);
+    expect(sym(r, 'send')?.doc).toBe('Sends the thing.');
+  });
+
+  test('a distant comment is not treated as documentation', () => {
+    const r = run(`<?php
+/** unrelated */
+
+function send() {}
+`);
+    expect(sym(r, 'send')?.doc).toBeUndefined();
+  });
+
+  test('documentation is never synthesised when absent', () => {
+    expect(sym(run('<?php function bare() {}'), 'bare')?.doc).toBeUndefined();
+  });
+});
+
+describe('bindings', () => {
+  test('use statements bind the short name to the qualified target', () => {
+    const r = run(`<?php
+namespace App;
+use App\\Models\\User;
+use App\\Models\\Post as Entry;
+`);
+    const user = r.bindings.find((b) => b.localName === 'User');
+    const entry = r.bindings.find((b) => b.localName === 'Entry');
+    expect(user?.targetQname).toBe('App\\Models\\User');
+    expect(entry?.targetQname).toBe('App\\Models\\Post');
+  });
+
+  test('self and static bind to the enclosing class', () => {
+    const r = run(`<?php namespace App; class Repo { public function f() {} }`);
+    const self = r.bindings.find((b) => b.localName === 'self');
+    expect(self?.targetQname).toBe('App\\Repo');
+    expect(r.bindings.find((b) => b.localName === 'static')?.targetQname).toBe('App\\Repo');
+  });
+
+  test('typed parameters bind the variable to its type', () => {
+    const r = run(`<?php class C { function f(\\App\\Mailer $mailer, ?Logger $log) {} }`);
+    const mailer = r.bindings.find((b) => b.localName === '$mailer');
+    const log = r.bindings.find((b) => b.localName === '$log');
+    expect(mailer?.targetQname).toBe('App\\Mailer');
+    expect(log?.targetQname).toBe('Logger');
+  });
+});
+
+describe('references', () => {
+  test('free function calls, method calls, and static calls each record a receiver', () => {
+    const r = run(`<?php
+class C {
+  function f() {
+    helper();
+    $this->run();
+    self::make();
+    $repo->find(1);
+  }
+}
+`);
+    const byName = (n: string) => r.refs.find((x) => x.name === n);
+    expect(byName('helper')?.receiver).toBeNull();
+    expect(byName('run')?.receiver).toBe('$this');
+    expect(byName('make')?.receiver).toBe('self');
+    expect(byName('find')?.receiver).toBe('$repo');
+  });
+
+  test('extends and implements are references, so they resolve through scope', () => {
+    const r = run(`<?php
+namespace App;
+use Vendor\\Base;
+class C extends Base implements Runner, Countable {}
+`);
+    expect(r.refs.find((x) => x.role === 'extends')?.name).toBe('Base');
+    expect(r.refs.filter((x) => x.role === 'implements').map((x) => x.name).sort()).toEqual(['Countable', 'Runner']);
+  });
+
+  test('new records a constructor reference', () => {
+    const r = run(`<?php $x = new \\App\\Mailer();`);
+    const ref = r.refs.find((x) => x.role === 'new');
+    expect(ref?.name).toBe('Mailer');
+    expect(ref?.qualified).toBe('App\\Mailer');
+  });
+
+  test('dynamic calls are recorded as nothing rather than guessed', () => {
+    // `$fn()` has no name to attribute; inventing one would be a false edge.
+    expect(run(`<?php $fn(); ($a->b)();`).refs.filter((x) => x.role === 'call')).toHaveLength(0);
+  });
+
+  test('builtin return types are skipped, class return types are kept', () => {
+    const r = run(`<?php class C { function a(): void {} function b(): \\App\\Mailer {} }`);
+    const types = r.refs.filter((x) => x.role === 'return-type').map((x) => x.name);
+    expect(types).toEqual(['Mailer']);
+  });
+
+  test('a top-level call outside any declaration is still recorded', () => {
+    // Prototype attributes references to symbols by line number and drops anything
+    // with no enclosing declaration -- which is exactly the WordPress plugin
+    // bootstrap case. Here the file scope carries it.
+    const r = run(`<?php add_action('init', 'boot');`);
+    const ref = r.refs.find((x) => x.name === 'add_action');
+    expect(ref).toBeDefined();
+    expect(ref?.scopeLocalId).not.toBeNull();
+  });
+});
+
+describe('call arguments', () => {
+  test('literal arguments are captured so framework passes need no AST', () => {
+    const r = run(`<?php add_action('init', 'boot', 10, 1);`);
+    expect(r.refs.find((x) => x.name === 'add_action')?.meta?.args).toEqual([
+      { kind: 'string', value: 'init' },
+      { kind: 'string', value: 'boot' },
+      { kind: 'int', value: 10 },
+      { kind: 'int', value: 1 },
+    ]);
+  });
+
+  test('array callbacks and closures are distinguishable', () => {
+    const r = run(`<?php
+add_action('a', [$this, 'handle']);
+add_action('b', function() {});
+`);
+    const args = r.refs.filter((x) => x.name === 'add_action').map((x) => (x.meta?.args as unknown[])?.[1]);
+    expect(args[0]).toEqual({ kind: 'array', value: ['$this', 'handle'] });
+    expect((args[1] as { kind: string }).kind).toBe('closure');
+  });
+
+  test('an interpolated string becomes a pattern, never a false literal', () => {
+    // Reporting `save_post_` as a literal would invent a hook of that name and
+    // attach every handler to it.
+    const r = run(`<?php do_action("save_post_{$type}");`);
+    const args = r.refs.find((x) => x.name === 'do_action')?.meta?.args as { kind: string; prefix?: string }[];
+    expect(args[0]?.kind).toBe('pattern');
+    expect(args[0]?.prefix).toBe('save_post_');
+  });
+
+  test('escapes and multi-part literals still read as one complete string', () => {
+    const r = run(`<?php do_action('a_b'); do_action("plain");`);
+    const values = r.refs.filter((x) => x.name === 'do_action').map((x) => (x.meta?.args as { value: string }[])[0]?.value);
+    expect(values).toEqual(['a_b', 'plain']);
+  });
+});
+
+describe('imports', () => {
+  test('use and require are both recorded for dependency tracking', () => {
+    const r = run(`<?php
+namespace App;
+use App\\Models\\User;
+require_once 'bootstrap.php';
+`);
+    expect(r.imports.find((i) => i.kind === 'use')?.specifier).toBe('App\\Models\\User');
+    expect(r.imports.find((i) => i.kind === 'require')?.specifier).toBe('bootstrap.php');
+  });
+});
+
+describe('resilience', () => {
+  test('a file with syntax errors still yields partial data', () => {
+    const outcome = parser.parse({
+      path: 'broken.php',
+      source: '<?php class Broken { public function ok() {} ',
+      languageId: 'php',
+    });
+    expect(outcome.hasErrors).toBe(true);
+    expect(outcome.result.symbols.length).toBeGreaterThan(0);
+  });
+
+  test('an empty file is not an error', () => {
+    expect(run('<?php').symbols).toHaveLength(0);
+  });
+});

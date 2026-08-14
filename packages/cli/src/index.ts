@@ -105,8 +105,57 @@ export async function run(argv: readonly string[]): Promise<number> {
       return report.ok ? 0 : 1;
     }
 
-    case 'index':
-      throw new NotImplemented('index', 'M1');
+    case 'index': {
+      const { index } = await import('@codegraph/indexer');
+      const db = GraphDb.open({ root, local });
+      try {
+        const quiet = json || flags.get('quiet') === true;
+        const report = await index({
+          root,
+          db,
+          registry: buildRegistry(),
+          full: flags.get('full') === true,
+          ...(quiet
+            ? {}
+            : {
+                onProgress: (done, total) => {
+                  if (done % 250 === 0 || done === total) {
+                    process.stderr.write(`\r  ${done}/${total} files`);
+                  }
+                },
+              }),
+        });
+        if (!quiet) process.stderr.write('\r\x1b[K');
+
+        if (json) {
+          process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `indexed ${report.parsed} files in ${report.seconds.toFixed(2)}s` +
+              ` (${report.unchanged} unchanged, ${report.removed} removed)\n` +
+              `  ${report.stats.symbols} symbols, ${report.stats.scopes} scopes,` +
+              ` ${report.stats.bindings} bindings, ${report.stats.refs} refs\n`,
+          );
+          // Truncation and failures are always reported: an agent that does not
+          // know its index is partial will reason wrongly about the result.
+          if (report.truncated) process.stdout.write('  warning: file discovery hit its limit\n');
+          if (report.withSyntaxErrors > 0) {
+            process.stdout.write(`  ${report.withSyntaxErrors} files had syntax errors (indexed partially)\n`);
+          }
+          if (report.stats.duplicateQnames > 0) {
+            process.stdout.write(`  ${report.stats.duplicateQnames} duplicate qualified names skipped\n`);
+          }
+          if (report.failed.length > 0) {
+            process.stdout.write(`  ${report.failed.length} files failed:\n`);
+            for (const f of report.failed.slice(0, 5)) process.stdout.write(`    ${f.path}: ${f.error}\n`);
+            if (report.failed.length > 5) process.stdout.write(`    ... and ${report.failed.length - 5} more\n`);
+          }
+        }
+        return report.failed.length > 0 ? 1 : 0;
+      } finally {
+        db.close();
+      }
+    }
     case 'query':
     case 'mcp':
       throw new NotImplemented(command, 'M4');

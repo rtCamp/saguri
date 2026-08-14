@@ -1,3 +1,5 @@
+import type { Extractor } from '@codegraph/parse';
+
 import type { EdgeKind, SymbolKind } from './kinds.ts';
 
 /**
@@ -21,12 +23,13 @@ export interface LanguagePack {
   readonly id: string;
   /** File extensions this language claims, lowercase and dot-prefixed. */
   readonly extensions: readonly string[];
-  /** Filename of the vendored grammar under `grammars/`, e.g. `php.wasm`.
+  /** Absolute path to the vendored grammar, supplied by the pack via a
+   *  `with { type: 'file' }` import so it embeds into the compiled binary.
    *  WASM, not native: two or more Bun workers doing sustained NAPI allocation
    *  panics Bun, and WASM measured fastest in a worker pool regardless. */
-  readonly grammar: string;
-  /** M1: builds the scope tree, symbols, bindings and refs for one parsed file. */
-  readonly extract?: unknown;
+  readonly grammarPath: string;
+  /** Builds the scope tree, symbols, bindings and refs for one parsed file. */
+  readonly extract: Extractor;
 }
 
 /** M2: contributes binding sources -- PSR-4 from composer.json, tsconfig paths,

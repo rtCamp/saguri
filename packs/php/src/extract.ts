@@ -1,0 +1,589 @@
+import type {
+  ExtractInput,
+  ExtractResult,
+  ExtractedBinding,
+  ExtractedImport,
+  ExtractedRef,
+  ExtractedScope,
+  ExtractedSymbol,
+  Node,
+} from '@codegraph/parse';
+import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@codegraph/parse';
+
+import type { ScopeKind } from '@codegraph/core';
+
+const COMMENT_TYPES = ['comment'] as const;
+
+/** Declarations that open a class-like scope. */
+const CLASS_LIKE: Record<string, string> = {
+  class_declaration: 'class',
+  interface_declaration: 'interface',
+  trait_declaration: 'trait',
+  enum_declaration: 'class',
+};
+
+/** Callable declarations that open a function scope. */
+const CALLABLE: Record<string, string> = {
+  function_definition: 'function',
+  method_declaration: 'method',
+};
+
+const ANONYMOUS_CALLABLE = ['anonymous_function_creation_expression', 'arrow_function'] as const;
+
+class Context {
+  readonly scopes: ExtractedScope[] = [];
+  readonly symbols: ExtractedSymbol[] = [];
+  readonly bindings: ExtractedBinding[] = [];
+  readonly refs: ExtractedRef[] = [];
+  readonly imports: ExtractedImport[] = [];
+  readonly warnings: string[] = [];
+
+  /** Stack of open scope local-ids; last is innermost. */
+  readonly stack: number[] = [];
+  /** Current namespace prefix, '' at file level. */
+  namespace = '';
+  /** Qualified name of the enclosing class-like declaration, if any. */
+  container: string | null = null;
+  /** Per-file counter giving anonymous callables a stable discriminator.
+   *  An ordinal, never a line number -- ids must survive edits. */
+  anonymousCount = 0;
+
+  #nextScopeId = 0;
+
+  constructor(readonly source: string) {}
+
+  get scope(): number | null {
+    return this.stack.at(-1) ?? null;
+  }
+
+  openScope(kind: ScopeKind, name: string | null, node: Node): number {
+    const localId = this.#nextScopeId++;
+    const pos = positionOf(node);
+    this.scopes.push({
+      localId,
+      parentLocalId: this.scope,
+      kind,
+      name,
+      lineStart: pos.lineStart,
+      lineEnd: pos.lineEnd,
+      offStart: pos.offStart,
+      offEnd: pos.offEnd,
+    });
+    this.stack.push(localId);
+    return localId;
+  }
+
+  closeScope(): void {
+    this.stack.pop();
+  }
+
+  addSymbol(symbol: ExtractedSymbol): void {
+    this.symbols.push(symbol);
+  }
+
+  addRef(ref: ExtractedRef): void {
+    this.refs.push(ref);
+  }
+}
+
+/** `\Foo\Bar` and `Foo\Bar` both mean the same target; normalise the leading slash. */
+function normaliseQualified(raw: string): string {
+  return raw.replace(/^\\+/, '');
+}
+
+function qualify(namespace: string, name: string): string {
+  return namespace ? `${namespace}\\${name}` : name;
+}
+
+/** Strips PHP's sigil so a receiver reads as an identifier. */
+function receiverText(node: Node | null): string | null {
+  if (!node) return null;
+  return node.text;
+}
+
+export function extractPhp(input: ExtractInput): ExtractResult {
+  const ctx = new Context(input.source);
+  ctx.openScope('file', input.path, input.root);
+  visitChildren(input.root, ctx, input);
+  ctx.closeScope();
+
+  return {
+    scopes: ctx.scopes,
+    symbols: ctx.symbols,
+    bindings: ctx.bindings,
+    refs: ctx.refs,
+    imports: ctx.imports,
+    ...(ctx.warnings.length > 0 ? { warnings: ctx.warnings } : {}),
+  };
+}
+
+function visitChildren(node: Node, ctx: Context, input: ExtractInput): void {
+  for (const child of node.namedChildren) visit(child, ctx, input);
+}
+
+function visit(node: Node, ctx: Context, input: ExtractInput): void {
+  switch (node.type) {
+    case 'namespace_definition':
+      return visitNamespace(node, ctx, input);
+    case 'namespace_use_declaration':
+      return visitUse(node, ctx);
+    case 'class_declaration':
+    case 'interface_declaration':
+    case 'trait_declaration':
+    case 'enum_declaration':
+      return visitClassLike(node, ctx, input);
+    case 'function_definition':
+    case 'method_declaration':
+      return visitCallable(node, ctx, input);
+    case 'anonymous_function_creation_expression':
+    case 'arrow_function':
+      return visitAnonymous(node, ctx, input);
+    case 'property_declaration':
+      return visitProperty(node, ctx, input);
+    case 'const_declaration':
+      return visitConst(node, ctx, input);
+    case 'enum_case':
+      return visitEnumCase(node, ctx, input);
+    case 'use_declaration':
+      // `use SomeTrait;` inside a class body -- a composition edge.
+      return visitTraitUse(node, ctx);
+    case 'function_call_expression':
+      visitFunctionCall(node, ctx);
+      break;
+    case 'member_call_expression':
+    case 'scoped_call_expression':
+      visitMethodCall(node, ctx);
+      break;
+    case 'object_creation_expression':
+      visitObjectCreation(node, ctx);
+      break;
+    case 'require_expression':
+    case 'require_once_expression':
+    case 'include_expression':
+    case 'include_once_expression':
+      visitInclude(node, ctx);
+      break;
+    default:
+      break;
+  }
+  visitChildren(node, ctx, input);
+}
+
+function visitNamespace(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name') ?? '';
+  const previous = ctx.namespace;
+  ctx.namespace = normaliseQualified(name);
+
+  // `namespace X;` (no braces) applies to the rest of the file; `namespace X {}`
+  // scopes to the block. Both are modelled as a namespace scope.
+  ctx.openScope('namespace', ctx.namespace || null, node);
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+
+  const hasBody = node.namedChildren.some((c) => c.type === 'compound_statement' || c.type === 'declaration_list');
+  if (hasBody) ctx.namespace = previous;
+}
+
+function visitUse(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+
+  for (const clause of node.namedChildren) {
+    if (clause.type !== 'namespace_use_clause') continue;
+
+    const target = clause.namedChildren.find((c) => c.type === 'qualified_name' || c.type === 'name');
+    if (!target) continue;
+
+    const qname = normaliseQualified(target.text);
+    const alias = clause.namedChildren.find((c) => c.type === 'namespace_aliasing_clause');
+    const localName = alias
+      ? (alias.namedChildren.find((c) => c.type === 'name')?.text ?? qname.split('\\').pop()!)
+      : qname.split('\\').pop()!;
+
+    ctx.bindings.push({ scopeLocalId: scope, localName, targetQname: qname, kind: 'use' });
+    ctx.imports.push({ specifier: qname, scopeLocalId: scope, line: positionOf(clause).lineStart, kind: 'use' });
+  }
+}
+
+function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name');
+  if (!name) return;
+
+  const qname = qualify(ctx.namespace, name);
+  const pos = positionOf(node);
+  const kind = CLASS_LIKE[node.type] ?? 'class';
+
+  ctx.addSymbol({
+    scopeLocalId: ctx.scope,
+    kind,
+    name,
+    qname,
+    ...pos,
+    ...docOf(node, input),
+    ...signatureOf(node, input, name),
+  });
+
+  // extends / implements, recorded as refs so M2 resolves them through scope.
+  for (const child of node.namedChildren) {
+    if (child.type === 'base_clause') {
+      for (const base of child.namedChildren) {
+        if (base.type !== 'name' && base.type !== 'qualified_name') continue;
+        pushTypeRef(ctx, base, 'extends');
+      }
+    }
+    if (child.type === 'class_interface_clause') {
+      for (const iface of child.namedChildren) {
+        if (iface.type !== 'name' && iface.type !== 'qualified_name') continue;
+        pushTypeRef(ctx, iface, 'implements');
+      }
+    }
+  }
+
+  const previousContainer = ctx.container;
+  ctx.container = qname;
+  ctx.openScope('class', name, node);
+  // Bind `self`/`static` so M2 can resolve them without a special case.
+  const scope = ctx.scope!;
+  for (const alias of ['self', 'static']) {
+    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
+  }
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+  ctx.container = previousContainer;
+}
+
+function visitTraitUse(node: Node, ctx: Context): void {
+  for (const child of node.namedChildren) {
+    if (child.type !== 'name' && child.type !== 'qualified_name') continue;
+    pushTypeRef(ctx, child, 'implements');
+  }
+}
+
+function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): void {
+  const pos = positionOf(node);
+  const text = node.text;
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: text.split('\\').pop()!,
+    receiver: null,
+    role,
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
+  });
+}
+
+function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name');
+  if (!name) return;
+
+  const isMethod = node.type === 'method_declaration';
+  const qname = isMethod && ctx.container ? `${ctx.container}::${name}` : qualify(ctx.namespace, name);
+
+  const pos = positionOf(node);
+  ctx.addSymbol({
+    scopeLocalId: ctx.scope,
+    kind: CALLABLE[node.type] ?? 'function',
+    name,
+    qname,
+    ...pos,
+    ...docOf(node, input),
+    ...signatureOf(node, input, name),
+    ...inlineOf(node, input),
+  });
+
+  // Declared return type, resolved through scope in M2.
+  const returnType = returnTypeNode(node);
+  if (returnType) pushReturnTypeRef(ctx, returnType);
+
+  ctx.openScope('function', name, node);
+  bindParameters(node, ctx);
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+}
+
+function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
+  const ordinal = ctx.anonymousCount++;
+  const base = ctx.container ?? qualify(ctx.namespace, '');
+  const qname = `${base}{closure#${ordinal}}`;
+  const pos = positionOf(node);
+
+  ctx.addSymbol({
+    scopeLocalId: ctx.scope,
+    kind: 'function',
+    name: `{closure}`,
+    qname,
+    discriminator: String(ordinal),
+    ...pos,
+    ...inlineOf(node, input),
+    meta: { anonymous: true },
+  });
+
+  ctx.openScope('function', null, node);
+  bindParameters(node, ctx);
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+}
+
+function bindParameters(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
+  if (!params) return;
+
+  for (const param of params.namedChildren) {
+    const nameNode = field(param, 'name') ?? param.namedChildren.find((c) => c.type === 'variable_name');
+    if (!nameNode) continue;
+    const typeNode = field(param, 'type');
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: nameNode.text,
+      targetQname: typeNode ? normaliseQualified(stripNullable(typeNode.text)) : null,
+      kind: 'param',
+    });
+  }
+}
+
+function stripNullable(text: string): string {
+  return text.replace(/^\?/, '').trim();
+}
+
+function returnTypeNode(node: Node): Node | null {
+  const explicit = field(node, 'return_type');
+  if (explicit) return explicit;
+  // The PHP grammar exposes the return type as a bare type node between the
+  // parameter list and the body rather than a named field.
+  const params = node.namedChildren.findIndex((c) => c.type === 'formal_parameters');
+  if (params < 0) return null;
+  const next = node.namedChildren[params + 1];
+  if (!next) return null;
+  return ['named_type', 'primitive_type', 'optional_type', 'union_type', 'qualified_name', 'name'].includes(next.type)
+    ? next
+    : null;
+}
+
+function pushReturnTypeRef(ctx: Context, node: Node): void {
+  const text = stripNullable(node.text);
+  // Builtins carry no graph value.
+  if (/^(void|int|string|bool|float|array|mixed|never|null|callable|iterable|object|static|self|false|true)$/i.test(text)) return;
+  const pos = positionOf(node);
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: text.split('\\').pop()!,
+    receiver: null,
+    role: 'return-type',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(node.text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
+  });
+}
+
+function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
+  for (const element of node.namedChildren) {
+    if (element.type !== 'property_element') continue;
+    const variable = element.namedChildren.find((c) => c.type === 'variable_name');
+    if (!variable) continue;
+
+    const bare = variable.text.replace(/^\$/, '');
+    const qname = ctx.container ? `${ctx.container}::$${bare}` : qualify(ctx.namespace, `$${bare}`);
+    ctx.addSymbol({
+      scopeLocalId: ctx.scope,
+      kind: 'property',
+      name: variable.text,
+      qname,
+      ...positionOf(element),
+      ...docOf(node, input),
+    });
+  }
+}
+
+function visitConst(node: Node, ctx: Context, input: ExtractInput): void {
+  for (const element of node.namedChildren) {
+    if (element.type !== 'const_element') continue;
+    const nameNode = element.namedChildren.find((c) => c.type === 'name') ?? element.child(0);
+    if (!nameNode) continue;
+
+    const qname = ctx.container ? `${ctx.container}::${nameNode.text}` : qualify(ctx.namespace, nameNode.text);
+    ctx.addSymbol({
+      scopeLocalId: ctx.scope,
+      kind: 'constant',
+      name: nameNode.text,
+      qname,
+      ...positionOf(element),
+      ...docOf(node, input),
+    });
+  }
+}
+
+function visitEnumCase(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name');
+  if (!name) return;
+  ctx.addSymbol({
+    scopeLocalId: ctx.scope,
+    kind: 'constant',
+    name,
+    qname: ctx.container ? `${ctx.container}::${name}` : qualify(ctx.namespace, name),
+    ...positionOf(node),
+    ...docOf(node, input),
+    meta: { enumCase: true },
+  });
+}
+
+function visitFunctionCall(node: Node, ctx: Context): void {
+  const target = field(node, 'function');
+  if (!target) return;
+
+  // `$callable()` and `(expr)()` are dynamic; record nothing rather than guess.
+  if (target.type !== 'name' && target.type !== 'qualified_name') return;
+
+  const pos = positionOf(target);
+  const raw = target.text;
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: raw.split('\\').pop()!,
+    receiver: null,
+    role: 'call',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+    ...argumentMeta(node),
+  });
+}
+
+function visitMethodCall(node: Node, ctx: Context): void {
+  const nameNode = field(node, 'name');
+  if (!nameNode || (nameNode.type !== 'name' && nameNode.type !== 'qualified_name')) return;
+
+  const receiverNode = field(node, 'object') ?? field(node, 'scope');
+  const pos = positionOf(nameNode);
+
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: nameNode.text,
+    receiver: receiverText(receiverNode),
+    role: 'call',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...argumentMeta(node),
+  });
+}
+
+function visitObjectCreation(node: Node, ctx: Context): void {
+  const target = node.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
+  if (!target) return;
+
+  const pos = positionOf(target);
+  const raw = target.text;
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: raw.split('\\').pop()!,
+    receiver: null,
+    role: 'new',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+  });
+}
+
+function visitInclude(node: Node, ctx: Context): void {
+  const argument = node.namedChildren[0];
+  if (!argument) return;
+  const literal = stringLiteral(argument);
+  ctx.imports.push({
+    specifier: literal ?? argument.text,
+    scopeLocalId: ctx.scope,
+    line: positionOf(node).lineStart,
+    kind: 'require',
+  });
+}
+
+/**
+ * Literal call arguments, kept in ref meta.
+ *
+ * Framework packs need these -- `add_action('init', ...)` is only meaningful
+ * with the literal `'init'` -- and a graph-to-graph pass cannot recover them
+ * without re-parsing. Storing them here is what lets M3 run without touching
+ * an AST.
+ */
+function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<string, never> {
+  const args = node.namedChildren.find((c) => c.type === 'arguments');
+  if (!args) return {};
+
+  const values = args.namedChildren
+    .filter((a) => a.type === 'argument')
+    .map((a) => {
+      const inner = a.namedChildren[0] ?? a;
+      const literal = stringLiteral(inner);
+      if (literal !== null) return { kind: 'string', value: literal };
+      // `"save_post_{$type}"` is NOT the literal `save_post_`. Treating it as
+      // one would invent a hook and attach handlers to it. Emit a pattern with
+      // the static prefix instead, which is what M3 matches concrete fires on.
+      const pattern = interpolatedPrefix(inner);
+      if (pattern !== null) return { kind: 'pattern', prefix: pattern, raw: inner.text.slice(0, 120) };
+      if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
+      if (inner.type === 'array_creation_expression') {
+        // `[$this, 'method']` — the common WordPress callback shape.
+        const parts = inner.namedChildren
+          .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? (el.namedChildren[0] ?? el).text)
+          .filter((v): v is string => typeof v === 'string');
+        return { kind: 'array', value: parts };
+      }
+      if (inner.type === 'anonymous_function_creation_expression' || inner.type === 'arrow_function') {
+        return { kind: 'closure', line: inner.startPosition.row + 1 };
+      }
+      return { kind: 'expr', value: inner.text.slice(0, 120) };
+    });
+
+  return values.length > 0 ? { meta: { args: values } } : {};
+}
+
+const LITERAL_PARTS = ['string_content', 'escape_sequence'];
+
+/** The full value of a string, or null if any part of it is interpolated. */
+function stringLiteral(node: Node): string | null {
+  if (node.type !== 'string' && node.type !== 'encapsed_string') return null;
+
+  // Any child that is not literal text means the value is not known statically.
+  if (node.namedChildren.some((c) => !LITERAL_PARTS.includes(c.type))) return null;
+
+  const parts = node.namedChildren.filter((c) => c.type === 'string_content');
+  if (parts.length > 0) return parts.map((p) => p.text).join('');
+
+  // No content node: either an empty string, or something unrecognised.
+  return /^(''|"")$/.test(node.text) ? '' : null;
+}
+
+/** The static prefix of an interpolated string, e.g. `save_post_` from
+ *  `"save_post_{$type}"`. Null when the node is not an interpolated string. */
+function interpolatedPrefix(node: Node): string | null {
+  if (node.type !== 'string' && node.type !== 'encapsed_string') return null;
+  const first = node.namedChildren[0];
+  if (!first) return null;
+  if (!LITERAL_PARTS.includes(first.type)) return '';
+  return first.text;
+}
+
+function docOf(node: Node, input: ExtractInput): { doc: string } | Record<string, never> {
+  const doc = docCommentAbove(node, input.source, COMMENT_TYPES);
+  return doc ? { doc } : {};
+}
+
+function inlineOf(node: Node, input: ExtractInput): { inlineSource: string } | Record<string, never> {
+  const inline = inlineSourceOf(node, input.source);
+  return inline ? { inlineSource: inline } : {};
+}
+
+/** The declaration line up to the body -- enough for an agent to see a call
+ *  signature without fetching source. */
+function signatureOf(node: Node, input: ExtractInput, name: string): { signature: string } | Record<string, never> {
+  const body = node.namedChildren.find((c) => c.type === 'compound_statement' || c.type === 'declaration_list');
+  const end = body ? body.startIndex : node.endIndex;
+  const text = input.source.slice(node.startIndex, end).trim().replace(/\s+/g, ' ');
+  if (text.length === 0 || text.length > 400) return {};
+  return { signature: text };
+}

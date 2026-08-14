@@ -7,9 +7,9 @@ import type { Pack } from './pack.ts';
  * M1 adds `packs/php`, M3 adds `packs/wordpress`, M6 adds `packs/js-ts` and
  * `packs/python`, M7 adds `packs/frappe`.
  */
-const PACKS: readonly Pack[] = [
-  // import phpPack from '../../../packs/php/src/index.ts';
-];
+import php from '@codegraph/pack-php';
+
+const PACKS: readonly Pack[] = [php];
 
 export function buildRegistry(): Registry {
   return new Registry(PACKS);

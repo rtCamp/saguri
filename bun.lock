@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "codegraph",
+      "dependencies": {
+        "web-tree-sitter": "0.24.7",
+      },
       "devDependencies": {
         "@types/bun": "latest",
         "typescript": "^5.6.0",
@@ -17,6 +20,7 @@
       },
       "dependencies": {
         "@codegraph/core": "workspace:*",
+        "@codegraph/indexer": "workspace:*",
         "@codegraph/registry": "workspace:*",
       },
     },
@@ -24,15 +28,47 @@
       "name": "@codegraph/core",
       "version": "0.1.0",
     },
+    "packages/indexer": {
+      "name": "@codegraph/indexer",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "@codegraph/parse": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+      },
+    },
+    "packages/parse": {
+      "name": "@codegraph/parse",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "web-tree-sitter": "0.24.7",
+      },
+    },
     "packages/registry": {
       "name": "@codegraph/registry",
       "version": "0.1.0",
+    },
+    "packs/php": {
+      "name": "@codegraph/pack-php",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "@codegraph/parse": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+      },
     },
   },
   "packages": {
     "@codegraph/cli": ["@codegraph/cli@workspace:packages/cli"],
 
     "@codegraph/core": ["@codegraph/core@workspace:packages/core"],
+
+    "@codegraph/indexer": ["@codegraph/indexer@workspace:packages/indexer"],
+
+    "@codegraph/pack-php": ["@codegraph/pack-php@workspace:packs/php"],
+
+    "@codegraph/parse": ["@codegraph/parse@workspace:packages/parse"],
 
     "@codegraph/registry": ["@codegraph/registry@workspace:packages/registry"],
 
@@ -45,5 +81,7 @@
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 
     "undici-types": ["undici-types@8.3.0", "", {}, "sha512-j375ScV60dom+YkPFIfTLcOiPxkN/buHz5GobjLhixFuANaNs3C9l4GmrWqejgXWJ7BbJcFYpTEUkS1Ge8bpZQ=="],
+
+    "web-tree-sitter": ["web-tree-sitter@0.24.7", "", {}, "sha512-CdC/TqVFbXqR+C51v38hv6wOPatKEUGxa39scAeFSm98wIhZxAYonhRQPSMmfZ2w7JDI0zQDdzdmgtNk06/krQ=="],
   }
 }

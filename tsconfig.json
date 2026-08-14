@@ -20,7 +20,19 @@
     "baseUrl": ".",
     "paths": {
       "@codegraph/core": ["packages/core/src/index.ts"],
-      "@codegraph/registry": ["packages/registry/src/index.ts"]
+      "@codegraph/registry": ["packages/registry/src/index.ts"],
+      "@codegraph/registry/packs": ["packages/registry/src/packs.ts"],
+      "@codegraph/parse": ["packages/parse/src/index.ts"],
+      "@codegraph/indexer": ["packages/indexer/src/index.ts"],
+      "@codegraph/resolve": ["packages/resolve/src/index.ts"],
+      "@codegraph/query": ["packages/query/src/index.ts"],
+      "@codegraph/mcp": ["packages/mcp/src/index.ts"],
+      "@codegraph/viz": ["packages/viz/src/index.ts"],
+      "@codegraph/pack-php": ["packs/php/src/index.ts"],
+      "@codegraph/pack-wordpress": ["packs/wordpress/src/index.ts"],
+      "@codegraph/pack-js-ts": ["packs/js-ts/src/index.ts"],
+      "@codegraph/pack-python": ["packs/python/src/index.ts"],
+      "@codegraph/pack-frappe": ["packs/frappe/src/index.ts"]
     }
   },
   "include": ["packages/**/*.ts", "packs/**/*.ts", "scripts/**/*.ts"],

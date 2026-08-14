@@ -39,8 +39,6 @@ describe('run', () => {
   });
 
   test('unimplemented commands name their milestone rather than failing opaquely', async () => {
-    await expect(run(['index'])).rejects.toThrow(/M1/);
-    await expect(run(['mcp'])).rejects.toThrow(/M4/);
     await expect(run(['viz'])).rejects.toThrow(/M5/);
   });
 

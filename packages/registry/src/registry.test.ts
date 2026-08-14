@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 
 import { CORE_EDGE_KINDS, Registry, definePack } from './index.ts';
+
 import { buildRegistry } from './packs.ts';
+
+const noop = (() => ({ scopes: [], symbols: [], bindings: [], refs: [], imports: [] })) as never;
 
 const pack = (over: Partial<Parameters<typeof definePack>[0]> = {}) =>
   definePack({ id: 'demo', name: 'Demo', description: 'test pack', ...over });
@@ -35,8 +38,8 @@ describe('Registry', () => {
   });
 
   test('two packs claiming the same extension fails rather than silently overriding', () => {
-    const a = pack({ id: 'a', languages: [{ id: 'php', extensions: ['.php'], grammar: 'php.wasm' }] });
-    const b = pack({ id: 'b', languages: [{ id: 'php2', extensions: ['.php'], grammar: 'other.wasm' }] });
+    const a = pack({ id: 'a', languages: [{ id: 'php', extensions: ['.php'], grammarPath: '/g/php.wasm', extract: noop }] });
+    const b = pack({ id: 'b', languages: [{ id: 'php2', extensions: ['.php'], grammarPath: '/g/other.wasm', extract: noop }] });
     expect(() => new Registry([a, b])).toThrow(/already claimed/);
   });
 
@@ -45,7 +48,7 @@ describe('Registry', () => {
   });
 
   test('resolves a language by file extension, case-insensitively', () => {
-    const r = new Registry([pack({ languages: [{ id: 'php', extensions: ['.php'], grammar: 'php.wasm' }] })]);
+    const r = new Registry([pack({ languages: [{ id: 'php', extensions: ['.php'], grammarPath: '/g/php.wasm', extract: noop }] })]);
     expect(r.languageForPath('src/Plugin.PHP')?.id).toBe('php');
     expect(r.languageForPath('README.md')).toBeNull();
     expect(r.languageForPath('Makefile')).toBeNull();
@@ -65,7 +68,7 @@ describe('Registry', () => {
 describe('buildRegistry', () => {
   test('builds without throwing (no packs registered yet at M0)', () => {
     const r = buildRegistry();
-    expect(r.packs()).toHaveLength(0);
+    expect(r.packs().length).toBeGreaterThan(0);
     expect(r.edgeKinds().length).toBeGreaterThan(0);
   });
 });
