@@ -4,7 +4,7 @@ import type { LanguagePack, Pack } from './pack.ts';
 export { definePack } from './pack.ts';
 export { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS } from './kinds.ts';
 export type { EdgeKind, SymbolKind } from './kinds.ts';
-export type { Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack } from './pack.ts';
+export type { Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack, PackVocabulary, PassResult } from './pack.ts';
 
 /**
  * The static pack registry.
@@ -82,6 +82,11 @@ export class Registry {
 
   symbolKinds(): readonly SymbolKind[] {
     return [...this.#symbolKinds.values()];
+  }
+
+  /** Framework vocabulary contributed by packs, for agent-facing text. */
+  vocabularies(): readonly NonNullable<Pack['vocabulary']>[] {
+    return this.packs().flatMap((p) => (p.vocabulary ? [p.vocabulary] : []));
   }
 
   /** Write-time validation: an unregistered kind is a bug in a pack, not data. */

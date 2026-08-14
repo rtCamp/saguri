@@ -15,6 +15,15 @@ export default definePack({
   name: 'WordPress',
   description: 'Hook graph, entity registry, and runtime semantics for WordPress.',
 
+  vocabulary: {
+    framework: 'wordpress',
+    label: 'WordPress',
+    entityKinds: ['post_type', 'taxonomy', 'rest_route', 'shortcode', 'block', 'cron_event'],
+    hookExample: 'save_post',
+    guidance:
+      'WordPress actions and filters resolve to their handlers by priority, across plugin, theme and core boundaries.',
+  },
+
   edgeKinds: [
     { id: 'wp:fires', label: 'fires', weight: 7, control: true, color: '#e11d48',
       description: 'Fires an action or filter.' },

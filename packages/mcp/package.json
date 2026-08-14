@@ -1,0 +1,16 @@
+{
+  "name": "@codegraph/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@codegraph/core": "workspace:*",
+    "@codegraph/query": "workspace:*"
+  },
+  "devDependencies": {
+    "@codegraph/indexer": "workspace:*",
+    "@codegraph/resolve": "workspace:*",
+    "@codegraph/registry": "workspace:*"
+  }
+}

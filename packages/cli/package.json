@@ -13,6 +13,8 @@
     "@codegraph/core": "workspace:*",
     "@codegraph/registry": "workspace:*",
     "@codegraph/indexer": "workspace:*",
-    "@codegraph/resolve": "workspace:*"
+    "@codegraph/resolve": "workspace:*",
+    "@codegraph/query": "workspace:*",
+    "@codegraph/mcp": "workspace:*"
   }
 }

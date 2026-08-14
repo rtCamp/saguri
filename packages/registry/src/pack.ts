@@ -77,6 +77,28 @@ export interface PassPack {
   readonly run: (context: never) => PassResult;
 }
 
+/**
+ * Agent-facing vocabulary contributed by a pack.
+ *
+ * Tool descriptions are better with concrete examples -- an agent reads
+ * `e.g. "post_type"` far better than an abstract noun. But those examples are
+ * framework knowledge, so core cannot hold them: the pack supplies them and the
+ * MCP layer interpolates. Caught by the pack-isolation check, which is the
+ * check earning its keep.
+ */
+export interface PackVocabulary {
+  /** Framework name as it appears in the entities table, e.g. `wordpress`. */
+  readonly framework: string;
+  /** Human label, e.g. `WordPress`. */
+  readonly label: string;
+  /** Representative entity kinds, for tool documentation. */
+  readonly entityKinds: readonly string[];
+  /** A representative hook name, for tool documentation. */
+  readonly hookExample?: string;
+  /** One line describing what this pack lets an agent do. */
+  readonly guidance?: string;
+}
+
 export interface Pack {
   readonly id: string;
   readonly name: string;
@@ -88,6 +110,7 @@ export interface Pack {
   readonly symbolKinds?: readonly SymbolKind[];
   readonly edgeKinds?: readonly EdgeKind[];
   /** M4: framework-specific MCP tools. */
+  readonly vocabulary?: PackVocabulary;
   readonly mcpTools?: readonly unknown[];
 }
 

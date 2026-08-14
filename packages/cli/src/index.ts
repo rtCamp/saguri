@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+
 import { GraphDb, SCHEMA_VERSION, resolveRoot } from '@codegraph/core';
 import { buildRegistry } from '@codegraph/registry/packs';
 
@@ -8,11 +10,11 @@ const USAGE = `codegraph ${VERSION} — a code knowledge graph for AI coding age
 usage: cg <command> [options]
 
   init [path]            create the index for a repository
-  index [path]           (M1) parse and index a repository
-  query <text>           (M4) retrieve against the graph
-  mcp [path]             (M4) run the MCP server over stdio
+  index [path]           parse, index and resolve a repository
+  query <text>           retrieve a context pack for a task, in words
+  mcp [path]             run the MCP server over stdio
   viz [path]             (M5) serve the visualizer
-  install --harness <h>  (M4) wire into claude-code | codex | opencode | cursor
+  install --harness <h>  wire into claude-code | codex | opencode | cursor
   doctor [path]          verify this installation actually works
   version                print the version
 
@@ -158,8 +160,11 @@ export async function run(argv: readonly string[]): Promise<number> {
           if (!quiet) process.stderr.write('\r\x1b[K');
         }
 
+        const { reindexSearch } = await import('@codegraph/query');
+        const indexed = reindexSearch(db);
+
         if (json) {
-          process.stdout.write(`${JSON.stringify({ ...report, resolution, passes }, null, 2)}\n`);
+          process.stdout.write(`${JSON.stringify({ ...report, resolution, passes, searchIndexed: indexed }, null, 2)}\n`);
         } else {
           process.stdout.write(
             `indexed ${report.parsed} files in ${report.seconds.toFixed(2)}s` +
@@ -203,13 +208,72 @@ export async function run(argv: readonly string[]): Promise<number> {
         db.close();
       }
     }
-    case 'query':
-    case 'mcp':
-      throw new NotImplemented(command, 'M4');
+    case 'mcp': {
+      const { serve, buildTools } = await import('@codegraph/mcp');
+      const db = GraphDb.open({ root, local });
+      // stdout is the protocol channel; nothing else may write to it.
+      await serve({ db, version: VERSION, tools: buildTools(buildRegistry()) });
+      db.close();
+      return 0;
+    }
+
+    case 'query': {
+      const text = positional.join(' ').trim();
+      if (!text) throw new Error('usage: cg query <text>');
+      const qmod = await import('@codegraph/query');
+      const db = GraphDb.open({ root: resolveRoot(), local, readonly: true });
+      try {
+        const pack = qmod.contextPack(db, text, {
+          ...(flags.get('budget') ? { budget: Number(flags.get('budget')) } : {}),
+        });
+        if (json) {
+          process.stdout.write(`${JSON.stringify(pack, null, 2)}\n`);
+        } else {
+          for (const sym of pack.symbols) {
+            process.stdout.write(`${sym.qname}  ${sym.path}:${sym.lineStart}  (${sym.why})\n`);
+            if (sym.signature) process.stdout.write(`    ${sym.signature}\n`);
+          }
+          for (const hook of pack.hooks) {
+            process.stdout.write(`hook ${hook.kind} "${hook.name}": ${hook.handlers.length} handlers\n`);
+          }
+          if (pack.truncated) process.stdout.write('  (truncated to fit the budget)\n');
+        }
+        return 0;
+      } finally {
+        db.close();
+      }
+    }
+
+    case 'install': {
+      const { install, HARNESSES } = await import('./install.ts');
+      const harness = String(flags.get('harness') ?? '');
+      if (!HARNESSES.includes(harness as never)) {
+        throw new Error(`--harness must be one of: ${HARNESSES.join(', ')}`);
+      }
+      const scope = flags.get('scope') === 'user' ? 'user' : 'project';
+      const result = install({
+        harness: harness as never,
+        scope,
+        root,
+        command: process.execPath,
+        // Running from source, the script path has to precede the subcommand.
+        // A compiled binary is its own entry point and needs no prefix.
+        argsPrefix: process.execPath.endsWith('bun') ? [join(import.meta.dir, 'bin.ts')] : [],
+        // Framework specifics come from the packs, never from core.
+        guidance: buildRegistry()
+          .vocabularies()
+          .flatMap((v) => (v.guidance ? [v.guidance] : [])),
+      });
+      process.stdout.write(
+        json
+          ? `${JSON.stringify(result, null, 2)}\n`
+          : `configured ${result.harness} (${result.scope})\n${result.files.map((f) => `  wrote ${f}`).join('\n')}\n${result.notes.map((n) => `  note: ${n}`).join('\n')}\n`,
+      );
+      return 0;
+    }
+
     case 'viz':
       throw new NotImplemented('viz', 'M5');
-    case 'install':
-      throw new NotImplemented('install', 'M4');
 
     default:
       process.stderr.write(`unknown command "${command}"\n\n${USAGE}`);

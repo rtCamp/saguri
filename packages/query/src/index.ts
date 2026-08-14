@@ -1,0 +1,502 @@
+import type { GraphDb } from '@codegraph/core';
+
+/**
+ * Retrieval.
+ *
+ * Shaped around what an agent is actually trying to do, not around graph
+ * primitives. Every result is bounded and says so when it was cut short: an
+ * agent that does not know its answer is partial re-queries or reasons wrongly.
+ * Prototype truncates in three places and reports it in one.
+ *
+ * Call sites and small function bodies are returned inline wherever they are
+ * known, because the dominant token cost is round trips, not response size.
+ */
+
+type Raw = GraphDb['db'];
+
+export interface Bounded<T> {
+  items: T[];
+  truncated: boolean;
+  total: number;
+}
+
+const DEFAULT_LIMIT = 25;
+const MAX_LIMIT = 200;
+
+function clamp(limit: number | undefined): number {
+  if (limit === undefined) return DEFAULT_LIMIT;
+  return Math.max(1, Math.min(MAX_LIMIT, Math.floor(limit)));
+}
+
+function bounded<T>(rows: T[], limit: number, total: number): Bounded<T> {
+  return { items: rows.slice(0, limit), truncated: total > limit, total };
+}
+
+// ---------------------------------------------------------------- freshness
+
+export interface Status {
+  root: string | null;
+  indexedAt: number | null;
+  resolvedAt: number | null;
+  files: number;
+  symbols: number;
+  edges: number;
+  entities: number;
+  unresolvedRefs: number;
+  /** Files whose content hash no longer matches what was indexed. */
+  stale: boolean;
+}
+
+export function status(db: GraphDb): Status {
+  const one = (sql: string) => db.db.query<{ c: number }, []>(sql).get()?.c ?? 0;
+  const indexedAt = db.getMeta('indexed_at');
+  const resolvedAt = db.getMeta('resolved_at');
+  return {
+    root: db.getMeta('root'),
+    indexedAt: indexedAt ? Number(indexedAt) : null,
+    resolvedAt: resolvedAt ? Number(resolvedAt) : null,
+    files: one(`SELECT count(*) c FROM files`),
+    symbols: one(`SELECT count(*) c FROM symbols`),
+    edges: one(`SELECT count(*) c FROM edges`),
+    entities: one(`SELECT count(*) c FROM entities`),
+    unresolvedRefs: one(`SELECT count(*) c FROM refs WHERE resolved_symbol IS NULL`),
+    stale: resolvedAt === null || (indexedAt !== null && Number(resolvedAt) < Number(indexedAt)),
+  };
+}
+
+// ------------------------------------------------------------------- search
+
+export function reindexSearch(db: GraphDb): number {
+  const raw = db.db;
+  raw.exec(`DELETE FROM symbol_fts`);
+  raw.exec(`
+    INSERT INTO symbol_fts (symbol_id, name, qname, path, doc, source)
+    SELECT s.id, s.name, replace(s.qname, '\\', ' '), f.path,
+           COALESCE(s.doc, ''), COALESCE(s.signature, '')
+      FROM symbols s JOIN files f ON f.id = s.file_id
+     WHERE s.kind != 'file'
+  `);
+  return raw.query<{ c: number }, []>(`SELECT count(*) c FROM symbol_fts`).get()?.c ?? 0;
+}
+
+export interface SearchHit {
+  id: string;
+  name: string;
+  qname: string;
+  kind: string;
+  path: string;
+  line: number;
+  signature: string | null;
+  doc: string | null;
+}
+
+/**
+ * Lexical search over names, qualified names, paths, docs and signatures.
+ *
+ * Terms are ANDed, unlike prototype's pure OR, whose precision degrades as a query
+ * gets longer -- exactly backwards for agent queries, which are wordy. Falls
+ * back to OR only when AND finds nothing, so a long query still returns
+ * something rather than an empty list.
+ */
+export function search(db: GraphDb, query: string, limit?: number): Bounded<SearchHit> {
+  const n = clamp(limit);
+  const terms = query.match(/[\p{L}\p{N}_$]+/gu) ?? [];
+  if (terms.length === 0) return { items: [], truncated: false, total: 0 };
+
+  const run = (joiner: string): SearchHit[] => {
+    const expr = terms.map((t) => `"${t.replace(/"/g, '')}"*`).join(` ${joiner} `);
+    try {
+      return db.db
+        .prepare(
+          `SELECT s.id, s.name, s.qname, s.kind, f.path, s.line_start AS line,
+                  s.signature, s.doc
+             FROM symbol_fts x
+             JOIN symbols s ON s.id = x.symbol_id
+             JOIN files f   ON f.id = s.file_id
+            WHERE symbol_fts MATCH ?
+            ORDER BY bm25(symbol_fts, 10.0, 8.0, 1.0, 2.0, 3.0)
+            LIMIT ?`,
+        )
+        .all(expr, n + 1) as SearchHit[];
+    } catch {
+      return [];
+    }
+  };
+
+  let rows = run('AND');
+  if (rows.length === 0) rows = run('OR');
+
+  // Exact-name matches first: an agent searching a symbol usually knows it.
+  const lowered = query.toLowerCase();
+  rows.sort((a, b) => Number(b.name.toLowerCase() === lowered) - Number(a.name.toLowerCase() === lowered));
+
+  return bounded(rows, n, rows.length);
+}
+
+// ------------------------------------------------------------------- symbol
+
+export interface SymbolDetail {
+  id: string;
+  name: string;
+  qname: string;
+  kind: string;
+  lang: string;
+  path: string;
+  lineStart: number;
+  lineEnd: number;
+  signature: string | null;
+  doc: string | null;
+  /** Present for small declarations, saving a file read entirely. */
+  inlineSource: string | null;
+  callerCount: number;
+  calleeCount: number;
+}
+
+export function getSymbol(db: GraphDb, id: string): SymbolDetail | null {
+  const row = db.db
+    .prepare(
+      `SELECT s.id, s.name, s.qname, s.kind, s.lang, f.path,
+              s.line_start AS lineStart, s.line_end AS lineEnd,
+              s.signature, s.doc, s.inline_source AS inlineSource,
+              (SELECT count(*) FROM edges e WHERE e.dst = s.id AND e.type IN ('calls','constructs')) AS callerCount,
+              (SELECT count(*) FROM edges e WHERE e.src = s.id AND e.type IN ('calls','constructs')) AS calleeCount
+         FROM symbols s JOIN files f ON f.id = s.file_id
+        WHERE s.id = ?`,
+    )
+    .get(id) as SymbolDetail | null;
+  return row ?? null;
+}
+
+/** Resolve a user-supplied name or id to a symbol id. */
+export function lookup(db: GraphDb, nameOrId: string): string | null {
+  const direct = db.db.prepare(`SELECT id FROM symbols WHERE id = ?`).get(nameOrId) as { id: string } | null;
+  if (direct) return direct.id;
+  const byQname = db.db.prepare(`SELECT id FROM symbols WHERE qname = ? ORDER BY id LIMIT 1`).get(nameOrId) as { id: string } | null;
+  if (byQname) return byQname.id;
+  const byName = db.db
+    .prepare(`SELECT id FROM symbols WHERE name = ? AND kind != 'file' ORDER BY id LIMIT 1`)
+    .get(nameOrId) as { id: string } | null;
+  return byName?.id ?? null;
+}
+
+// ------------------------------------------------------------- relationships
+
+export interface Relation {
+  id: string;
+  qname: string;
+  kind: string;
+  path: string;
+  line: number;
+  type: string;
+  confidence: number;
+  /** Exact locations, so the caller need never open the file. */
+  callSites: { path: string; line: number; col: number }[];
+}
+
+export interface RelationOptions {
+  limit?: number;
+  /** Drop edges below this confidence. Defaults to 0.5, which excludes the
+   *  ambiguous tier -- an agent asking "who calls this" wants edges it can act on. */
+  minConfidence?: number;
+  types?: readonly string[];
+}
+
+function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: RelationOptions): Bounded<Relation> {
+  const n = clamp(options.limit);
+  const minConfidence = options.minConfidence ?? 0.5;
+  const types = options.types ?? ['calls', 'constructs'];
+  const typeList = types.map((t) => `'${t.replace(/'/g, "")}'`).join(',');
+
+  const [self, other] = direction === 'in' ? ['dst', 'src'] : ['src', 'dst'];
+  const rows = db.db
+    .prepare(
+      `SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line,
+              e.type, e.confidence, e.meta
+         FROM edges e
+         JOIN symbols s ON s.id = e.${other}
+         JOIN files f   ON f.id = s.file_id
+        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList})
+        ORDER BY e.confidence DESC, e.weight DESC
+        LIMIT ?`,
+    )
+    .all(id, minConfidence, n + 1) as (Omit<Relation, 'callSites'> & { meta: string })[];
+
+  const total = db.db
+    .prepare(
+      `SELECT count(*) c FROM edges e WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList})`,
+    )
+    .get(id, minConfidence) as { c: number };
+
+  const items = rows.map(({ meta, ...rest }) => ({
+    ...rest,
+    callSites: (JSON.parse(meta || '{}').call_sites ?? []).slice(0, 5),
+  }));
+  return bounded(items, n, total.c);
+}
+
+export const callers = (db: GraphDb, id: string, options: RelationOptions = {}) =>
+  relations(db, id, 'in', options);
+export const callees = (db: GraphDb, id: string, options: RelationOptions = {}) =>
+  relations(db, id, 'out', options);
+
+// -------------------------------------------------------------------- hooks
+
+export interface HookHandler {
+  id: string;
+  qname: string;
+  path: string;
+  line: number;
+  priority: number;
+  confidence: number;
+}
+
+export interface HookInfo {
+  name: string;
+  kind: string;
+  framework: string;
+  pattern: boolean;
+  firedBy: { qname: string; path: string; line: number }[];
+  handlers: HookHandler[];
+  truncated: boolean;
+}
+
+/**
+ * Every handler of a hook, ordered by priority, plus every site that fires it.
+ *
+ * This is the query the project exists for. Framework-agnostic at this layer:
+ * it reads the entity table, so Frappe doc_events answer the same call.
+ */
+export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo[] {
+  const n = clamp(limit);
+  const entities = db.db
+    .prepare(`SELECT id, kind, framework, name, meta FROM entities WHERE name = ? OR name = ? || '*'`)
+    .all(name, name) as { id: string; kind: string; framework: string; name: string; meta: string }[];
+
+  return entities.map((entity) => {
+    const handlers = db.db
+      .prepare(
+        `SELECT s.id, s.qname, f.path, s.line_start AS line,
+                COALESCE(json_extract(e.meta,'$.priority'), 10) AS priority, e.confidence
+           FROM edges e
+           JOIN symbols s ON s.id = e.dst
+           JOIN files f   ON f.id = s.file_id
+          WHERE e.src = ? AND e.type = 'wp:dispatches'
+          ORDER BY priority, s.qname
+          LIMIT ?`,
+      )
+      .all(entity.id, n + 1) as HookHandler[];
+
+    const firedBy = db.db
+      .prepare(
+        `SELECT s.qname, f.path, json_extract(e.meta,'$.call_sites[0].line') AS line
+           FROM edges e
+           JOIN symbols s ON s.id = e.src
+           JOIN files f   ON f.id = s.file_id
+          WHERE e.dst = ? AND e.type = 'wp:fires'
+          ORDER BY s.qname LIMIT ?`,
+      )
+      .all(entity.id, n) as { qname: string; path: string; line: number }[];
+
+    return {
+      name: entity.name,
+      kind: entity.kind,
+      framework: entity.framework,
+      pattern: JSON.parse(entity.meta || '{}').pattern === true,
+      firedBy,
+      handlers: handlers.slice(0, n),
+      truncated: handlers.length > n,
+    };
+  });
+}
+
+export interface EntityHit {
+  id: string;
+  framework: string;
+  kind: string;
+  name: string;
+  definedBy: string | null;
+  path: string | null;
+  line: number | null;
+}
+
+export function findEntity(
+  db: GraphDb,
+  query: { name?: string; kind?: string; framework?: string },
+  limit?: number,
+): Bounded<EntityHit> {
+  const n = clamp(limit);
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  if (query.name) { where.push(`(en.name = ? OR en.name LIKE ?)`); args.push(query.name, `%${query.name}%`); }
+  if (query.kind) { where.push(`en.kind = ?`); args.push(query.kind); }
+  if (query.framework) { where.push(`en.framework = ?`); args.push(query.framework); }
+  const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+  const rows = db.db
+    .prepare(
+      `SELECT en.id, en.framework, en.kind, en.name, en.defined_by AS definedBy,
+              json_extract(en.meta,'$.path') AS path, json_extract(en.meta,'$.line') AS line
+         FROM entities en ${clause}
+        ORDER BY en.kind, en.name LIMIT ?`,
+    )
+    .all(...args, n + 1) as EntityHit[];
+
+  const total = db.db.prepare(`SELECT count(*) c FROM entities en ${clause}`).get(...args) as { c: number };
+  return bounded(rows, n, total.c);
+}
+
+// ------------------------------------------------------------------- impact
+
+export interface ImpactHit {
+  id: string;
+  qname: string;
+  kind: string;
+  path: string;
+  line: number;
+  /** Hops from the changed symbol. 1 is a direct caller. */
+  depth: number;
+  confidence: number;
+}
+
+/**
+ * What could break if this symbol changes.
+ *
+ * Reverse reachability over control-flow edges, including hook dispatch, so a
+ * WordPress handler's blast radius includes everything that fires its hook.
+ * Bounded by depth and by a frontier cap: capping the recursive term rather
+ * than the result set measured 6x faster on a 1.7M-edge graph.
+ */
+export function impactOf(
+  db: GraphDb,
+  id: string,
+  options: { depth?: number; limit?: number; minConfidence?: number } = {},
+): Bounded<ImpactHit> {
+  const n = clamp(options.limit);
+  const depth = Math.max(1, Math.min(6, options.depth ?? 3));
+  const minConfidence = options.minConfidence ?? 0.5;
+  const FRONTIER = 5000;
+
+  const rows = db.db
+    .prepare(
+      `WITH RECURSIVE up(id, depth) AS (
+         SELECT ?, 0
+         UNION
+         SELECT e.src, u.depth + 1
+           FROM up u JOIN edges e ON e.dst = u.id
+          WHERE u.depth < ? AND e.confidence >= ?
+            AND e.type IN ('calls','constructs','wp:dispatches','wp:fires')
+          LIMIT ${FRONTIER}
+       )
+       SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line, u.depth,
+              1.0 AS confidence
+         FROM up u
+         JOIN symbols s ON s.id = u.id
+         JOIN files f   ON f.id = s.file_id
+        WHERE u.depth > 0
+        ORDER BY u.depth, s.qname
+        LIMIT ?`,
+    )
+    .all(id, depth, minConfidence, n + 1) as ImpactHit[];
+
+  return bounded(rows, n, rows.length);
+}
+
+// ------------------------------------------------------------- context pack
+
+export interface ContextPack {
+  query: string;
+  symbols: (SymbolDetail & { why: string })[];
+  hooks: HookInfo[];
+  entities: EntityHit[];
+  /** Rough character count of the pack, so a caller can budget. */
+  size: number;
+  truncated: boolean;
+}
+
+/**
+ * One call that returns what an agent needs to start a task.
+ *
+ * The dominant token cost is round trips -- eight calls to assemble what one
+ * should return. This bundles the search hits, their immediate neighbourhood,
+ * inline source where small, and any framework hooks or entities matching the
+ * task description, under a character budget.
+ */
+export function contextPack(
+  db: GraphDb,
+  query: string,
+  options: { budget?: number; limit?: number } = {},
+): ContextPack {
+  const budget = options.budget ?? 12_000;
+  const limit = clamp(options.limit ?? 8);
+
+  const hits = search(db, query, limit).items;
+  const symbols: (SymbolDetail & { why: string })[] = [];
+  let size = 0;
+  let truncated = false;
+
+  const push = (id: string, why: string): boolean => {
+    if (symbols.some((s) => s.id === id)) return true;
+    const detail = getSymbol(db, id);
+    if (!detail) return true;
+    const cost = (detail.inlineSource?.length ?? 0) + (detail.doc?.length ?? 0) + (detail.signature?.length ?? 0) + 120;
+    if (size + cost > budget) { truncated = true; return false; }
+    size += cost;
+    symbols.push({ ...detail, why });
+    return true;
+  };
+
+  for (const hit of hits) if (!push(hit.id, 'matched the query')) break;
+
+  // One hop out from the best match: what it calls, and who calls it.
+  const seed = hits[0];
+  if (seed && !truncated) {
+    for (const c of callees(db, seed.id, { limit: 5 }).items) {
+      if (!push(c.id, `called by ${seed.name}`)) break;
+    }
+    for (const c of callers(db, seed.id, { limit: 5 }).items) {
+      if (!push(c.id, `calls ${seed.name}`)) break;
+    }
+  }
+
+  const terms = query.match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const hooks = terms.flatMap((t) => resolveHook(db, t, 10)).slice(0, 3);
+  const entities = terms.flatMap((t) => findEntity(db, { name: t }, 5).items).slice(0, 5);
+
+  return { query, symbols, hooks, entities, size, truncated };
+}
+
+// --------------------------------------------------------------------- path
+
+export interface PathStep {
+  id: string;
+  qname: string;
+  path: string;
+  line: number;
+}
+
+/** Shortest control-flow path between two symbols, or null. */
+export function pathBetween(db: GraphDb, from: string, to: string, maxDepth = 6): PathStep[] | null {
+  const rows = db.db
+    .prepare(
+      `WITH RECURSIVE walk(id, depth, trail) AS (
+         SELECT ?, 0, ?
+         UNION
+         SELECT e.dst, w.depth + 1, w.trail || '>' || e.dst
+           FROM walk w JOIN edges e ON e.src = w.id
+          WHERE w.depth < ? AND e.confidence >= 0.5
+            AND e.type IN ('calls','constructs','wp:dispatches','wp:fires')
+            AND instr(w.trail, e.dst) = 0
+          LIMIT 20000
+       )
+       SELECT trail FROM walk WHERE id = ? ORDER BY depth LIMIT 1`,
+    )
+    .get(from, from, maxDepth, to) as { trail: string } | null;
+
+  if (!rows) return null;
+  const ids = rows.trail.split('>');
+  const stmt = db.db.prepare(
+    `SELECT s.id, s.qname, f.path, s.line_start AS line
+       FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?`,
+  );
+  return ids.map((id) => stmt.get(id) as PathStep).filter(Boolean);
+}

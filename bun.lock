@@ -21,6 +21,8 @@
       "dependencies": {
         "@codegraph/core": "workspace:*",
         "@codegraph/indexer": "workspace:*",
+        "@codegraph/mcp": "workspace:*",
+        "@codegraph/query": "workspace:*",
         "@codegraph/registry": "workspace:*",
         "@codegraph/resolve": "workspace:*",
       },
@@ -38,12 +40,32 @@
         "@codegraph/registry": "workspace:*",
       },
     },
+    "packages/mcp": {
+      "name": "@codegraph/mcp",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "@codegraph/query": "workspace:*",
+      },
+      "devDependencies": {
+        "@codegraph/indexer": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+        "@codegraph/resolve": "workspace:*",
+      },
+    },
     "packages/parse": {
       "name": "@codegraph/parse",
       "version": "0.1.0",
       "dependencies": {
         "@codegraph/core": "workspace:*",
         "web-tree-sitter": "0.24.7",
+      },
+    },
+    "packages/query": {
+      "name": "@codegraph/query",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
       },
     },
     "packages/registry": {
@@ -90,11 +112,15 @@
 
     "@codegraph/indexer": ["@codegraph/indexer@workspace:packages/indexer"],
 
+    "@codegraph/mcp": ["@codegraph/mcp@workspace:packages/mcp"],
+
     "@codegraph/pack-php": ["@codegraph/pack-php@workspace:packs/php"],
 
     "@codegraph/pack-wordpress": ["@codegraph/pack-wordpress@workspace:packs/wordpress"],
 
     "@codegraph/parse": ["@codegraph/parse@workspace:packages/parse"],
+
+    "@codegraph/query": ["@codegraph/query@workspace:packages/query"],
 
     "@codegraph/registry": ["@codegraph/registry@workspace:packages/registry"],
 
