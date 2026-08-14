@@ -123,13 +123,22 @@ export class Writer {
 
     const seen = new Set<string>();
     for (const symbol of input.result.symbols) {
-      const id = symbolId(input.lang, input.path, symbol.qname, symbol.discriminator);
+      let id = symbolId(input.lang, input.path, symbol.qname, symbol.discriminator);
+
+      // Two declarations sharing a qualified name in one file -- conditional
+      // definitions, or object-literal methods that share a bare name. They are
+      // genuinely distinct declarations, so they get an ordinal rather than
+      // being dropped; dropping them loses 1852 symbols on WordPress alone.
       if (seen.has(id)) {
-        // Two declarations sharing a qualified name in one file: conditional
-        // definitions, or a pack that forgot a discriminator. Counted and
-        // reported rather than silently overwriting.
         this.stats.duplicateQnames++;
-        continue;
+        let ordinal = 1;
+        do {
+          id = symbolId(
+            input.lang, input.path, symbol.qname,
+            `${symbol.discriminator ?? ''}#${ordinal++}`,
+          );
+        } while (seen.has(id) && ordinal < 1000);
+        if (seen.has(id)) continue;
       }
       seen.add(id);
 

@@ -181,7 +181,7 @@ export async function run(argv: readonly string[]): Promise<number> {
             process.stdout.write(`  ${report.withSyntaxErrors} files had syntax errors (indexed partially)\n`);
           }
           if (report.stats.duplicateQnames > 0) {
-            process.stdout.write(`  ${report.stats.duplicateQnames} duplicate qualified names skipped\n`);
+            process.stdout.write(`  ${report.stats.duplicateQnames} duplicate qualified names disambiguated\n`);
           }
           if (report.failed.length > 0) {
             process.stdout.write(`  ${report.failed.length} files failed:\n`);
