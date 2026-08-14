@@ -13,7 +13,7 @@ usage: cg <command> [options]
   index [path]           parse, index and resolve a repository
   query <text>           retrieve a context pack for a task, in words
   mcp [path]             run the MCP server over stdio
-  viz [path]             (M5) serve the visualizer
+  viz [path]             serve the browser visualizer
   install --harness <h>  wire into claude-code | codex | opencode | cursor
   doctor [path]          verify this installation actually works
   version                print the version
@@ -21,6 +21,8 @@ usage: cg <command> [options]
 options:
   --local                store the index in <repo>/.codegraph instead of ~/.codegraph
   --json                 machine-readable output
+  --full                 re-index everything, ignoring content hashes
+  --port <n>             visualizer port (default 3737)
 `;
 
 interface Args {
@@ -272,8 +274,19 @@ export async function run(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
-    case 'viz':
-      throw new NotImplemented('viz', 'M5');
+    case 'viz': {
+      const { serveViz } = await import('@codegraph/viz');
+      const db = GraphDb.open({ root, local, readonly: true });
+      const port = Number(flags.get('port') ?? 3737);
+      const handle = serveViz({ db, registry: buildRegistry(), port });
+      process.stdout.write(`codegraph visualizer on ${handle.url}\n  ctrl-c to stop\n`);
+      await new Promise<void>((resolve) => {
+        const stop = () => { handle.stop(); db.close(); resolve(); };
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+      });
+      return 0;
+    }
 
     default:
       process.stderr.write(`unknown command "${command}"\n\n${USAGE}`);

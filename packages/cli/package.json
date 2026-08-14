@@ -15,6 +15,7 @@
     "@codegraph/indexer": "workspace:*",
     "@codegraph/resolve": "workspace:*",
     "@codegraph/query": "workspace:*",
-    "@codegraph/mcp": "workspace:*"
+    "@codegraph/mcp": "workspace:*",
+    "@codegraph/viz": "workspace:*"
   }
 }

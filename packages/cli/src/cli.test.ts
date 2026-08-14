@@ -38,10 +38,6 @@ describe('run', () => {
     expect(await run(['doctor', '--json'])).toBe(0);
   });
 
-  test('unimplemented commands name their milestone rather than failing opaquely', async () => {
-    await expect(run(['viz'])).rejects.toThrow(/M5/);
-  });
-
   test('version is a plain semver', () => {
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
