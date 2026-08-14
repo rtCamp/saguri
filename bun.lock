@@ -70,6 +70,18 @@
         "@codegraph/registry": "workspace:*",
       },
     },
+    "packs/wordpress": {
+      "name": "@codegraph/pack-wordpress",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+      },
+      "devDependencies": {
+        "@codegraph/indexer": "workspace:*",
+        "@codegraph/resolve": "workspace:*",
+      },
+    },
   },
   "packages": {
     "@codegraph/cli": ["@codegraph/cli@workspace:packages/cli"],
@@ -79,6 +91,8 @@
     "@codegraph/indexer": ["@codegraph/indexer@workspace:packages/indexer"],
 
     "@codegraph/pack-php": ["@codegraph/pack-php@workspace:packs/php"],
+
+    "@codegraph/pack-wordpress": ["@codegraph/pack-wordpress@workspace:packs/wordpress"],
 
     "@codegraph/parse": ["@codegraph/parse@workspace:packages/parse"],
 

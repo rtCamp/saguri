@@ -8,8 +8,9 @@ import type { Pack } from './pack.ts';
  * `packs/python`, M7 adds `packs/frappe`.
  */
 import php from '@codegraph/pack-php';
+import wordpress from '@codegraph/pack-wordpress';
 
-const PACKS: readonly Pack[] = [php];
+const PACKS: readonly Pack[] = [php, wordpress];
 
 export function buildRegistry(): Registry {
   return new Registry(PACKS);

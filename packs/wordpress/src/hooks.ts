@@ -1,0 +1,357 @@
+import { type GraphDb, entityId } from '@codegraph/core';
+
+/**
+ * The WordPress hook graph.
+ *
+ * This is the capability the whole project exists for: following an action or
+ * filter from where it fires to every handler, across plugin and theme
+ * boundaries. Prototype cannot express it -- its pub/sub configuration is positional
+ * argument indices, it only fires on string literals, it keys event nodes on a
+ * bare name (so a WordPress action and a JavaScript event of the same name
+ * collide), and it drops any registration written outside a declaration, which
+ * is exactly the plugin-bootstrap case.
+ *
+ * The pass runs entirely against the database. Literal call arguments were
+ * stored on each reference during extraction, so nothing here re-parses source.
+ */
+
+export interface HookCall {
+  /** Function whose call this is, e.g. `add_action`. */
+  fn: string;
+  /** Index of the argument holding the hook name. */
+  nameArg: number;
+  /** Index of the argument holding the callback, when there is one. */
+  callbackArg?: number;
+  priorityArg?: number;
+  kind: 'action' | 'filter';
+  role: 'fires' | 'listens' | 'removes';
+}
+
+/**
+ * Registration functions, declaratively.
+ *
+ * Everything below is data rather than code because the shapes are regular.
+ * The moment a framework needs something this cannot express -- Frappe's
+ * `hooks.py` dict, for instance -- the pass is ordinary TypeScript and can just
+ * do it, which is the point of scripted passes over prototype's config-only surface.
+ */
+export const HOOK_CALLS: readonly HookCall[] = [
+  { fn: 'do_action', nameArg: 0, kind: 'action', role: 'fires' },
+  { fn: 'do_action_ref_array', nameArg: 0, kind: 'action', role: 'fires' },
+  { fn: 'do_action_deprecated', nameArg: 0, kind: 'action', role: 'fires' },
+  { fn: 'apply_filters', nameArg: 0, kind: 'filter', role: 'fires' },
+  { fn: 'apply_filters_ref_array', nameArg: 0, kind: 'filter', role: 'fires' },
+  { fn: 'apply_filters_deprecated', nameArg: 0, kind: 'filter', role: 'fires' },
+
+  { fn: 'add_action', nameArg: 0, callbackArg: 1, priorityArg: 2, kind: 'action', role: 'listens' },
+  { fn: 'add_filter', nameArg: 0, callbackArg: 1, priorityArg: 2, kind: 'filter', role: 'listens' },
+
+  { fn: 'remove_action', nameArg: 0, callbackArg: 1, priorityArg: 2, kind: 'action', role: 'removes' },
+  { fn: 'remove_filter', nameArg: 0, callbackArg: 1, priorityArg: 2, kind: 'filter', role: 'removes' },
+];
+
+export interface EntityCall {
+  fn: string;
+  nameArg: number;
+  kind: string;
+  /** Extra literal arguments worth keeping, by index and label. */
+  extra?: Record<number, string>;
+}
+
+/** Framework objects that become first-class nodes. */
+export const ENTITY_CALLS: readonly EntityCall[] = [
+  { fn: 'register_post_type', nameArg: 0, kind: 'post_type' },
+  { fn: 'register_taxonomy', nameArg: 0, kind: 'taxonomy' },
+  { fn: 'register_rest_route', nameArg: 0, kind: 'rest_route', extra: { 1: 'route' } },
+  { fn: 'add_shortcode', nameArg: 0, kind: 'shortcode' },
+  { fn: 'register_block_type', nameArg: 0, kind: 'block' },
+  { fn: 'register_setting', nameArg: 1, kind: 'setting' },
+  { fn: 'add_meta_box', nameArg: 0, kind: 'meta_box' },
+  { fn: 'wp_register_script', nameArg: 0, kind: 'script' },
+  { fn: 'wp_enqueue_script', nameArg: 0, kind: 'script' },
+  { fn: 'wp_register_style', nameArg: 0, kind: 'style' },
+  { fn: 'wp_enqueue_style', nameArg: 0, kind: 'style' },
+  { fn: 'wp_schedule_event', nameArg: 2, kind: 'cron_event' },
+  { fn: 'wp_schedule_single_event', nameArg: 1, kind: 'cron_event' },
+  { fn: 'register_activation_hook', nameArg: 1, kind: 'lifecycle' },
+  { fn: 'register_deactivation_hook', nameArg: 1, kind: 'lifecycle' },
+];
+
+const FRAMEWORK = 'wordpress';
+
+type Arg =
+  | { kind: 'string'; value: string }
+  | { kind: 'int'; value: number }
+  | { kind: 'array'; value: string[] }
+  | { kind: 'closure'; line: number }
+  | { kind: 'pattern'; prefix: string; raw: string }
+  | { kind: 'expr'; value: string };
+
+interface RefRow {
+  id: number;
+  name: string;
+  meta: string;
+  file_id: number;
+  path: string;
+  line: number;
+  col: number;
+  off: number;
+  owner: string | null;
+  owner_qname: string | null;
+}
+
+export interface HookPassResult {
+  entities: number;
+  edges: number;
+  notes: string[];
+}
+
+export function runHookPass(db: GraphDb): HookPassResult {
+  const raw = db.db;
+  const result: HookPassResult = { entities: 0, edges: 0, notes: [] };
+
+  const byFn = new Map(HOOK_CALLS.map((h) => [h.fn, h]));
+  const entityByFn = new Map(ENTITY_CALLS.map((e) => [e.fn, e]));
+  const names = [...byFn.keys(), ...entityByFn.keys()];
+
+  // Attribute each call to the symbol it was written in, by scope rather than
+  // by line. A top-level add_action() in a plugin bootstrap has no enclosing
+  // declaration, so `owner` is null there and the file itself carries the edge.
+  raw.exec(`DROP TABLE IF EXISTS _owner`);
+  raw.exec(`
+    CREATE TEMP TABLE _owner AS
+    WITH RECURSIVE up(scope_id, cur, depth) AS (
+      SELECT id, id, 0 FROM scopes
+      UNION ALL
+      SELECT u.scope_id, s.parent_id, u.depth + 1
+        FROM up u JOIN scopes s ON s.id = u.cur
+       WHERE s.parent_id IS NOT NULL AND u.depth < 64
+    )
+    SELECT u.scope_id AS scope_id, sc.symbol_id AS symbol_id, MIN(u.depth) AS depth
+      FROM up u JOIN scopes sc ON sc.id = u.cur
+     WHERE sc.symbol_id IS NOT NULL
+     GROUP BY u.scope_id
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _owner_sid ON _owner(scope_id)`);
+
+  const placeholders = names.map(() => '?').join(',');
+  const rows = raw
+    .prepare(
+      `SELECT r.id, r.name, r.meta, r.file_id, f.path, r.line, r.col, r.off,
+              o.symbol_id AS owner, s.qname AS owner_qname
+         FROM refs r
+         JOIN files f ON f.id = r.file_id
+         LEFT JOIN _owner o  ON o.scope_id = r.scope_id
+         LEFT JOIN symbols s ON s.id = o.symbol_id
+        WHERE r.name IN (${placeholders})`,
+    )
+    .all(...names) as RefRow[];
+
+  const insertEntity = raw.prepare(
+    `INSERT INTO entities (id, framework, kind, name, defined_by, meta)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET meta = excluded.meta`,
+  );
+  const insertEdge = raw.prepare(
+    `INSERT INTO edges (src, dst, type, confidence, weight, meta)
+     VALUES (?, ?, ?, ?, 1.0, ?)
+     ON CONFLICT(src, dst, type) DO UPDATE SET
+       weight = weight + 1.0,
+       confidence = MAX(confidence, excluded.confidence)`,
+  );
+
+  const seenEntities = new Set<string>();
+  const addEntity = (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => {
+    const id = entityId(FRAMEWORK, kind, name);
+    if (!seenEntities.has(id)) {
+      seenEntities.add(id);
+      result.entities++;
+    }
+    insertEntity.run(id, FRAMEWORK, kind, name, definedBy, JSON.stringify(meta));
+    return id;
+  };
+  const addEdge = (src: string, dst: string, type: string, confidence: number, meta: Record<string, unknown>) => {
+    insertEdge.run(src, dst, type, confidence, JSON.stringify(meta));
+    result.edges++;
+  };
+
+  for (const row of rows) {
+    const args = parseArgs(row.meta);
+    const hook = byFn.get(row.name);
+    const entity = entityByFn.get(row.name);
+
+    // Top-level registrations attribute to the file symbol, which the
+    // language pack emits precisely so bootstrap code is not lost.
+    const owner = row.owner;
+    if (!owner) {
+      result.notes.push(`${row.path}:${row.line} ${row.name}: no symbol to attribute to`);
+      continue;
+    }
+
+    if (hook) {
+      handleHook(row, args, hook, owner, addEntity, addEdge, raw, result);
+    } else if (entity) {
+      handleEntity(row, args, entity, owner, addEntity, addEdge, result);
+    }
+  }
+
+  raw.exec(`DROP TABLE IF EXISTS _owner`);
+  return result;
+}
+
+function parseArgs(meta: string): Arg[] {
+  try {
+    const parsed = JSON.parse(meta) as { args?: Arg[] };
+    return parsed.args ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function handleHook(
+  row: RefRow,
+  args: Arg[],
+  hook: HookCall,
+  owner: string,
+  addEntity: (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => string,
+  addEdge: (src: string, dst: string, type: string, confidence: number, meta: Record<string, unknown>) => void,
+  raw: GraphDb['db'],
+  result: HookPassResult,
+): void {
+  const nameArg = args[hook.nameArg];
+  if (!nameArg) return;
+
+  // An interpolated hook name is a pattern, not a literal. Treating
+  // `"save_post_{$type}"` as the hook `save_post_` would invent a hook and
+  // attach every handler to it.
+  let hookName: string;
+  let confidence: number;
+  let isPattern = false;
+  if (nameArg.kind === 'string') {
+    hookName = nameArg.value;
+    confidence = 1.0;
+  } else if (nameArg.kind === 'pattern') {
+    hookName = `${nameArg.prefix}*`;
+    confidence = 0.5;
+    isPattern = true;
+  } else {
+    result.notes.push(`${row.path}:${row.line} ${row.name}: hook name is not statically known`);
+    return;
+  }
+
+  const entity = addEntity(hook.kind, hookName, null, { pattern: isPattern });
+  const site = { path: row.path, line: row.line, col: row.col, off: row.off };
+
+  const edgeType = hook.role === 'fires' ? 'wp:fires' : hook.role === 'listens' ? 'wp:listens' : 'wp:removes';
+  addEdge(owner, entity, edgeType, confidence, { call_sites: [site] });
+
+  if (hook.callbackArg === undefined) return;
+
+  const callbackArg = args[hook.callbackArg];
+  if (!callbackArg) return;
+
+  const priority = hook.priorityArg !== undefined ? args[hook.priorityArg] : undefined;
+  const priorityValue = priority?.kind === 'int' ? priority.value : 10;
+
+  const target = resolveCallback(callbackArg, row, raw);
+  if (!target) {
+    result.notes.push(`${row.path}:${row.line} ${row.name}: callback not resolvable`);
+    return;
+  }
+
+  // The edge that makes the hook graph traversable: hook -> handler.
+  addEdge(entity, target.id, 'wp:dispatches', target.confidence * confidence, {
+    priority: priorityValue,
+    call_sites: [site],
+  });
+}
+
+interface CallbackTarget {
+  id: string;
+  confidence: number;
+}
+
+/**
+ * Resolve a hook callback to a symbol.
+ *
+ * WordPress callbacks come in four shapes and prototype handles one of them: it
+ * looks at the callback's bare name only, ignores `[$this, 'method']`
+ * receivers entirely, and emits nothing at all for closures.
+ */
+function resolveCallback(arg: Arg, row: RefRow, raw: GraphDb['db']): CallbackTarget | null {
+  const bySameFile = raw.prepare(
+    `SELECT id FROM symbols WHERE file_id = ? AND qname = ? LIMIT 1`,
+  );
+  const byQname = raw.prepare(`SELECT id FROM symbols WHERE qname = ? ORDER BY id LIMIT 1`);
+  const byName = raw.prepare(
+    `SELECT id, count(*) OVER () AS n FROM symbols WHERE name = ? AND kind IN ('function','method') ORDER BY id LIMIT 1`,
+  );
+
+  if (arg.kind === 'closure') {
+    // The closure symbol declared at that line in this file.
+    const found = raw
+      .prepare(`SELECT id FROM symbols WHERE file_id = ? AND line_start = ? AND name = '{closure}' LIMIT 1`)
+      .get(row.file_id, arg.line) as { id: string } | null;
+    return found ? { id: found.id, confidence: 1.0 } : null;
+  }
+
+  if (arg.kind === 'string') {
+    // 'Class::method' or 'function_name'.
+    if (arg.value.includes('::')) {
+      const hit = (byQname.get(arg.value) ?? bySameFile.get(row.file_id, arg.value)) as { id: string } | null;
+      return hit ? { id: hit.id, confidence: 0.9 } : null;
+    }
+    const exact = byQname.get(arg.value) as { id: string } | null;
+    if (exact) return { id: exact.id, confidence: 0.9 };
+    const loose = byName.get(arg.value) as { id: string; n: number } | null;
+    return loose ? { id: loose.id, confidence: loose.n === 1 ? 0.8 : 0.35 } : null;
+  }
+
+  if (arg.kind === 'array' && arg.value.length === 2) {
+    const [receiver, method] = arg.value as [string, string];
+    // `[$this, 'method']` -- the enclosing class owns the handler.
+    if (receiver === '$this' || receiver === 'self' || receiver === 'static') {
+      const cls = row.owner_qname?.includes('::') ? row.owner_qname.split('::')[0] : null;
+      if (cls) {
+        const hit = byQname.get(`${cls}::${method}`) as { id: string } | null;
+        if (hit) return { id: hit.id, confidence: 0.95 };
+      }
+    }
+    // `['ClassName', 'method']` or `[$obj, 'method']`.
+    const bare = receiver.replace(/^\$/, '');
+    const hit = byQname.get(`${bare}::${method}`) as { id: string } | null;
+    if (hit) return { id: hit.id, confidence: 0.85 };
+
+    const loose = byName.get(method) as { id: string; n: number } | null;
+    return loose ? { id: loose.id, confidence: loose.n === 1 ? 0.6 : 0.3 } : null;
+  }
+
+  return null;
+}
+
+function handleEntity(
+  row: RefRow,
+  args: Arg[],
+  spec: EntityCall,
+  owner: string,
+  addEntity: (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => string,
+  addEdge: (src: string, dst: string, type: string, confidence: number, meta: Record<string, unknown>) => void,
+  result: HookPassResult,
+): void {
+  const nameArg = args[spec.nameArg];
+  if (!nameArg || nameArg.kind !== 'string') {
+    if (nameArg) result.notes.push(`${row.path}:${row.line} ${row.name}: name is not a literal`);
+    return;
+  }
+
+  const meta: Record<string, unknown> = { path: row.path, line: row.line };
+  for (const [index, label] of Object.entries(spec.extra ?? {})) {
+    const extra = args[Number(index)];
+    if (extra && (extra.kind === 'string' || extra.kind === 'int')) meta[label] = extra.value;
+  }
+
+  const entity = addEntity(spec.kind, nameArg.value, owner, meta);
+  addEdge(owner, entity, 'wp:registers', 1.0, {
+    call_sites: [{ path: row.path, line: row.line, col: row.col, off: row.off }],
+  });
+}

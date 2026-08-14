@@ -16,6 +16,22 @@ const run = (source: string): ExtractResult =>
 
 const sym = (r: ExtractResult, qname: string) => r.symbols.find((s) => s.qname === qname);
 
+describe('file symbol', () => {
+  test('every file gets one, so top-level code has something to attribute to', () => {
+    // Without it, a top-level add_action() in a plugin bootstrap has no
+    // enclosing symbol and produces no edge at all. Measured on WordPress core:
+    // 1131 of 1636 hook registrations are written at top level.
+    const r = run(`<?php add_action('init', 'boot');`);
+    const file = r.symbols.find((s) => s.kind === 'file');
+    expect(file?.qname).toBe('test.php');
+
+    const ref = r.refs.find((x) => x.name === 'add_action');
+    const fileScope = r.scopes.find((s) => s.kind === 'file');
+    expect(ref?.scopeLocalId).toBe(fileScope!.localId);
+    expect(file?.opensScopeLocalId).toBe(fileScope!.localId);
+  });
+});
+
 describe('symbols and qualified names', () => {
   test('namespaces qualify classes, methods, properties, and constants', () => {
     const r = run(`<?php
@@ -234,7 +250,9 @@ describe('resilience', () => {
     expect(outcome.result.symbols.length).toBeGreaterThan(0);
   });
 
-  test('an empty file is not an error', () => {
-    expect(run('<?php').symbols).toHaveLength(0);
+  test('an empty file yields only its file symbol', () => {
+    const symbols = run('<?php').symbols;
+    expect(symbols).toHaveLength(1);
+    expect(symbols[0]).toMatchObject({ kind: 'file', qname: 'test.php' });
   });
 });

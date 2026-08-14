@@ -278,6 +278,7 @@ function buildSymbolTable(raw: Raw): void {
              ELSE 'member'
            END AS klass
       FROM symbols
+     WHERE kind != 'file'
   `);
   raw.exec(`CREATE INDEX _sym_name ON _sym(name, klass)`);
   raw.exec(`CREATE INDEX _sym_file ON _sym(file_id, name, klass)`);

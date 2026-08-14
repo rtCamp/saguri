@@ -142,8 +142,24 @@ export async function run(argv: readonly string[]): Promise<number> {
             });
         if (!quiet) process.stderr.write('\r\x1b[K');
 
+        // Framework passes run last, against the resolved graph. They never
+        // touch an AST: the language pack already stored literal call
+        // arguments on each reference.
+        const registry = buildRegistry();
+        const passes: { id: string; entities: number; edges: number; notes?: string[] }[] = [];
+        if (flags.get('no-passes') !== true) {
+          for (const pack of registry.packs()) {
+            for (const pass of pack.passes ?? []) {
+              if (!quiet) process.stderr.write(`\r\x1b[K  pass: ${pass.id}`);
+              const outcome = (pass.run as (c: unknown) => { entities: number; edges: number; notes?: string[] })({ db });
+              passes.push({ id: pass.id, ...outcome });
+            }
+          }
+          if (!quiet) process.stderr.write('\r\x1b[K');
+        }
+
         if (json) {
-          process.stdout.write(`${JSON.stringify({ ...report, resolution }, null, 2)}\n`);
+          process.stdout.write(`${JSON.stringify({ ...report, resolution, passes }, null, 2)}\n`);
         } else {
           process.stdout.write(
             `indexed ${report.parsed} files in ${report.seconds.toFixed(2)}s` +
@@ -164,6 +180,12 @@ export async function run(argv: readonly string[]): Promise<number> {
             process.stdout.write(`  ${report.failed.length} files failed:\n`);
             for (const f of report.failed.slice(0, 5)) process.stdout.write(`    ${f.path}: ${f.error}\n`);
             if (report.failed.length > 5) process.stdout.write(`    ... and ${report.failed.length - 5} more\n`);
+          }
+          for (const pass of passes) {
+            process.stdout.write(
+              `${pass.id}: ${pass.entities} entities, ${pass.edges} edges` +
+                (pass.notes?.length ? ` (${pass.notes.length} unresolved)` : '') + '\n',
+            );
           }
           if (resolution) {
             const pct = resolution.refsConsidered > 0

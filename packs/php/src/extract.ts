@@ -103,7 +103,25 @@ function receiverText(node: Node | null): string | null {
 
 export function extractPhp(input: ExtractInput): ExtractResult {
   const ctx = new Context(input.source);
-  ctx.openScope('file', input.path, input.root);
+  const fileScope = ctx.openScope('file', input.path, input.root);
+
+  // A symbol for the file itself.
+  //
+  // Without it, anything written at top level has no enclosing symbol and
+  // produces no edges at all -- which in WordPress means every `add_action` in
+  // a plugin or theme bootstrap, the single most important registration site
+  // in the ecosystem. Measured: 1131 of 1636 registrations in WordPress core
+  // are top level.
+  const pos = positionOf(input.root);
+  ctx.addSymbol({
+    scopeLocalId: null,
+    kind: 'file',
+    name: input.path.split('/').pop() ?? input.path,
+    qname: input.path,
+    opensScopeLocalId: fileScope,
+    ...pos,
+  });
+
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
 

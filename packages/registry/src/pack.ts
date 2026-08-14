@@ -49,13 +49,32 @@ export interface FileReaderPack {
   readonly read?: unknown;
 }
 
-/** Graph-to-graph analyzer, run after resolution. Reads and writes the database
- *  through a scoped handle; never touches an AST, so it pays none of the parse
- *  cost and can be iterated freely. */
+/**
+ * Graph-to-graph analyzer, run after resolution.
+ *
+ * A pass reads and writes the database and never touches an AST, so it pays
+ * none of the parse cost and can be iterated on freely. This is what makes
+ * framework semantics tractable: literal call arguments are already stored on
+ * each reference by the language pack, so a framework pass can resolve
+ * `add_action('init', 'boot')` without re-parsing anything.
+ */
+export interface PassResult {
+  entities: number;
+  edges: number;
+  /** Things the pass could not resolve, surfaced rather than swallowed. */
+  notes?: string[];
+}
+
+export interface PassContext {
+  /** The open database. Typed loosely so the registry does not depend on core. */
+  readonly db: { db: unknown };
+}
+
 export interface PassPack {
   readonly id: string;
+  /** Pass ids that must run before this one. */
   readonly after?: readonly string[];
-  readonly run?: unknown;
+  readonly run: (context: never) => PassResult;
 }
 
 export interface Pack {
