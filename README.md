@@ -7,8 +7,17 @@ them over MCP. No embeddings, no vector database, no server.
 Targets PHP, JavaScript, TypeScript and Python, with deep WordPress and Frappe
 semantics. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
 
-**Status: M0 (skeleton).** Schema, registry, CLI, build and CI are in place.
-Indexing lands in M1.
+**Status: M0–M7 complete.** Indexing, scope-aware resolution, WordPress and
+Frappe packs, MCP, and the visualizer all work end to end against real
+repositories.
+
+```bash
+cg index .                       # parse, resolve, run framework passes
+cg query "how are revisions saved"
+cg mcp .                         # MCP server over stdio
+cg viz .                         # browser visualizer
+cg install --harness claude-code # also: codex, opencode, cursor
+```
 
 ## Develop
 
