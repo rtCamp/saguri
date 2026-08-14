@@ -97,8 +97,26 @@
         "@codegraph/resolve": "workspace:*",
       },
     },
+    "packs/js-ts": {
+      "name": "@codegraph/pack-js-ts",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "@codegraph/parse": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+      },
+    },
     "packs/php": {
       "name": "@codegraph/pack-php",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "@codegraph/parse": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+      },
+    },
+    "packs/python": {
+      "name": "@codegraph/pack-python",
       "version": "0.1.0",
       "dependencies": {
         "@codegraph/core": "workspace:*",
@@ -128,7 +146,11 @@
 
     "@codegraph/mcp": ["@codegraph/mcp@workspace:packages/mcp"],
 
+    "@codegraph/pack-js-ts": ["@codegraph/pack-js-ts@workspace:packs/js-ts"],
+
     "@codegraph/pack-php": ["@codegraph/pack-php@workspace:packs/php"],
+
+    "@codegraph/pack-python": ["@codegraph/pack-python@workspace:packs/python"],
 
     "@codegraph/pack-wordpress": ["@codegraph/pack-wordpress@workspace:packs/wordpress"],
 

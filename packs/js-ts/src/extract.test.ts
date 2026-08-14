@@ -1,0 +1,125 @@
+import { beforeAll, describe, expect, test } from 'bun:test';
+
+import { FileParser, type ExtractResult } from '@codegraph/parse';
+
+import typescript from '../../../grammars/tree-sitter-typescript.wasm' with { type: 'file' };
+import javascript from '../../../grammars/tree-sitter-javascript.wasm' with { type: 'file' };
+import { extractJsTs } from './extract.ts';
+
+let parser: FileParser;
+beforeAll(async () => {
+  parser = await FileParser.create([
+    { id: 'typescript', grammarPath: typescript, extract: extractJsTs },
+    { id: 'javascript', grammarPath: javascript, extract: extractJsTs },
+  ]);
+});
+
+const ts = (source: string): ExtractResult =>
+  parser.parse({ path: 'a.ts', source, languageId: 'typescript' }).result;
+const js = (source: string): ExtractResult =>
+  parser.parse({ path: 'a.js', source, languageId: 'javascript' }).result;
+
+const sym = (r: ExtractResult, qname: string) => r.symbols.find((s) => s.qname === qname);
+
+describe('declarations', () => {
+  test('classes, interfaces, methods and fields', () => {
+    const r = ts(`
+export interface Runner { go(): number; }
+export abstract class Base implements Runner {
+  static MAX = 10;
+  go(): number { return 1; }
+}`);
+    expect(sym(r, 'Runner')?.kind).toBe('interface');
+    expect(sym(r, 'Base')?.kind).toBe('class');
+    expect(sym(r, 'Base.go')?.kind).toBe('method');
+    expect(sym(r, 'Base.MAX')?.kind).toBe('property');
+  });
+
+  test('an arrow function assigned to a const is a named function, not a closure', () => {
+    const r = ts(`export const handler = (a: number) => a + 1;`);
+    expect(sym(r, 'handler')?.kind).toBe('function');
+    expect(r.symbols.filter((s) => s.meta?.anonymous)).toHaveLength(0);
+  });
+
+  test('a genuinely anonymous callback is path-qualified so it cannot collide', () => {
+    const r = ts(`run(function () { return 1; });`);
+    const anon = r.symbols.find((s) => s.meta?.anonymous);
+    expect(anon?.qname).toBe('a.ts:{closure#0}');
+  });
+
+  test('plain JavaScript parses with the same extractor', () => {
+    const r = js(`class Thing { run() {} }\nfunction top() {}`);
+    expect(sym(r, 'Thing.run')?.kind).toBe('method');
+    expect(sym(r, 'top')?.kind).toBe('function');
+  });
+
+  test('a jsdoc block above a declaration is captured', () => {
+    const r = ts(`/** Does the thing. */\nexport function go() {}`);
+    expect(sym(r, 'go')?.doc).toBe('Does the thing.');
+  });
+});
+
+describe('imports and bindings', () => {
+  test('named, aliased and default imports all bind', () => {
+    const r = ts(`
+import Thing from './thing';
+import { User, Post as Entry } from './models';
+`);
+    const find = (n: string) => r.bindings.find((b) => b.localName === n);
+    expect(find('Thing')?.targetQname).toBe('Thing');
+    expect(find('User')?.targetQname).toBe('User');
+    expect(find('Entry')?.targetQname).toBe('Post');
+  });
+
+  test('the module specifier is recorded for dependency tracking', () => {
+    const r = ts(`import { User } from './models';`);
+    expect(r.imports[0]).toMatchObject({ specifier: './models', kind: 'import' });
+  });
+
+  test('a typed parameter binds the variable to its type', () => {
+    const r = ts(`function f(u: User, n: number) {}`);
+    expect(r.bindings.find((b) => b.localName === 'u')?.targetQname).toBe('User');
+    // `number` is a builtin, not a symbol to link to.
+    expect(r.bindings.find((b) => b.localName === 'n')?.targetQname).toBe('number');
+  });
+
+  test('this binds to the enclosing class', () => {
+    const r = ts(`class C { go() { this.other(); } other() {} }`);
+    expect(r.bindings.find((b) => b.localName === 'this')?.targetQname).toBe('C');
+  });
+});
+
+describe('references', () => {
+  test('calls, method calls and constructors', () => {
+    const r = ts(`
+function f(repo: Repo) {
+  helper();
+  repo.find(1);
+  const x = new User();
+}`);
+    const by = (n: string) => r.refs.find((x) => x.name === n);
+    expect(by('helper')?.receiver).toBeNull();
+    expect(by('find')?.receiver).toBe('repo');
+    expect(by('User')?.role).toBe('new');
+  });
+
+  test('extends and implements become references', () => {
+    const r = ts(`class C extends Base implements Runner {}`);
+    expect(r.refs.find((x) => x.role === 'extends')?.name).toBe('Base');
+    expect(r.refs.find((x) => x.role === 'implements')?.name).toBe('Runner');
+  });
+
+  test('literal call arguments are captured for framework passes', () => {
+    const r = ts(`on('ready', 5);`);
+    expect(r.refs.find((x) => x.name === 'on')?.meta?.args).toEqual([
+      { kind: 'string', value: 'ready' },
+      { kind: 'int', value: 5 },
+    ]);
+  });
+
+  test('a template literal with interpolation is a pattern, never a literal', () => {
+    const r = ts('on(`user_${id}`);');
+    const args = r.refs.find((x) => x.name === 'on')?.meta?.args as { kind: string }[];
+    expect(args[0]?.kind).toBe('pattern');
+  });
+});

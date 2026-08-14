@@ -268,7 +268,7 @@ function buildSymbolTable(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _sym`);
   raw.exec(`
     CREATE TEMP TABLE _sym AS
-    SELECT id, file_id, name, qname,
+    SELECT id, file_id, name, qname, lang, scope_id,
            CASE kind
              WHEN 'function'  THEN 'function'
              WHEN 'method'    THEN 'method'
@@ -283,6 +283,18 @@ function buildSymbolTable(raw: Raw): void {
   raw.exec(`CREATE INDEX _sym_name ON _sym(name, klass)`);
   raw.exec(`CREATE INDEX _sym_file ON _sym(file_id, name, klass)`);
   raw.exec(`CREATE INDEX _sym_qname ON _sym(qname)`);
+  raw.exec(`CREATE INDEX _sym_scope ON _sym(scope_id, name)`);
+
+  // Language of the file each reference lives in, so a TypeScript `User` can
+  // never bind to a Python `User`.
+  raw.exec(`DROP TABLE IF EXISTS _reflang`);
+  raw.exec(`
+    CREATE TEMP TABLE _reflang AS
+    SELECT r.id AS ref_id, f.lang AS lang
+      FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN _target_files t ON t.file_id = r.file_id
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _reflang_ref ON _reflang(ref_id)`);
 }
 
 /**
@@ -295,11 +307,14 @@ function buildSymbolTable(raw: Raw): void {
 function resolveBindings(raw: Raw): void {
   raw.exec(`
     UPDATE bindings SET target_symbol = (
-      SELECT s.id FROM symbols s WHERE s.qname = bindings.target_qname ORDER BY s.id LIMIT 1
+      SELECT s.id FROM symbols s
+        JOIN scopes bsc ON bsc.id = bindings.scope_id
+        JOIN files bf   ON bf.id = bsc.file_id
+       WHERE s.qname = bindings.target_qname AND s.lang = bf.lang
+       ORDER BY s.id LIMIT 1
     )
     WHERE target_symbol IS NULL AND target_qname IS NOT NULL
       AND scope_id IN (SELECT scope_id FROM _sc)
-      AND EXISTS (SELECT 1 FROM symbols s WHERE s.qname = bindings.target_qname)
   `);
 
   // A bare type name resolved through a `use` binding in an enclosing scope.
@@ -308,7 +323,9 @@ function resolveBindings(raw: Raw): void {
       FROM bindings b
       JOIN _sc c      ON c.scope_id = b.scope_id
       JOIN bindings u ON u.scope_id = c.anc AND u.local_name = b.target_qname
-      JOIN _sym s     ON s.qname = u.target_qname
+      JOIN scopes bsc ON bsc.id = b.scope_id
+      JOIN files bf   ON bf.id = bsc.file_id
+      JOIN _sym s     ON s.qname = u.target_qname AND s.lang = bf.lang
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
      GROUP BY b.rowid
@@ -318,7 +335,9 @@ function resolveBindings(raw: Raw): void {
   applyBindingPass(raw, `
     SELECT b.rowid AS rid, MIN(s.id) AS sym
       FROM bindings b
-      JOIN _sym s ON s.name = b.target_qname AND s.klass = 'type'
+      JOIN scopes bsc ON bsc.id = b.scope_id
+      JOIN files bf   ON bf.id = bsc.file_id
+      JOIN _sym s ON s.name = b.target_qname AND s.klass = 'type' AND s.lang = bf.lang
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
      GROUP BY b.rowid HAVING count(DISTINCT s.id) = 1
@@ -360,7 +379,8 @@ function resolveTypedReceivers(raw: Raw): void {
       JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
       JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
       JOIN _sym bt    ON bt.id = b.target_symbol
-      JOIN _sym s     ON s.qname = bt.qname || '::' || r.name
+      JOIN scopes csc ON csc.symbol_id = bt.id
+      JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
      GROUP BY c.ref_id
   `, 0.90);
 }
@@ -396,7 +416,7 @@ function buildAncestors(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _parent`);
   raw.exec(`
     CREATE TEMP TABLE _parent AS
-    SELECT DISTINCT owner.qname AS child, p.qname AS ancestor
+    SELECT DISTINCT owner.id AS child, p.id AS ancestor
       FROM refs r
       JOIN scopes sc  ON sc.id = r.scope_id
       JOIN _sym owner ON owner.id = sc.symbol_id
@@ -428,8 +448,9 @@ function resolveInherited(raw: Raw): void {
       JOIN refs r       ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
       JOIN bindings b   ON b.scope_id = c.scope_id AND b.local_name = r.receiver
       JOIN _sym bt      ON bt.id = b.target_symbol
-      JOIN _ancestors a ON a.child = bt.qname
-      JOIN _sym s       ON s.qname = a.ancestor || '::' || r.name
+      JOIN _ancestors a ON a.child = bt.id
+      JOIN scopes asc   ON asc.symbol_id = a.ancestor
+      JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name
      GROUP BY c.ref_id
   `, 0.88);
 }
@@ -596,7 +617,7 @@ function confidenceHistogram(raw: Raw): Record<string, number> {
 function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
-    '_ambiguous', '_parent', '_ancestors', '_target_files',
+    '_ambiguous', '_parent', '_ancestors', '_reflang', '_target_files',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }
