@@ -1,0 +1,376 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { type GraphDb, entityId } from '@codegraph/core';
+import { FileParser, field, type Node } from '@codegraph/parse';
+
+import grammarPath from '../../../grammars/tree-sitter-python.wasm' with { type: 'file' };
+
+/**
+ * Frappe semantics.
+ *
+ * Frappe's wiring lives in data, not in calls:
+ *
+ *   hooks.py            nested Python dicts of dotted handler paths
+ *   <doctype>.json      the schema, with its module and fields
+ *   <doctype>.py        the controller class, found by directory convention
+ *
+ * None of that is expressible as "argument N of function X is the event name",
+ * which is the entire configuration surface prototype offers. It is why the pack
+ * seam carries scripted passes and a file-reader capability rather than a
+ * declarative table.
+ */
+
+const FRAMEWORK = 'frappe';
+
+/** Document lifecycle events, for classifying what a doc_event key means. */
+export const LIFECYCLE_EVENTS = new Set([
+  'before_insert', 'after_insert', 'before_validate', 'validate', 'on_update',
+  'before_save', 'after_save', 'before_submit', 'on_submit', 'before_cancel',
+  'on_cancel', 'on_trash', 'after_delete', 'before_rename', 'after_rename',
+  'on_update_after_submit', 'on_change', 'before_print', 'autoname',
+]);
+
+export interface FrappePassResult {
+  entities: number;
+  edges: number;
+  notes: string[];
+}
+
+interface AuxFile {
+  id: number;
+  path: string;
+}
+
+export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePassResult> {
+  const raw = db.db;
+  const result: FrappePassResult = { entities: 0, edges: 0, notes: [] };
+
+  const aux = raw
+    .query<AuxFile, []>(`SELECT id, path FROM files WHERE lang IS NULL`)
+    .all();
+
+  const hooksFiles = aux.filter((f) => f.path.endsWith('hooks.py') || f.path.endsWith('/hooks.py'));
+  const doctypeFiles = aux.filter((f) => /\/doctype\/[^/]+\/[^/]+\.json$/.test(f.path));
+
+  // hooks.py is Python, so it is also indexed as source; read it from the
+  // auxiliary list or fall back to the source list.
+  const hooksFromSource = raw
+    .query<AuxFile, []>(`SELECT id, path FROM files WHERE path LIKE '%hooks.py'`)
+    .all();
+  const allHooks = dedupe([...hooksFiles, ...hooksFromSource]);
+
+  const insertEntity = raw.prepare(
+    `INSERT INTO entities (id, framework, kind, name, defined_by, meta)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET meta = excluded.meta,
+       defined_by = COALESCE(excluded.defined_by, defined_by)`,
+  );
+  const insertEdge = raw.prepare(
+    `INSERT INTO edges (src, dst, type, confidence, weight, meta)
+     VALUES (?, ?, ?, ?, 1.0, ?)
+     ON CONFLICT(src, dst, type) DO UPDATE SET weight = weight + 1.0,
+       confidence = MAX(confidence, excluded.confidence)`,
+  );
+
+  const seen = new Set<string>();
+  const addEntity = (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => {
+    const id = entityId(FRAMEWORK, kind, name);
+    if (!seen.has(id)) { seen.add(id); result.entities++; }
+    insertEntity.run(id, FRAMEWORK, kind, name, definedBy, JSON.stringify(meta));
+    return id;
+  };
+  const addEdge = (src: string, dst: string, type: string, confidence: number, meta: Record<string, unknown> = {}) => {
+    insertEdge.run(src, dst, type, confidence, JSON.stringify(meta));
+    result.edges++;
+  };
+
+  const resolver = new DottedPathResolver(db);
+
+  // ------------------------------------------------------------- doctypes
+  for (const file of doctypeFiles) {
+    try {
+      const schema = JSON.parse(readFileSync(join(root, file.path), 'utf8')) as Record<string, unknown>;
+      if (schema.doctype !== 'DocType' || typeof schema.name !== 'string') continue;
+
+      const fields = Array.isArray(schema.fields) ? schema.fields : [];
+      const controller = resolver.controllerFor(file.path, schema.name);
+
+      const entity = addEntity('doctype', schema.name, controller, {
+        module: schema.module ?? null,
+        path: file.path,
+        submittable: schema.is_submittable === 1,
+        single: schema.issingle === 1,
+        fields: fields
+          .map((f) => (f as Record<string, unknown>).fieldname)
+          .filter((f): f is string => typeof f === 'string')
+          .slice(0, 200),
+      });
+
+      if (controller) addEdge(controller, entity, 'frappe:implements_doctype', 1.0);
+
+      // Link fields to the DocTypes they point at.
+      for (const f of fields as Record<string, unknown>[]) {
+        if (f.fieldtype !== 'Link' || typeof f.options !== 'string') continue;
+        addEdge(entity, entityId(FRAMEWORK, 'doctype', f.options), 'frappe:links', 0.9, {
+          field: f.fieldname,
+        });
+      }
+    } catch (error) {
+      result.notes.push(`${file.path}: ${(error as Error).message}`);
+    }
+  }
+
+  // -------------------------------------------------------------- hooks.py
+  const parser = await FileParser.create([
+    { id: 'python', grammarPath, extract: () => ({ scopes: [], symbols: [], bindings: [], refs: [], imports: [] }) },
+  ]);
+
+  for (const file of allHooks) {
+    let source: string;
+    try {
+      source = readFileSync(join(root, file.path), 'utf8');
+    } catch {
+      continue;
+    }
+
+    const assignments = parseModuleAssignments(parser, file.path, source);
+
+    // doc_events: { DocType: { event: handler | [handlers] } }
+    for (const [doctype, events] of Object.entries(assignments.doc_events ?? {})) {
+      if (typeof events !== 'object' || events === null || Array.isArray(events)) continue;
+      for (const [event, handlers] of Object.entries(events as Record<string, unknown>)) {
+        const name = `${doctype}:${event}`;
+        const entity = addEntity('doc_event', name, null, {
+          doctype,
+          event,
+          lifecycle: LIFECYCLE_EVENTS.has(event),
+          // `*` means every DocType, which is a far bigger blast radius than
+          // a single one and worth flagging rather than flattening.
+          wildcard: doctype === '*',
+          path: file.path,
+        });
+
+        // The DocType fires its own lifecycle event.
+        if (doctype !== '*') {
+          addEdge(entityId(FRAMEWORK, 'doctype', doctype), entity, 'frappe:fires', 1.0);
+        }
+
+        for (const handler of toList(handlers)) {
+          const target = resolver.resolve(handler);
+          if (!target) {
+            result.notes.push(`${file.path}: doc_events ${name} -> ${handler} unresolved`);
+            continue;
+          }
+          addEdge(entity, target.id, 'frappe:dispatches', target.confidence, { handler });
+        }
+      }
+    }
+
+    // scheduler_events: { frequency: [handlers] } with a nested cron map.
+    for (const [frequency, value] of Object.entries(assignments.scheduler_events ?? {})) {
+      const groups: [string, unknown][] =
+        frequency === 'cron' && typeof value === 'object' && value !== null && !Array.isArray(value)
+          ? Object.entries(value as Record<string, unknown>).map(([expr, v]) => [`cron:${expr}`, v])
+          : [[frequency, value]];
+
+      for (const [label, handlers] of groups) {
+        const entity = addEntity('scheduled_job', label, null, { frequency: label, path: file.path });
+        for (const handler of toList(handlers)) {
+          const target = resolver.resolve(handler);
+          if (!target) {
+            result.notes.push(`${file.path}: scheduler ${label} -> ${handler} unresolved`);
+            continue;
+          }
+          addEdge(entity, target.id, 'frappe:dispatches', target.confidence, { handler });
+        }
+      }
+    }
+
+    // override_whitelisted_methods: { original: replacement }
+    for (const [original, replacement] of Object.entries(assignments.override_whitelisted_methods ?? {})) {
+      if (typeof replacement !== 'string') continue;
+      const from = resolver.resolve(original);
+      const to = resolver.resolve(replacement);
+      if (from && to) addEdge(from.id, to.id, 'frappe:overrides', Math.min(from.confidence, to.confidence));
+    }
+
+    // override_doctype_class: { DocType: dotted.Class }
+    for (const [doctype, klass] of Object.entries(assignments.override_doctype_class ?? {})) {
+      if (typeof klass !== 'string') continue;
+      const target = resolver.resolve(klass);
+      if (target) {
+        addEdge(entityId(FRAMEWORK, 'doctype', doctype), target.id, 'frappe:overrides', target.confidence);
+      }
+    }
+  }
+
+  // ------------------------------------------------- whitelisted endpoints
+  // `@frappe.whitelist()` marks a function as a callable API endpoint. The
+  // decorator is a call reference on the function's own line range.
+  const whitelisted = raw
+    .query<{ id: string; qname: string; path: string }, []>(
+      `SELECT s.id, s.qname, f.path
+         FROM refs r
+         JOIN files f   ON f.id = r.file_id
+         JOIN symbols s ON s.file_id = r.file_id
+                       AND s.kind IN ('function','method')
+                       AND r.line BETWEEN s.line_start - 3 AND s.line_start
+        WHERE r.name = 'whitelist' AND r.receiver = 'frappe'`,
+    )
+    .all();
+
+  for (const row of whitelisted) {
+    const entity = addEntity('whitelisted_method', row.qname, row.id, { path: row.path });
+    addEdge(entity, row.id, 'frappe:dispatches', 1.0);
+  }
+
+  return result;
+}
+
+function dedupe(files: AuxFile[]): AuxFile[] {
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  return [...byPath.values()];
+}
+
+function toList(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
+  return [];
+}
+
+/**
+ * Resolve a dotted Python path to a symbol.
+ *
+ * `frappe.desk.notifications.clear_doctype_notifications` means the function
+ * `clear_doctype_notifications` in `frappe/desk/notifications.py`. Matching the
+ * module path is what makes this precise rather than a bare-name guess.
+ */
+class DottedPathResolver {
+  readonly #byPathAndName: Map<string, string>;
+  readonly #byName: Map<string, string[]>;
+
+  constructor(db: GraphDb) {
+    this.#byPathAndName = new Map();
+    this.#byName = new Map();
+
+    const rows = db.db
+      .query<{ id: string; name: string; path: string; qname: string }, []>(
+        `SELECT s.id, s.name, s.qname, f.path
+           FROM symbols s JOIN files f ON f.id = s.file_id
+          WHERE s.lang = 'python' AND s.kind IN ('function','method','class')`,
+      )
+      .all();
+
+    for (const row of rows) {
+      const module = row.path.replace(/\.py$/, '').replace(/\/__init__$/, '').replaceAll('/', '.');
+      this.#byPathAndName.set(`${module}.${row.qname}`, row.id);
+      this.#byPathAndName.set(`${module}.${row.name}`, row.id);
+      const list = this.#byName.get(row.name);
+      if (list) list.push(row.id);
+      else this.#byName.set(row.name, [row.id]);
+    }
+  }
+
+  resolve(dotted: string): { id: string; confidence: number } | null {
+    const exact = this.#byPathAndName.get(dotted);
+    if (exact) return { id: exact, confidence: 1.0 };
+
+    // Tolerate an app-name prefix or a missing one by matching the longest suffix.
+    for (const [key, id] of this.#byPathAndName) {
+      if (key.endsWith(`.${dotted}`) || dotted.endsWith(`.${key}`)) {
+        return { id, confidence: 0.8 };
+      }
+    }
+
+    const name = dotted.split('.').pop()!;
+    const candidates = this.#byName.get(name);
+    if (candidates?.length === 1) return { id: candidates[0]!, confidence: 0.6 };
+    if (candidates && candidates.length > 1) return { id: candidates[0]!, confidence: 0.25 };
+    return null;
+  }
+
+  /** The controller class beside a DocType schema, by directory convention. */
+  controllerFor(schemaPath: string, doctypeName: string): string | null {
+    const module = schemaPath.replace(/\.json$/, '').replaceAll('/', '.');
+    const klass = doctypeName.replaceAll(' ', '');
+    return this.#byPathAndName.get(`${module}.${klass}`) ?? null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+/**
+ * Module-level dict assignments in hooks.py, as plain JSON.
+ *
+ * Parsed with the Python grammar rather than by regex: these are nested
+ * structures with comments interleaved, and a regex would quietly mis-read them.
+ */
+export function parseModuleAssignments(
+  parser: FileParser,
+  path: string,
+  source: string,
+): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  parser.withTree({ path, source, languageId: 'python' }, (root) => {
+    collect(root, out);
+  });
+  return out;
+}
+
+function collect(root: Node, out: Record<string, Record<string, unknown>>): void {
+  for (const statement of root.namedChildren) {
+    if (statement.type !== 'expression_statement') continue;
+    const assignment = statement.namedChildren[0];
+    if (assignment?.type !== 'assignment') continue;
+
+    const left = field(assignment, 'left');
+    const right = field(assignment, 'right');
+    if (!left || !right || left.type !== 'identifier') continue;
+    if (right.type !== 'dictionary') continue;
+
+    const value = literalOf(right);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      out[left.text] = value as Record<string, unknown>;
+    }
+  }
+}
+
+/** Convert a Python literal node to JSON, or null if it is not literal. */
+function literalOf(node: Node): unknown {
+  switch (node.type) {
+    case 'dictionary': {
+      const out: Record<string, unknown> = {};
+      for (const pair of node.namedChildren) {
+        if (pair.type !== 'pair') continue;
+        const key = field(pair, 'key');
+        const value = field(pair, 'value');
+        if (!key || !value) continue;
+        const keyText = stringValue(key);
+        if (keyText === null) continue;
+        out[keyText] = literalOf(value);
+      }
+      return out;
+    }
+    case 'list':
+    case 'tuple':
+      return node.namedChildren.map((c) => literalOf(c)).filter((v) => v !== null);
+    case 'string':
+      return stringValue(node);
+    case 'integer':
+      return Number(node.text);
+    case 'true':
+      return true;
+    case 'false':
+      return false;
+    default:
+      return null;
+  }
+}
+
+function stringValue(node: Node): string | null {
+  if (node.type !== 'string') return null;
+  // An interpolated string has no single static value.
+  if (node.namedChildren.some((c) => c.type === 'interpolation')) return null;
+  return node.namedChildren.find((c) => c.type === 'string_content')?.text ?? '';
+}

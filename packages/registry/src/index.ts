@@ -84,6 +84,11 @@ export class Registry {
     return [...this.#symbolKinds.values()];
   }
 
+  /** Non-source file patterns packs want recorded, e.g. schema or config. */
+  fileReaderPatterns(): readonly string[] {
+    return this.packs().flatMap((p) => (p.fileReaders ?? []).flatMap((r) => r.match));
+  }
+
   /** Framework vocabulary contributed by packs, for agent-facing text. */
   vocabularies(): readonly NonNullable<Pack['vocabulary']>[] {
     return this.packs().flatMap((p) => (p.vocabulary ? [p.vocabulary] : []));

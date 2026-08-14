@@ -97,6 +97,19 @@
         "@codegraph/resolve": "workspace:*",
       },
     },
+    "packs/frappe": {
+      "name": "@codegraph/pack-frappe",
+      "version": "0.1.0",
+      "dependencies": {
+        "@codegraph/core": "workspace:*",
+        "@codegraph/parse": "workspace:*",
+        "@codegraph/registry": "workspace:*",
+      },
+      "devDependencies": {
+        "@codegraph/indexer": "workspace:*",
+        "@codegraph/resolve": "workspace:*",
+      },
+    },
     "packs/js-ts": {
       "name": "@codegraph/pack-js-ts",
       "version": "0.1.0",
@@ -145,6 +158,8 @@
     "@codegraph/indexer": ["@codegraph/indexer@workspace:packages/indexer"],
 
     "@codegraph/mcp": ["@codegraph/mcp@workspace:packages/mcp"],
+
+    "@codegraph/pack-frappe": ["@codegraph/pack-frappe@workspace:packs/frappe"],
 
     "@codegraph/pack-js-ts": ["@codegraph/pack-js-ts@workspace:packs/js-ts"],
 

@@ -185,6 +185,11 @@ export class Writer {
     return fileId;
   }
 
+  /** Record a non-source file so a pack can find and read it. Never parsed. */
+  writeAuxiliary(input: { path: string; contentHash: string; size: number; mtime: number | null }): void {
+    this.#insertFile.get(input.path, null, input.contentHash, input.size, input.mtime, Date.now());
+  }
+
   removeFile(path: string): void {
     this.#deleteFile.run(path);
   }

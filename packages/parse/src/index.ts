@@ -44,6 +44,24 @@ export class FileParser {
     return new FileParser(parsers, extractors);
   }
 
+  /**
+   * Parse and hand the root node to a callback, disposing the tree afterwards.
+   *
+   * For packs that need the syntax tree for something other than extraction --
+   * reading a framework's configuration file, for instance. Scoped rather than
+   * returned so a pack can never leak WASM tree memory.
+   */
+  withTree<T>(request: ParseRequest, fn: (root: Node) => T): T | null {
+    const parser = this.#parsers.get(request.languageId);
+    const tree = parser.parse(request.source);
+    if (!tree) return null;
+    try {
+      return fn(tree.rootNode as unknown as Node);
+    } finally {
+      tree.delete();
+    }
+  }
+
   parse(request: ParseRequest): ParseOutcome {
     const started = performance.now();
     const parser = this.#parsers.get(request.languageId);

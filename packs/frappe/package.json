@@ -1,0 +1,16 @@
+{
+  "name": "@codegraph/pack-frappe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@codegraph/core": "workspace:*",
+    "@codegraph/parse": "workspace:*",
+    "@codegraph/registry": "workspace:*"
+  },
+  "devDependencies": {
+    "@codegraph/indexer": "workspace:*",
+    "@codegraph/resolve": "workspace:*"
+  }
+}

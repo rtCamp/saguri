@@ -45,8 +45,10 @@ export interface ResolverPack {
  *  Python dict, which is the whole reason this capability exists. */
 export interface FileReaderPack {
   readonly id: string;
+  /** Glob-ish patterns, matched against repo-relative paths. `*` matches within
+   *  a segment, `**` across segments. Matched files are recorded in the index
+   *  (with no language) so a pass can find and read them. */
   readonly match: readonly string[];
-  readonly read?: unknown;
 }
 
 /**
@@ -68,13 +70,16 @@ export interface PassResult {
 export interface PassContext {
   /** The open database. Typed loosely so the registry does not depend on core. */
   readonly db: { db: unknown };
+  /** Repository root, for packs that must read non-source files such as
+   *  configuration or schema definitions. */
+  readonly root: string;
 }
 
 export interface PassPack {
   readonly id: string;
   /** Pass ids that must run before this one. */
   readonly after?: readonly string[];
-  readonly run: (context: never) => PassResult;
+  readonly run: (context: never) => PassResult | Promise<PassResult>;
 }
 
 /**

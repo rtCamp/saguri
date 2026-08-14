@@ -11,12 +11,16 @@ export interface DiscoverOptions {
   root: string;
   /** Lowercase, dot-prefixed. Files with other extensions are skipped. */
   extensions: readonly string[];
+  /** Glob-ish patterns for non-source files packs asked to be recorded. */
+  extraPatterns?: readonly string[];
   /** Cap for safety on pathological trees; reported, never silent. */
   limit?: number;
 }
 
 export interface Discovered {
   paths: string[];
+  /** Matched an extraPattern but no language claims them. */
+  auxiliary: string[];
   truncated: boolean;
   usedGit: boolean;
 }
@@ -35,20 +39,38 @@ export function discover(options: DiscoverOptions): Discovered {
   const fromGit = gitFiles(options.root);
   const candidates = fromGit ?? walk(options.root, options.root);
 
+  const extra = (options.extraPatterns ?? []).map(globToRegExp);
   const paths: string[] = [];
+  const auxiliary: string[] = [];
   let truncated = false;
+
   for (const path of candidates) {
     const dot = path.lastIndexOf('.');
-    if (dot < 0 || !extensions.has(path.slice(dot).toLowerCase())) continue;
-    if (paths.length >= limit) {
-      truncated = true;
-      break;
+    const claimed = dot >= 0 && extensions.has(path.slice(dot).toLowerCase());
+
+    if (claimed) {
+      if (paths.length >= limit) { truncated = true; break; }
+      paths.push(path);
+    } else if (extra.some((re) => re.test(path))) {
+      auxiliary.push(path);
     }
-    paths.push(path);
   }
 
   paths.sort();
-  return { paths, truncated, usedGit: fromGit !== null };
+  auxiliary.sort();
+  return { paths, auxiliary, truncated, usedGit: fromGit !== null };
+}
+
+/** `*` matches within a path segment, `**` across segments. */
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const body = escaped
+    .replace(/\*\*\//g, '\u0000')
+    .replace(/\*\*/g, '\u0001')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\u0000/g, '(?:.*/)?')
+    .replace(/\u0001/g, '.*');
+  return new RegExp(`^${body}$`);
 }
 
 function gitFiles(root: string): string[] | null {

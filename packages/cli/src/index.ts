@@ -155,7 +155,7 @@ export async function run(argv: readonly string[]): Promise<number> {
           for (const pack of registry.packs()) {
             for (const pass of pack.passes ?? []) {
               if (!quiet) process.stderr.write(`\r\x1b[K  pass: ${pass.id}`);
-              const outcome = (pass.run as (c: unknown) => { entities: number; edges: number; notes?: string[] })({ db });
+              const outcome = await (pass.run as (c: unknown) => Promise<{ entities: number; edges: number; notes?: string[] }>)({ db, root });
               passes.push({ id: pass.id, ...outcome });
             }
           }

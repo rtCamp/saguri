@@ -26,6 +26,8 @@ export interface IndexReport {
   parsed: number;
   unchanged: number;
   removed: number;
+  /** Non-source files recorded for framework packs to read. */
+  auxiliary: number;
   failed: { path: string; error: string }[];
   withSyntaxErrors: number;
   stats: WriteStats;
@@ -54,7 +56,11 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
 
   if (languages.length === 0) throw new Error('no language packs registered');
 
-  const found = discover({ root, extensions: registry.extensions() });
+  const found = discover({
+    root,
+    extensions: registry.extensions(),
+    extraPatterns: registry.fileReaderPatterns(),
+  });
   const parser = await FileParser.create(languages);
 
   const previous = new Map(
@@ -70,6 +76,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     parsed: 0,
     unchanged: 0,
     removed: 0,
+    auxiliary: 0,
     failed: [],
     withSyntaxErrors: 0,
     stats: { files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0, crossFileCollisions: 0 },
@@ -79,7 +86,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   };
 
   const writer = new Writer(db);
-  const present = new Set(found.paths);
+  const present = new Set([...found.paths, ...found.auxiliary]);
 
   db.transaction(() => {
     for (const path of previous.keys()) {
@@ -129,6 +136,26 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
         report.parsed++;
       } catch (error) {
         // One malformed file must not abort a whole index.
+        report.failed.push({ path, error: (error as Error).message });
+      }
+    }
+
+    // Non-source files a pack asked for -- schema and configuration. Recorded
+    // with no language and never parsed; a framework pass reads them directly.
+    for (const path of found.auxiliary) {
+      try {
+        const source = readFileSync(join(root, path), 'utf8');
+        const hash = fileContentHash(source);
+        if (!options.full && previous.get(path) === hash) continue;
+        const stat = statFile(root, path);
+        writer.writeAuxiliary({
+          path,
+          contentHash: hash,
+          size: stat?.size ?? source.length,
+          mtime: stat?.mtime ?? null,
+        });
+        report.auxiliary++;
+      } catch (error) {
         report.failed.push({ path, error: (error as Error).message });
       }
     }
