@@ -1,0 +1,95 @@
+import { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS, type EdgeKind, type SymbolKind } from './kinds.ts';
+import type { LanguagePack, Pack } from './pack.ts';
+
+export { definePack } from './pack.ts';
+export { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS } from './kinds.ts';
+export type { EdgeKind, SymbolKind } from './kinds.ts';
+export type { Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack } from './pack.ts';
+
+/**
+ * The static pack registry.
+ *
+ * Packs are registered at build time from `packs/`. THIS FILE and `packs.ts`
+ * are the only places core is allowed to know a pack exists -- adding a pack
+ * must otherwise touch nothing outside `packs/<name>/`.
+ */
+export class Registry {
+  readonly #packs = new Map<string, Pack>();
+  readonly #edgeKinds = new Map<string, EdgeKind>();
+  readonly #symbolKinds = new Map<string, SymbolKind>();
+  readonly #byExtension = new Map<string, LanguagePack>();
+
+  constructor(packs: readonly Pack[] = []) {
+    for (const kind of CORE_EDGE_KINDS) this.#edgeKinds.set(kind.id, kind);
+    for (const kind of CORE_SYMBOL_KINDS) this.#symbolKinds.set(kind.id, kind);
+    for (const pack of packs) this.register(pack);
+  }
+
+  register(pack: Pack): void {
+    if (this.#packs.has(pack.id)) throw new Error(`duplicate pack id: ${pack.id}`);
+    this.#packs.set(pack.id, pack);
+
+    for (const kind of pack.edgeKinds ?? []) {
+      const existing = this.#edgeKinds.get(kind.id);
+      if (existing) throw new Error(`pack "${pack.id}" redefines edge kind "${kind.id}"`);
+      this.#edgeKinds.set(kind.id, kind);
+    }
+    for (const kind of pack.symbolKinds ?? []) {
+      const existing = this.#symbolKinds.get(kind.id);
+      if (existing) throw new Error(`pack "${pack.id}" redefines symbol kind "${kind.id}"`);
+      this.#symbolKinds.set(kind.id, kind);
+    }
+    for (const language of pack.languages ?? []) {
+      for (const ext of language.extensions) {
+        const claimed = this.#byExtension.get(ext);
+        if (claimed) {
+          // Prototype lets a later extension silently override a built-in language
+          // by reusing its id. Fail loudly instead.
+          throw new Error(
+            `pack "${pack.id}" claims "${ext}", already claimed by language "${claimed.id}"`,
+          );
+        }
+        this.#byExtension.set(ext, language);
+      }
+    }
+  }
+
+  packs(): readonly Pack[] {
+    return [...this.#packs.values()];
+  }
+
+  languageForPath(path: string): LanguagePack | null {
+    const dot = path.lastIndexOf('.');
+    if (dot < 0) return null;
+    return this.#byExtension.get(path.slice(dot).toLowerCase()) ?? null;
+  }
+
+  extensions(): readonly string[] {
+    return [...this.#byExtension.keys()];
+  }
+
+  edgeKind(id: string): EdgeKind | null {
+    return this.#edgeKinds.get(id) ?? null;
+  }
+
+  edgeKinds(): readonly EdgeKind[] {
+    return [...this.#edgeKinds.values()];
+  }
+
+  symbolKind(id: string): SymbolKind | null {
+    return this.#symbolKinds.get(id) ?? null;
+  }
+
+  symbolKinds(): readonly SymbolKind[] {
+    return [...this.#symbolKinds.values()];
+  }
+
+  /** Write-time validation: an unregistered kind is a bug in a pack, not data. */
+  assertEdgeKind(id: string): void {
+    if (!this.#edgeKinds.has(id)) throw new Error(`unregistered edge kind: "${id}"`);
+  }
+
+  assertSymbolKind(id: string): void {
+    if (!this.#symbolKinds.has(id)) throw new Error(`unregistered symbol kind: "${id}"`);
+  }
+}

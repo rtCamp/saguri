@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "lib": ["ESNext"],
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": true,
+    "skipLibCheck": true,
+
+    "types": ["bun"],
+    "baseUrl": ".",
+    "paths": {
+      "@codegraph/core": ["packages/core/src/index.ts"],
+      "@codegraph/registry": ["packages/registry/src/index.ts"]
+    }
+  },
+  "include": ["packages/**/*.ts", "packs/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["node_modules", "dist", ".explore"]
+}

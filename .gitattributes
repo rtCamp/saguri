@@ -1,0 +1,1 @@
+.team-memory/store/**/*.ndjson merge=union

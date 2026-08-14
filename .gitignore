@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.log
+
+# local exploration clones (prototype reference checkout) — never commit
+.explore/
+
+# local index artifacts
+.codegraph/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+.DS_Store

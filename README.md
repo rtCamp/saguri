@@ -1,0 +1,60 @@
+# codegraph
+
+A local code knowledge graph for AI coding agents. Parses source with
+Tree-sitter, stores scope-aware symbols and relationships in SQLite, and serves
+them over MCP. No embeddings, no vector database, no server.
+
+Targets PHP, JavaScript, TypeScript and Python, with deep WordPress and Frappe
+semantics. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
+
+**Status: M0 (skeleton).** Schema, registry, CLI, build and CI are in place.
+Indexing lands in M1.
+
+## Develop
+
+```bash
+bun install
+bun run typecheck
+bun test
+bun run scripts/check-pack-isolation.ts
+bun run build          # all five platform binaries
+bun run build:local    # host only
+bun run cg doctor      # run from source
+```
+
+## Layout
+
+```
+packages/
+  core/       schema, migrations, database, stable ids   (no language or framework knowledge)
+  registry/   pack contract, node/edge vocabulary
+  cli/        subcommands
+packs/        language and framework packs               (php, wordpress, ... )
+grammars/     vendored Tree-sitter .wasm, ABI-pinned
+scripts/      build, pack-isolation check
+```
+
+### The pack rule
+
+Framework and language knowledge lives in `packs/`, never in `packages/`. Adding
+a pack must touch only `packs/<name>/` plus one line in
+`packages/registry/src/packs.ts`.
+
+This is enforced, not merely intended — `scripts/check-pack-isolation.ts` runs in
+CI and fails the build on framework vocabulary in core. The predecessor project
+kept its core free of framework name strings by discipline alone and still ended
+up with WordPress's two hook kinds hardcoded in its shared type package, its
+traversal code, its analysis weights, and its visualizer's colour table.
+
+## Why Bun
+
+Measured on WordPress core (1,959 PHP files, 666k LOC, 5.09M AST nodes):
+
+- WASM Tree-sitter in 8 workers parses it in **1.40s**; native single-threaded in 1.90s.
+- Native Tree-sitter **crashes Bun** in two or more workers (`NAPI FATAL ERROR`),
+  which is why grammars are WASM and the database is `bun:sqlite` rather than
+  `better-sqlite3`.
+- `bun:sqlite` sustains 571k inserts/sec; graph traversals at 500k symbols /
+  1.7M edges run in 0.01–0.6 ms.
+- `bun build --compile` produces all five platform binaries from one machine in
+  ~1s, each running with no Bun installed and a 20–30 ms cold start.

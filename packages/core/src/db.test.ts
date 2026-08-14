@@ -1,0 +1,109 @@
+import { describe, expect, test } from 'bun:test';
+
+import { GraphDb } from './db.ts';
+import { MIGRATIONS, SCHEMA_VERSION } from './schema.ts';
+import { entityId, fileContentHash, symbolId } from './ids.ts';
+
+const open = () => GraphDb.open({ path: ':memory:', root: '/tmp/codegraph-test' });
+
+describe('schema', () => {
+  test('migrations are sequential and append-only', () => {
+    MIGRATIONS.forEach((m, i) => expect(m.version).toBe(i + 1));
+    expect(SCHEMA_VERSION).toBe(MIGRATIONS.length);
+  });
+
+  test('migrating brings user_version to SCHEMA_VERSION', () => {
+    const db = open();
+    expect(db.userVersion()).toBe(SCHEMA_VERSION);
+    db.close();
+  });
+
+  test('migrate is idempotent', () => {
+    const db = open();
+    db.migrate();
+    db.migrate();
+    expect(db.userVersion()).toBe(SCHEMA_VERSION);
+    db.close();
+  });
+
+  test('every declared table exists', () => {
+    const db = open();
+    const tables = new Set(
+      db.db
+        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
+        .all()
+        .map((r) => r.name),
+    );
+    for (const t of ['meta', 'files', 'scopes', 'symbols', 'bindings', 'refs', 'edges', 'entities', 'deps', 'symbol_fts']) {
+      expect(tables.has(t)).toBe(true);
+    }
+    db.close();
+  });
+
+  test('traversal indexes are composite on (endpoint, type)', () => {
+    const db = open();
+    const sql = db.db
+      .query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type='index' AND name LIKE 'idx_edges%'")
+      .all()
+      .map((r) => r.sql)
+      .join('\n');
+    expect(sql).toContain('src, type');
+    expect(sql).toContain('dst, type');
+    db.close();
+  });
+
+  test('deleting a file cascades to its symbols', () => {
+    const db = open();
+    db.db.run("INSERT INTO files (id, path, lang, content_hash, size, indexed_at) VALUES (1, 'a.php', 'php', 'h', 10, 0)");
+    db.db.run(
+      "INSERT INTO symbols (id, file_id, kind, name, qname, lang, line_start, line_end, col_start, col_end, off_start, off_end) VALUES ('s1', 1, 'function', 'f', 'f', 'php', 1, 2, 0, 1, 0, 5)",
+    );
+    db.db.run('DELETE FROM files WHERE id = 1');
+    const count = db.db.query<{ c: number }, []>('SELECT count(*) c FROM symbols').get();
+    expect(count?.c).toBe(0);
+    db.close();
+  });
+
+  test('rejects a database newer than this build', () => {
+    const db = open();
+    db.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    expect(() => db.migrate()).toThrow(/schema version/);
+    db.close();
+  });
+});
+
+describe('meta', () => {
+  test('set then get round-trips, and upserts', () => {
+    const db = open();
+    db.setMeta('k', 'one');
+    expect(db.getMeta('k')).toBe('one');
+    db.setMeta('k', 'two');
+    expect(db.getMeta('k')).toBe('two');
+    expect(db.getMeta('absent')).toBeNull();
+    db.close();
+  });
+});
+
+describe('ids', () => {
+  test('symbol ids are stable and independent of position', () => {
+    expect(symbolId('php', 'Foo\\Bar::baz')).toBe(symbolId('php', 'Foo\\Bar::baz'));
+    expect(symbolId('php', 'Foo\\Bar::baz')).toHaveLength(16);
+  });
+
+  test('language, qname, and discriminator each change the id', () => {
+    const base = symbolId('php', 'Foo::bar');
+    expect(symbolId('python', 'Foo::bar')).not.toBe(base);
+    expect(symbolId('php', 'Foo::baz')).not.toBe(base);
+    expect(symbolId('php', 'Foo::bar', '1')).not.toBe(base);
+  });
+
+  test('entity ids are namespaced by framework, so same-named events cannot collide', () => {
+    // The exact bug in prototype: event nodes keyed on bare name.
+    expect(entityId('wordpress', 'action', 'init')).not.toBe(entityId('js', 'event', 'init'));
+  });
+
+  test('content hash is deterministic and differs on change', () => {
+    expect(fileContentHash('abc')).toBe(fileContentHash('abc'));
+    expect(fileContentHash('abc')).not.toBe(fileContentHash('abd'));
+  });
+});
