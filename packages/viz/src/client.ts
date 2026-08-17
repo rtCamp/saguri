@@ -85,6 +85,7 @@ export const PAGE = String.raw`<!doctype html>
       <select id="tier">
         <option value="unknown">unknown — real gaps</option>
         <option value="">all unresolved</option>
+        <option value="undeclared">declared nowhere here</option>
         <option value="dependency">dependencies</option>
         <option value="builtin">language builtins</option>
         <option value="global">runtime / external</option>
@@ -169,15 +170,19 @@ async function runSearch() {
   } else if (mode === 'blind') {
     const tier = $('#tier').value;
     const res = await api('/api/blind-spots?limit=60' + (tier ? '&category=' + tier : ''));
-    const b = res.breakdown;
+    const b = res.breakdown, c = res.confidence;
     // The split is the point: builtins and runtime globals have no definition
     // to find, so only the unknown tier measures how blind the packs still are.
     const pct = (n) => (b.total ? ((n / b.total) * 100).toFixed(0) : '0') + '%';
     const rows = res.items.filter((r) => !q || r.name.includes(q));
     box.innerHTML =
+      '<div class="pad muted">' +
+      Math.round(c.confident / c.total * 100) + '% of references resolve confidently; ' +
+      c.ambiguous.toLocaleString() + ' more are an ambiguous best guess, which is where the ' +
+      'remaining precision work is.</div>' +
       '<div class="pad muted">' + b.total + ' unresolved references · ' +
       pct(b.builtin) + ' builtins · ' + pct(b.global) + ' runtime/external · ' +
-      pct(b.dependency) + ' dependencies · ' +
+      pct(b.dependency) + ' dependencies · ' + pct(b.undeclared) + ' declared nowhere · ' +
       '<b>' + pct(b.unknown) + ' unknown</b>, the only tier that is a real gap.</div>' +
       rows.map((r) => '<div class="hit"><div class="q">' +
         (r.receiver ? esc(r.receiver) + '.' : '') + esc(r.name) + '</div>' +

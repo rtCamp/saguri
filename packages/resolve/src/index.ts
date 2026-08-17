@@ -172,6 +172,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
     progress('ambiguous candidates');
     report.ambiguous = recordAmbiguous(raw);
 
+    progress('undeclared names');
+    markUndeclared(raw);
+
     progress('edges');
     buildEdges(raw);
 
@@ -656,6 +659,34 @@ function markExternal(raw: Raw): number {
       )
   `);
   return count(raw, `SELECT count(*) c FROM refs WHERE json_extract(meta, '$.external') IS NOT NULL`);
+}
+
+/**
+ * References to a name nothing in the index declares.
+ *
+ * There is a real difference between "no file here declares `speak`" and "seven
+ * files declare `get` and we could not tell which one you meant". The first is
+ * a library boundary the index was never asked to cross; the second is the
+ * resolver falling short. Lumped together they were 11,166 unknowns on
+ * WordPress core, and quoting that as the size of the gap overstates it by
+ * roughly three times.
+ *
+ * Declared-ness is checked within the reference's interop group, so a name that
+ * exists only in another language does not count as declared here -- the same
+ * rule the resolution passes use.
+ */
+function markUndeclared(raw: Raw): void {
+  raw.exec(`
+    UPDATE refs SET meta = json_set(meta, '$.undeclared', json('true'))
+     WHERE resolved_symbol IS NULL
+       AND file_id IN (SELECT file_id FROM _target_files)
+       AND json_extract(meta, '$.external') IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM _sym s
+           JOIN _filegrp fg ON fg.file_id = refs.file_id
+          WHERE s.name = refs.name AND s.grp = fg.grp
+       )
+  `);
 }
 
 /**

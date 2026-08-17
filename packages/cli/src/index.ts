@@ -211,13 +211,14 @@ export async function run(argv: readonly string[]): Promise<number> {
             process.stdout.write(
               `resolved ${resolution.resolved}/${resolution.refsConsidered} refs (${pct}%)` +
                 ` into ${resolution.edges} edges in ${resolution.seconds.toFixed(2)}s\n` +
-                `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous\n`,
+                `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous` +
+                  ` (a candidate list, not an answer)\n`,
             );
             if (unresolved && unresolved.total > 0) {
               process.stdout.write(
                 `  of ${unresolved.total} unresolved refs: ${unresolved.builtin} language builtins,` +
                   ` ${unresolved.global} runtime/external, ${unresolved.dependency} into dependencies,` +
-                  ` ${unresolved.unknown} unknown\n`,
+                  ` ${unresolved.undeclared} declared nowhere here, ${unresolved.unknown} unknown\n`,
               );
             }
           }

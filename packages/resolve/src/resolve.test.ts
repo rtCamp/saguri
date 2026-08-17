@@ -239,6 +239,45 @@ def make():
   });
 });
 
+describe('names nothing declares', () => {
+  const undeclared = (db: GraphDb, name: string) => {
+    const row = ref(db, name);
+    return row ? (JSON.parse(row.meta).undeclared ?? false) : null;
+  };
+
+  test('a name no file declares is marked, not left as a resolution failure', async () => {
+    const { db } = await build({ 'a.php': `<?php function f() { nothing_declares_this(); }` });
+    expect(undeclared(db, 'nothing_declares_this')).toBe(true);
+  });
+
+  test('a declared name that went unresolved is NOT marked', async () => {
+    // Two classes declare `render` and the receiver is untyped, so this lands
+    // in the ambiguous tier. The name exists here, so it stays a real gap.
+    const { db } = await build({
+      'a.php': `<?php
+class Widget { public function render() {} }
+class Screen { public function render() {} }
+function paint($thing) { $thing->render(); }`,
+    });
+    expect(undeclared(db, 'render')).toBe(false);
+  });
+
+  test('declaredness is judged within the language, not across the index', async () => {
+    // A Python `speak` says nothing about a PHP call to `speak`.
+    const { db } = await build({
+      'lib.py': `def speak():\n    pass\n`,
+      'a.php': `<?php function f() { speak(); }`,
+    });
+    const row = db.db
+      .query<{ meta: string }, []>(
+        `SELECT r.meta FROM refs r JOIN files f ON f.id = r.file_id
+          WHERE r.name = 'speak' AND f.lang = 'php'`,
+      )
+      .get();
+    expect(JSON.parse(row!.meta).undeclared).toBe(true);
+  });
+});
+
 describe('call sites', () => {
   test('repeat calls collapse into one edge carrying every site', async () => {
     const { db } = await build({

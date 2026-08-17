@@ -523,7 +523,7 @@ export type Vocabulary = ReadonlyMap<
  * actually measures how blind the packs still are, and the only tier worth
  * looking at when improving resolution.
  */
-export type RefClass = 'builtin' | 'global' | 'dependency' | 'unknown';
+export type RefClass = 'builtin' | 'global' | 'dependency' | 'undeclared' | 'unknown';
 
 export function classifyUnresolved(
   vocabulary: Vocabulary,
@@ -532,6 +532,8 @@ export function classifyUnresolved(
   receiver: string | null,
   /** The module an import statement said this name comes from, if any. */
   externalModule?: string | null,
+  /** True when nothing in the index declares this name at all. */
+  undeclared?: boolean | null,
 ): RefClass {
   // Evidence beats vocabulary: an import statement naming the module is a fact
   // about this reference, while the builtin lists are a guess about the name.
@@ -541,10 +543,15 @@ export function classifyUnresolved(
   // A receiver decides the question on its own: `Math.round` is external
   // because `Math` is, whatever `round` happens to mean elsewhere.
   if (receiver) {
-    return vocab.globals.has(receiver) || vocab.builtins.has(receiver) ? 'global' : 'unknown';
+    if (vocab.globals.has(receiver) || vocab.builtins.has(receiver)) return 'global';
+    return undeclared ? 'undeclared' : 'unknown';
   }
   if (vocab.builtins.has(name)) return 'builtin';
-  return vocab.globals.has(name) ? 'global' : 'unknown';
+  if (vocab.globals.has(name)) return 'global';
+  // Last: a name the index never declares cannot be something we failed to
+  // pick. What is left in `unknown` is a name that IS declared here, which is
+  // the only tier worth working through.
+  return undeclared ? 'undeclared' : 'unknown';
 }
 
 export interface BlindSpot {
@@ -564,6 +571,7 @@ interface UnresolvedGroup {
   receiver: string | null;
   lang: string | null;
   module: string | null;
+  undeclared: number | null;
   n: number;
   example: string;
 }
@@ -580,10 +588,11 @@ function unresolvedGroups(db: GraphDb): UnresolvedGroup[] {
     .prepare(
       `SELECT r.name, r.receiver, f.lang,
               json_extract(r.meta, '$.external') AS module,
+              json_extract(r.meta, '$.undeclared') AS undeclared,
               count(*) AS n, min(f.path) AS example
          FROM refs r JOIN files f ON f.id = r.file_id
         WHERE r.resolved_symbol IS NULL
-        GROUP BY r.name, r.receiver, f.lang, module
+        GROUP BY r.name, r.receiver, f.lang, module, undeclared
         ORDER BY n DESC, r.name`,
     )
     .all() as UnresolvedGroup[];
@@ -594,6 +603,7 @@ export interface UnresolvedBreakdown {
   builtin: number;
   global: number;
   dependency: number;
+  undeclared: number;
   unknown: number;
 }
 
@@ -606,12 +616,43 @@ export interface UnresolvedBreakdown {
  * the index while hiding the part that is genuinely fixable.
  */
 export function unresolvedBreakdown(db: GraphDb, vocabulary: Vocabulary): UnresolvedBreakdown {
-  const out: UnresolvedBreakdown = { total: 0, builtin: 0, global: 0, dependency: 0, unknown: 0 };
+  const out: UnresolvedBreakdown = {
+    total: 0, builtin: 0, global: 0, dependency: 0, undeclared: 0, unknown: 0,
+  };
   for (const g of unresolvedGroups(db)) {
     out.total += g.n;
-    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module)] += g.n;
+    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared))] += g.n;
   }
   return out;
+}
+
+export interface ConfidenceSplit {
+  total: number;
+  /** Resolved at 0.5 or above: an answer an agent can act on. */
+  confident: number;
+  /** Resolved below 0.5: a best guess with a candidate list, not an answer. */
+  ambiguous: number;
+  unresolved: number;
+}
+
+/**
+ * What a coverage percentage hides.
+ *
+ * "69% resolved" counts the ambiguous rung, which is a recorded candidate list
+ * rather than an answer -- on WordPress core that is 43,271 references, more
+ * than a quarter of the repository. Reporting the two together flatters the
+ * index and, worse, points work at the wrong place: with declaredness now
+ * checked properly, almost nothing is left unresolved that could have been
+ * resolved, so the ambiguous tier is where the remaining precision lives.
+ */
+export function confidenceSplit(db: GraphDb): ConfidenceSplit {
+  const one = (sql: string) => db.db.query<{ c: number }, []>(sql).get()?.c ?? 0;
+  return {
+    total: one(`SELECT count(*) c FROM refs`),
+    confident: one(`SELECT count(*) c FROM refs WHERE confidence >= 0.5`),
+    ambiguous: one(`SELECT count(*) c FROM refs WHERE resolved_symbol IS NOT NULL AND confidence < 0.5`),
+    unresolved: one(`SELECT count(*) c FROM refs WHERE resolved_symbol IS NULL`),
+  };
 }
 
 export interface BlindSpotOptions {
@@ -632,7 +673,7 @@ export function blindSpots(
       receiver: g.receiver,
       lang: g.lang,
       module: g.module,
-      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module),
+      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared)),
       count: g.n,
       example: g.example,
     }))

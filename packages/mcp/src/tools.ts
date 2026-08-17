@@ -193,9 +193,13 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'status',
     description:
-      'Index freshness and size. Call this if results look wrong — a stale index is the usual cause, and `stale: true` means the graph was indexed after it was last resolved. `unresolved` splits the unresolved references: builtins and runtime globals have no definition in the repository, so only `unknown` indicates the graph is actually missing something.',
+      'Index freshness and size. Call this if results look wrong — a stale index is the usual cause, and `stale: true` means the graph was indexed after it was last resolved. `references` splits every reference by confidence — `ambiguous` ones are a recorded candidate list, not an answer, so do not treat them as facts. `unresolved` says why the rest did not resolve: builtins, runtime globals, calls into a named dependency, and names nothing here declares.',
     inputSchema: schema({}),
-    run: (db) => ({ ...q.status(db), unresolved: q.unresolvedBreakdown(db, languageVocabulary) }),
+    run: (db) => ({
+      ...q.status(db),
+      references: q.confidenceSplit(db),
+      unresolved: q.unresolvedBreakdown(db, languageVocabulary),
+    }),
   },
   ];
 }

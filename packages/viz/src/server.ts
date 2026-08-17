@@ -125,6 +125,7 @@ export function buildApi(db: GraphDb, registry: Registry) {
      */
     blindSpots: (limit: number, category?: q.RefClass) => ({
       breakdown: q.unresolvedBreakdown(db, vocabulary),
+      confidence: q.confidenceSplit(db),
       ...q.blindSpots(db, vocabulary, { limit, ...(category ? { category } : {}) }),
     }),
   };
@@ -148,7 +149,10 @@ export function handle(request: Request, api: ReturnType<typeof buildApi>): Resp
   if (path === '/api/blind-spots') {
     const raw = url.searchParams.get('category');
     const category =
-      raw === 'builtin' || raw === 'global' || raw === 'dependency' || raw === 'unknown' ? raw : undefined;
+      raw === 'builtin' || raw === 'global' || raw === 'dependency' ||
+      raw === 'undeclared' || raw === 'unknown'
+        ? raw
+        : undefined;
     return json(api.blindSpots(num('limit', 40), category));
   }
 

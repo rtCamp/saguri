@@ -116,17 +116,20 @@ describe('api', () => {
     expect(res.breakdown.total).toBeGreaterThan(0);
   });
 
-  test('the unknown tier excludes language builtins', async () => {
-    // `sprintf` has no definition to find; `undefined_builtin_thing` does not
-    // either, but nothing says so -- only the second is a gap worth working on.
+  test('unresolved names are split by why they did not resolve', async () => {
+    // Three different answers, and only the last is the packs falling short:
+    // `sprintf` is the language, `undefined_builtin_thing` is declared nowhere
+    // in this repository, and a name that IS declared here but went unresolved
+    // would be the one worth working on.
     const { api } = await build();
-    const { body } = await get(api, '/api/blind-spots?limit=50&category=unknown');
-    const names = (body as { items: { name: string }[] }).items.map((r) => r.name);
-    expect(names).toContain('undefined_builtin_thing');
-    expect(names).not.toContain('sprintf');
+    const namesIn = async (category: string) => {
+      const { body } = await get(api, `/api/blind-spots?limit=50&category=${category}`);
+      return (body as { items: { name: string }[] }).items.map((r) => r.name);
+    };
 
-    const builtins = await get(api, '/api/blind-spots?limit=50&category=builtin');
-    expect((builtins.body as { items: { name: string }[] }).items.map((r) => r.name)).toContain('sprintf');
+    expect(await namesIn('builtin')).toContain('sprintf');
+    expect(await namesIn('undeclared')).toContain('undefined_builtin_thing');
+    expect(await namesIn('unknown')).not.toContain('undefined_builtin_thing');
   });
 
   test('an unknown route is a 404', async () => {
