@@ -1,0 +1,123 @@
+{
+  "$comment": [
+    "Hand-labelled resolution ground truth. `expect` is the qualified name the",
+    "reference must resolve to, or null for 'must abstain' -- a builtin, an",
+    "external library, or dispatch that is not knowable statically.",
+    "",
+    "Labels are read off the source, never off the resolver's output. Two of",
+    "them disagree with what it currently produces, which is the point: a",
+    "coverage number cannot tell a correct edge from a confident wrong one."
+  ],
+  "labels": [
+    {
+      "at": "js/app.js:9:slugify",
+      "expect": "slugify",
+      "why": "imported by name from ./lib/util.js"
+    },
+    {
+      "at": "js/app.js:10:helper",
+      "expect": "App.helper",
+      "why": "`this` inside App"
+    },
+    {
+      "at": "js/app.js:13:round",
+      "expect": null,
+      "why": "runtime global"
+    },
+    {
+      "at": "js/app.js:14:log",
+      "expect": null,
+      "why": "runtime global"
+    },
+    {
+      "at": "js/app.js:21:App",
+      "expect": "App",
+      "why": "class declared in the same file"
+    },
+    {
+      "at": "js/app.js:22:run",
+      "expect": "App.run",
+      "why": "`app` was assigned `new App(...)` two lines up"
+    },
+    {
+      "at": "js/lib/util.js:2:String",
+      "expect": null,
+      "why": "builtin"
+    },
+    {
+      "at": "js/lib/util.js:2:toLowerCase",
+      "expect": null,
+      "why": "method on a builtin string"
+    },
+    {
+      "at": "php/src/Data/Repo.php:7:User",
+      "expect": "App\\Models\\User",
+      "why": "`use App\\Models\\User` is in scope"
+    },
+    {
+      "at": "php/src/Data/Repo.php:8:User",
+      "expect": "App\\Models\\User",
+      "why": "same use statement"
+    },
+    {
+      "at": "php/src/Data/Repo.php:9:save",
+      "expect": "App\\Models\\User::save",
+      "why": "$user was assigned `new User()` one line up; needs assignment-type inference"
+    },
+    {
+      "at": "php/src/Data/Repo.php:14:make",
+      "expect": "App\\Data\\Repo::make",
+      "why": "`$this` inside Repo"
+    },
+    {
+      "at": "php/src/Data/Repo.php:15:local_helper",
+      "expect": "local_helper",
+      "why": "the only function of that name in the tree"
+    },
+    {
+      "at": "php/src/Data/Repo.php:18:sprintf",
+      "expect": null,
+      "why": "language builtin"
+    },
+    {
+      "at": "php/src/Data/Repo.php:22:render",
+      "expect": null,
+      "why": "untyped receiver and two classes declare `render`; guessing is worse than abstaining"
+    },
+    {
+      "at": "php/src/Models/Admin.php:4:User",
+      "expect": "App\\Models\\User",
+      "why": "same namespace, so the bare name is App\\Models\\User"
+    },
+    {
+      "at": "php/src/Models/Admin.php:7:touch",
+      "expect": "App\\Models\\User::touch",
+      "why": "inherited from the parent class"
+    },
+    {
+      "at": "php/src/Models/User.php:6:touch",
+      "expect": "App\\Models\\User::touch",
+      "why": "`$this` inside User"
+    },
+    {
+      "at": "py/pkg/models.py:3:touch",
+      "expect": "User.touch",
+      "why": "`self` inside User"
+    },
+    {
+      "at": "py/pkg/service.py:5:User",
+      "expect": "User",
+      "why": "imported from .models"
+    },
+    {
+      "at": "py/pkg/service.py:6:save",
+      "expect": "User.save",
+      "why": "`user` was assigned `User()` one line up"
+    },
+    {
+      "at": "py/pkg/service.py:12:len",
+      "expect": null,
+      "why": "builtin"
+    }
+  ]
+}
