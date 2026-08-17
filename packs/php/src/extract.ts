@@ -218,7 +218,13 @@ function visitUse(node: Node, ctx: Context): void {
       ? (alias.namedChildren.find((c) => c.type === 'name')?.text ?? qname.split('\\').pop()!)
       : qname.split('\\').pop()!;
 
-    ctx.bindings.push({ scopeLocalId: scope, localName, targetQname: qname, kind: 'use' });
+    // PHP has no separate module path: `use App\Models\User` names the target
+    // and its origin at once, so the namespace prefix is the source.
+    const namespacePrefix = qname.split('\\').slice(0, -1).join('\\');
+    ctx.bindings.push({
+      scopeLocalId: scope, localName, targetQname: qname, kind: 'use',
+      ...(namespacePrefix ? { sourceModule: namespacePrefix } : {}),
+    });
     ctx.imports.push({ specifier: qname, scopeLocalId: scope, line: positionOf(clause).lineStart, kind: 'use' });
   }
 }

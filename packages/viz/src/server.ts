@@ -147,7 +147,8 @@ export function handle(request: Request, api: ReturnType<typeof buildApi>): Resp
   if (path === '/api/hooks') return json(api.hooks(num('limit', 100)));
   if (path === '/api/blind-spots') {
     const raw = url.searchParams.get('category');
-    const category = raw === 'builtin' || raw === 'global' || raw === 'unknown' ? raw : undefined;
+    const category =
+      raw === 'builtin' || raw === 'global' || raw === 'dependency' || raw === 'unknown' ? raw : undefined;
     return json(api.blindSpots(num('limit', 40), category));
   }
 

@@ -77,6 +77,16 @@ export interface ExtractedBinding {
   localName: string;
   targetQname: string | null;
   kind: BindingKind;
+  /**
+   * The module the name was imported from, as written: `pydantic`,
+   * `./lib/util.js`, `App\Models`.
+   *
+   * This is what separates "a call into a dependency" from "a call the packs
+   * are blind to". Relative specifiers are repo-internal, so one that resolves
+   * to nothing is a real gap; a bare package name never had a definition here
+   * to find.
+   */
+  sourceModule?: string;
 }
 
 export interface ExtractedRef {

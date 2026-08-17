@@ -14,6 +14,9 @@ import type { GraphDb } from '@codegraph/core';
  *
  *   1.00  explicitly qualified in source (`\Foo\bar()`)
  *   0.95  a binding in the enclosing scope chain (`use`, parameter type, `self`)
+ *   ----  an import naming another package: recorded as external and taken off
+ *         the ladder entirely, because every rung below matches on a bare name
+ *         and would happily return a local class that merely shares it
  *   0.90  a receiver whose type is known
  *   0.88  a member inherited from an ancestor class
  *   0.80  declared in the same file, and the right kind of thing
@@ -53,6 +56,8 @@ export interface ResolveReport {
   refsConsidered: number;
   resolved: number;
   unresolved: number;
+  /** Unresolved because the target lives in a dependency, with evidence. */
+  external: number;
   ambiguous: number;
   edges: number;
   byConfidence: Record<string, number>;
@@ -113,7 +118,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
   const progress = (phase: string) => options.onProgress?.(phase);
 
   const report: ResolveReport = {
-    filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0,
+    filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0, external: 0,
     ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
   };
 
@@ -132,6 +137,10 @@ export function resolve(options: ResolveOptions): ResolveReport {
     progress('symbol table');
     buildSymbolTable(raw);
 
+    // Must precede binding resolution: it decides which import specifiers may
+    // be satisfied by a repository symbol at all.
+    buildExternalModules(raw);
+
     progress('bindings');
     resolveBindings(raw);
 
@@ -140,6 +149,12 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('scope bindings');
     resolveViaBindings(raw);
+
+    // As soon as binding evidence exists, and before any pass that matches on
+    // a bare name: an import naming another package is a fact about this
+    // reference, and every later rung is a guess next to it.
+    progress('imports');
+    report.external = markExternal(raw);
 
     progress('typed receivers');
     resolveTypedReceivers(raw);
@@ -338,6 +353,21 @@ function buildSymbolTable(raw: Raw): void {
  * `B\Service`. Resolving the binding itself first is what makes typed-receiver
  * lookup correct; without it every typed receiver silently misses.
  */
+/**
+ * Whether a binding may be satisfied by a repository symbol of that bare name.
+ *
+ * `from pydantic import BaseModel` states where BaseModel comes from, and it is
+ * not this repository -- so a local class of the same name is not the target,
+ * however unique the name is. A relative specifier names a file that should be
+ * indexed, so it stays eligible. A binding whose target is already qualified
+ * (PHP's `use App\\Models\\User`) carries its own path and matches on that.
+ */
+const IN_REPO_BINDING = `(
+  b.source_module IS NULL
+  OR b.source_module NOT IN (SELECT module FROM _extmod)
+  OR b.target_qname LIKE '%\\%' OR b.target_qname LIKE '%.%' OR b.target_qname LIKE '%/%'
+)`;
+
 function resolveBindings(raw: Raw): void {
   raw.exec(`
     UPDATE bindings SET target_symbol = (
@@ -349,6 +379,7 @@ function resolveBindings(raw: Raw): void {
     )
     WHERE target_symbol IS NULL AND target_qname IS NOT NULL
       AND scope_id IN (SELECT scope_id FROM _sc)
+      AND ${IN_REPO_BINDING.replaceAll('b.', 'bindings.')}
   `);
 
   // A bare type name resolved through a `use` binding in an enclosing scope.
@@ -362,6 +393,7 @@ function resolveBindings(raw: Raw): void {
       JOIN _sym s     ON s.qname = u.target_qname AND s.lang = bf.lang
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
+       AND ${IN_REPO_BINDING}
      GROUP BY b.rowid
   `);
 
@@ -374,6 +406,7 @@ function resolveBindings(raw: Raw): void {
       JOIN _sym s ON s.name = b.target_qname AND s.klass = 'type' AND s.lang = bf.lang
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
+       AND ${IN_REPO_BINDING}
      GROUP BY b.rowid HAVING count(DISTINCT s.id) = 1
   `);
 }
@@ -401,6 +434,7 @@ function resolveViaBindings(raw: Raw): void {
       JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
       JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.name
       JOIN _sym s     ON s.qname = b.target_qname
+     WHERE ${IN_REPO_BINDING}
      GROUP BY c.ref_id
   `, 0.95);
 }
@@ -432,6 +466,7 @@ function resolveTypeNames(raw: Raw): void {
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN _sym s ON s.name = r.name AND s.klass = 'type' AND s.file_id = r.file_id
      WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
+       AND json_extract(r.meta, '$.external') IS NULL
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
   `, 0.60);
 
@@ -442,6 +477,7 @@ function resolveTypeNames(raw: Raw): void {
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN _sym s ON s.name = r.name AND s.klass = 'type' AND s.grp = fg.grp
      WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
+       AND json_extract(r.meta, '$.external') IS NULL
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
   `, 0.55);
 }
@@ -505,6 +541,9 @@ function buildWorklist(raw: Raw): void {
       JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _target_files t ON r.file_id = t.file_id
      WHERE r.resolved_symbol IS NULL
+       -- Known to come from a dependency: neither the name passes nor the
+       -- ambiguous rung should offer a same-named local symbol for it.
+       AND json_extract(r.meta, '$.external') IS NULL
   `);
   raw.exec(`CREATE UNIQUE INDEX _want_ref ON _want(ref_id)`);
   raw.exec(`CREATE INDEX _want_name ON _want(name, klass)`);
@@ -538,6 +577,85 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
       )
     `);
   }
+}
+
+/**
+ * Which import specifiers name something outside this repository.
+ *
+ * "Not relative" is not the same as "not ours". A Python package imports its
+ * own modules absolutely -- `from fastapi.testclient import TestClient` inside
+ * fastapi is first-party code -- so treating every bare specifier as a
+ * dependency would refuse to resolve a repository's own imports, which cost
+ * fastapi 14 points of coverage when it was written that way.
+ *
+ * The test is the file tree: a specifier whose leading segment matches a
+ * top-level directory or module in the index is first-party, whatever syntax
+ * imported it.
+ */
+function buildExternalModules(raw: Raw): void {
+  const head = (module: string) => module.split(/[./\\]/)[0] ?? module;
+
+  const own = new Set<string>();
+  for (const row of raw.prepare(`SELECT DISTINCT path FROM files`).all() as { path: string }[]) {
+    const first = row.path.split('/')[0] ?? '';
+    // A top-level file contributes its module name; a directory contributes its own.
+    own.add(first.includes('.') ? first.slice(0, first.lastIndexOf('.')) : first);
+  }
+
+  raw.exec(`DROP TABLE IF EXISTS _extmod`);
+  raw.exec(`CREATE TEMP TABLE _extmod (module TEXT PRIMARY KEY)`);
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _extmod (module) VALUES (?)`);
+
+  const modules = raw
+    .prepare(`SELECT DISTINCT source_module AS m FROM bindings WHERE source_module IS NOT NULL`)
+    .all() as { m: string }[];
+  for (const { m } of modules) {
+    if (m.startsWith('.')) continue;
+    if (own.has(head(m))) continue;
+    insert.run(m);
+  }
+}
+
+/**
+ * References whose target lives in a dependency.
+ *
+ * `BaseModel()` after `from pydantic import BaseModel` has no definition in the
+ * repository and never will: the answer is "pydantic", not "unknown". Without
+ * this, a repository that leans on its dependencies looks like a resolver
+ * failure -- fastapi reports 43% of its references as blind spots, and every
+ * one of them is an import.
+ *
+ * The evidence is the import statement itself, not a guess. A *relative*
+ * specifier is deliberately excluded: `from .models import User` names a file
+ * that should be in the index, so failing to resolve it is a real gap and must
+ * keep showing up as one.
+ */
+function markExternal(raw: Raw): number {
+  raw.exec(`
+    UPDATE refs SET meta = json_set(meta, '$.external', (
+      SELECT b.source_module
+        FROM _chain c
+        JOIN bindings b ON b.scope_id = c.scope_id
+                       AND b.local_name = COALESCE(refs.receiver, refs.name)
+       WHERE c.ref_id = refs.id
+         AND b.kind IN ('import','use')
+         AND b.target_symbol IS NULL
+         AND b.source_module IN (SELECT module FROM _extmod)
+       ORDER BY c.depth LIMIT 1
+    ))
+    WHERE resolved_symbol IS NULL
+      AND file_id IN (SELECT file_id FROM _target_files)
+      AND EXISTS (
+        SELECT 1 FROM _chain c
+          JOIN bindings b ON b.scope_id = c.scope_id
+                         AND b.local_name = COALESCE(refs.receiver, refs.name)
+         WHERE c.ref_id = refs.id
+           AND b.kind IN ('import','use')
+           AND b.target_symbol IS NULL
+           AND b.source_module IN (SELECT module FROM _extmod)
+      )
+  `);
+  return count(raw, `SELECT count(*) c FROM refs WHERE json_extract(meta, '$.external') IS NOT NULL`);
 }
 
 /**
@@ -653,7 +771,7 @@ function confidenceHistogram(raw: Raw): Record<string, number> {
 function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
-    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_target_files',
+    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

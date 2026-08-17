@@ -116,13 +116,13 @@ function visitImport(node: Node, ctx: Context): void {
     if (child.type === 'dotted_name') {
       const full = child.text;
       const local = full.split('.')[0]!;
-      ctx.bindings.push({ scopeLocalId: scope, localName: local, targetQname: full, kind: 'import' });
+      ctx.bindings.push({ scopeLocalId: scope, localName: local, targetQname: full, kind: 'import', sourceModule: full });
       ctx.imports.push({ specifier: full, scopeLocalId: scope, line: positionOf(child).lineStart, kind: 'import' });
     } else if (child.type === 'aliased_import') {
       const name = child.namedChildren.find((c) => c.type === 'dotted_name');
       const alias = fieldText(child, 'alias') ?? child.namedChildren.at(-1)?.text;
       if (name && alias) {
-        ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: name.text, kind: 'import' });
+        ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: name.text, kind: 'import', sourceModule: name.text });
         ctx.imports.push({ specifier: name.text, scopeLocalId: scope, line: positionOf(child).lineStart, kind: 'import' });
       }
     }
@@ -143,7 +143,7 @@ function visitImportFrom(node: Node, ctx: Context): void {
   for (const child of children.slice(1)) {
     if (child.type === 'dotted_name') {
       const name = child.text.split('.').pop()!;
-      ctx.bindings.push({ scopeLocalId: scope, localName: name, targetQname: name, kind: 'import' });
+      ctx.bindings.push({ scopeLocalId: scope, localName: name, targetQname: name, kind: 'import', ...(module ? { sourceModule: module } : {}) });
     } else if (child.type === 'aliased_import') {
       const original = child.namedChildren.find((c) => c.type === 'dotted_name')?.text;
       const alias = fieldText(child, 'alias') ?? child.namedChildren.at(-1)?.text;
@@ -151,6 +151,7 @@ function visitImportFrom(node: Node, ctx: Context): void {
         ctx.bindings.push({
           scopeLocalId: scope, localName: alias,
           targetQname: original.split('.').pop()!, kind: 'import',
+          ...(module ? { sourceModule: module } : {}),
         });
       }
     }

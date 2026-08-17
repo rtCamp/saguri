@@ -171,6 +171,74 @@ describe('honesty about uncertainty', () => {
   });
 });
 
+describe('references into dependencies', () => {
+  const externalOf = (db: GraphDb, name: string) => {
+    const row = ref(db, name);
+    return row ? (JSON.parse(row.meta).external ?? null) : null;
+  };
+
+  test('an imported name records the package it came from', async () => {
+    // "unknown" and "it lives in pydantic" are different answers, and only one
+    // of them tells an agent what to do next.
+    const { db } = await build({
+      'app.py': `from pydantic import BaseModel
+
+def make():
+    return BaseModel()
+`,
+    });
+    expect(externalOf(db, 'BaseModel')).toBe('pydantic');
+    expect(ref(db, 'BaseModel')?.resolved_symbol).toBeNull();
+  });
+
+  test('a same-named local symbol is not offered for an imported name', async () => {
+    // The fallback would happily match the local BaseModel. The import says it
+    // cannot be the target, and evidence beats a name collision.
+    const { db } = await build({
+      'vendorish.py': `class BaseModel:
+    def dump(self):
+        pass
+`,
+      'app.py': `from pydantic import BaseModel
+
+def make():
+    return BaseModel()
+`,
+    });
+    expect(ref(db, 'BaseModel')?.resolved_symbol).toBeNull();
+    expect(externalOf(db, 'BaseModel')).toBe('pydantic');
+  });
+
+  test('a relative import that resolves to nothing stays a real gap', async () => {
+    // The file it names should have been indexed, so this is the packs being
+    // blind -- exactly what must not be excused as "a dependency".
+    const { db } = await build({
+      'app.py': `from .missing import Helper
+
+def make():
+    return Helper()
+`,
+    });
+    expect(externalOf(db, 'Helper')).toBeNull();
+  });
+
+  test('an import that does resolve in the repository is not a dependency', async () => {
+    const { db } = await build({
+      'pkg/models.py': `class User:
+    def save(self):
+        pass
+`,
+      'pkg/service.py': `from .models import User
+
+def make():
+    return User()
+`,
+    });
+    expect(externalOf(db, 'User')).toBeNull();
+    expect(ref(db, 'User')?.resolved_symbol).not.toBeNull();
+  });
+});
+
 describe('call sites', () => {
   test('repeat calls collapse into one edge carrying every site', async () => {
     const { db } = await build({

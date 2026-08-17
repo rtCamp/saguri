@@ -145,16 +145,18 @@ function visitImport(node: Node, ctx: Context): void {
     ctx.imports.push({ specifier, scopeLocalId: scope, line: positionOf(node).lineStart, kind: 'import' });
   }
 
+  const from = specifier ? { sourceModule: specifier } : {};
+
   const clause = node.namedChildren.find((c) => c.type === 'import_clause');
   if (!clause) return;
 
   for (const child of clause.namedChildren) {
     if (child.type === 'identifier') {
       // Default import: `import Foo from './foo'`.
-      ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: child.text, kind: 'import' });
+      ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: child.text, kind: 'import', ...from });
     } else if (child.type === 'namespace_import') {
       const alias = child.namedChildren.find((c) => c.type === 'identifier');
-      if (alias) ctx.bindings.push({ scopeLocalId: scope, localName: alias.text, targetQname: null, kind: 'import' });
+      if (alias) ctx.bindings.push({ scopeLocalId: scope, localName: alias.text, targetQname: null, kind: 'import', ...from });
     } else if (child.type === 'named_imports') {
       for (const spec of child.namedChildren) {
         if (spec.type !== 'import_specifier') continue;
@@ -166,6 +168,7 @@ function visitImport(node: Node, ctx: Context): void {
           localName: alias ?? name,
           targetQname: name,
           kind: 'import',
+          ...from,
         });
       }
     }

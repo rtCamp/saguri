@@ -523,14 +523,19 @@ export type Vocabulary = ReadonlyMap<
  * actually measures how blind the packs still are, and the only tier worth
  * looking at when improving resolution.
  */
-export type RefClass = 'builtin' | 'global' | 'unknown';
+export type RefClass = 'builtin' | 'global' | 'dependency' | 'unknown';
 
 export function classifyUnresolved(
   vocabulary: Vocabulary,
   lang: string | null,
   name: string,
   receiver: string | null,
+  /** The module an import statement said this name comes from, if any. */
+  externalModule?: string | null,
 ): RefClass {
+  // Evidence beats vocabulary: an import statement naming the module is a fact
+  // about this reference, while the builtin lists are a guess about the name.
+  if (externalModule) return 'dependency';
   const vocab = lang ? vocabulary.get(lang) : undefined;
   if (!vocab) return 'unknown';
   // A receiver decides the question on its own: `Math.round` is external
@@ -546,6 +551,8 @@ export interface BlindSpot {
   name: string;
   receiver: string | null;
   lang: string | null;
+  /** For the dependency tier: the module the import statement named. */
+  module: string | null;
   category: RefClass;
   count: number;
   /** One file the name appears in, so the row is actionable without a query. */
@@ -556,6 +563,7 @@ interface UnresolvedGroup {
   name: string;
   receiver: string | null;
   lang: string | null;
+  module: string | null;
   n: number;
   example: string;
 }
@@ -570,10 +578,12 @@ interface UnresolvedGroup {
 function unresolvedGroups(db: GraphDb): UnresolvedGroup[] {
   return db.db
     .prepare(
-      `SELECT r.name, r.receiver, f.lang, count(*) AS n, min(f.path) AS example
+      `SELECT r.name, r.receiver, f.lang,
+              json_extract(r.meta, '$.external') AS module,
+              count(*) AS n, min(f.path) AS example
          FROM refs r JOIN files f ON f.id = r.file_id
         WHERE r.resolved_symbol IS NULL
-        GROUP BY r.name, r.receiver, f.lang
+        GROUP BY r.name, r.receiver, f.lang, module
         ORDER BY n DESC, r.name`,
     )
     .all() as UnresolvedGroup[];
@@ -583,6 +593,7 @@ export interface UnresolvedBreakdown {
   total: number;
   builtin: number;
   global: number;
+  dependency: number;
   unknown: number;
 }
 
@@ -595,10 +606,10 @@ export interface UnresolvedBreakdown {
  * the index while hiding the part that is genuinely fixable.
  */
 export function unresolvedBreakdown(db: GraphDb, vocabulary: Vocabulary): UnresolvedBreakdown {
-  const out: UnresolvedBreakdown = { total: 0, builtin: 0, global: 0, unknown: 0 };
+  const out: UnresolvedBreakdown = { total: 0, builtin: 0, global: 0, dependency: 0, unknown: 0 };
   for (const g of unresolvedGroups(db)) {
     out.total += g.n;
-    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver)] += g.n;
+    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module)] += g.n;
   }
   return out;
 }
@@ -620,7 +631,8 @@ export function blindSpots(
       name: g.name,
       receiver: g.receiver,
       lang: g.lang,
-      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver),
+      module: g.module,
+      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module),
       count: g.n,
       example: g.example,
     }))

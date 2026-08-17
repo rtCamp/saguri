@@ -216,7 +216,8 @@ export async function run(argv: readonly string[]): Promise<number> {
             if (unresolved && unresolved.total > 0) {
               process.stdout.write(
                 `  of ${unresolved.total} unresolved refs: ${unresolved.builtin} language builtins,` +
-                  ` ${unresolved.global} runtime/external, ${unresolved.unknown} unknown\n`,
+                  ` ${unresolved.global} runtime/external, ${unresolved.dependency} into dependencies,` +
+                  ` ${unresolved.unknown} unknown\n`,
               );
             }
           }

@@ -81,8 +81,8 @@ export class Writer {
        ON CONFLICT(id) DO NOTHING`,
     );
     this.#insertBinding = raw.prepare(
-      `INSERT INTO bindings (scope_id, local_name, target_qname, target_symbol, kind)
-       VALUES (?, ?, ?, NULL, ?) ON CONFLICT(scope_id, local_name) DO NOTHING`,
+      `INSERT INTO bindings (scope_id, local_name, target_qname, target_symbol, kind, source_module)
+       VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(scope_id, local_name) DO NOTHING`,
     );
     this.#ownerOf = raw.prepare(`SELECT file_id FROM symbols WHERE id = ?`);
     this.#linkScope = raw.prepare(`UPDATE scopes SET symbol_id = ? WHERE id = ?`);
@@ -167,7 +167,9 @@ export class Writer {
     for (const binding of input.result.bindings) {
       const scopeId = scopeIds.get(binding.scopeLocalId);
       if (scopeId === undefined) continue;
-      this.#insertBinding.run(scopeId, binding.localName, binding.targetQname, binding.kind);
+      this.#insertBinding.run(
+        scopeId, binding.localName, binding.targetQname, binding.kind, binding.sourceModule ?? null,
+      );
       this.stats.bindings++;
     }
 

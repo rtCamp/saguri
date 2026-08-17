@@ -210,6 +210,36 @@ ALTER TABLE scopes ADD COLUMN symbol_id TEXT REFERENCES symbols(id) ON DELETE SE
 CREATE INDEX idx_scopes_symbol ON scopes(symbol_id);
 `,
   },
+  {
+    version: 4,
+    name: 'binding-source-module',
+    sql: `
+-- Where an imported name came from: 'pydantic', './lib/util.js', 'App\\Models'.
+-- Extractors always knew this and threw it away, which made every reference
+-- into a dependency indistinguishable from one the packs are simply blind to.
+-- A relative specifier that resolves to nothing is a real gap; a bare package
+-- name that resolves to nothing is just code we were never asked to index.
+ALTER TABLE bindings ADD COLUMN source_module TEXT;
+`,
+  },
+  {
+    version: 5,
+    name: 'foreign-key-back-indexes',
+    sql: `
+-- Indexes for the columns that point AT symbols and scopes, not just the ones
+-- that point away from them.
+--
+-- Re-indexing a file deletes its symbols and scopes, and SQLite then has to
+-- honour every ON DELETE SET NULL that references them. Without these it scans
+-- the whole refs table once per deleted symbol: 23-300ms per file on WordPress
+-- core, which is minutes for a full re-index and made a re-index of an existing
+-- database look like a hang. A fresh index never hit it, because there was
+-- nothing to delete.
+CREATE INDEX idx_refs_resolved  ON refs(resolved_symbol);
+CREATE INDEX idx_bind_target    ON bindings(target_symbol);
+CREATE INDEX idx_sym_scope      ON symbols(scope_id);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

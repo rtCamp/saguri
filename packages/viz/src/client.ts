@@ -85,6 +85,7 @@ export const PAGE = String.raw`<!doctype html>
       <select id="tier">
         <option value="unknown">unknown — real gaps</option>
         <option value="">all unresolved</option>
+        <option value="dependency">dependencies</option>
         <option value="builtin">language builtins</option>
         <option value="global">runtime / external</option>
       </select>
@@ -176,11 +177,13 @@ async function runSearch() {
     box.innerHTML =
       '<div class="pad muted">' + b.total + ' unresolved references · ' +
       pct(b.builtin) + ' builtins · ' + pct(b.global) + ' runtime/external · ' +
+      pct(b.dependency) + ' dependencies · ' +
       '<b>' + pct(b.unknown) + ' unknown</b>, the only tier that is a real gap.</div>' +
       rows.map((r) => '<div class="hit"><div class="q">' +
         (r.receiver ? esc(r.receiver) + '.' : '') + esc(r.name) + '</div>' +
         '<div class="m"><span class="tag">' + r.category + '</span>' +
         (r.lang ? '<span class="tag">' + esc(r.lang) + '</span>' : '') +
+        (r.module ? '<span class="tag">' + esc(r.module) + '</span>' : '') +
         r.count + ' references · e.g. ' + esc(r.example) + '</div></div>').join('')
       || '<div class="pad muted">nothing in this tier</div>';
   } else {
