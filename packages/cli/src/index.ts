@@ -114,10 +114,11 @@ export async function run(argv: readonly string[]): Promise<number> {
       const db = GraphDb.open({ root, local });
       try {
         const quiet = json || flags.get('quiet') === true;
+        const registry = buildRegistry();
         const report = await index({
           root,
           db,
-          registry: buildRegistry(),
+          registry,
           full: flags.get('full') === true,
           ...(quiet
             ? {}
@@ -139,6 +140,9 @@ export async function run(argv: readonly string[]): Promise<number> {
           ? null
           : resolveRefs({
               db,
+              // Languages a pack ships together may resolve into each other;
+              // unrelated languages that share a name may not.
+              interop: registry.languageInterop(),
               ...(report.unchanged > 0 && changed && !flags.get('full')
                 ? { files: report.changedPaths }
                 : {}),
@@ -149,7 +153,6 @@ export async function run(argv: readonly string[]): Promise<number> {
         // Framework passes run last, against the resolved graph. They never
         // touch an AST: the language pack already stored literal call
         // arguments on each reference.
-        const registry = buildRegistry();
         const passes: { id: string; entities: number; edges: number; notes?: string[] }[] = [];
         if (flags.get('no-passes') !== true) {
           for (const pack of registry.packs()) {

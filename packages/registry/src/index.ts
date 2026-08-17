@@ -98,6 +98,25 @@ export class Registry {
     return out;
   }
 
+  /**
+   * Which languages may resolve into each other, keyed by language id.
+   *
+   * Languages contributed by the same pack share a group, because that is what
+   * a pack asserts by shipping them together: a TypeScript file legitimately
+   * references a symbol declared in a JavaScript one. Nothing else does -- a
+   * PHP `User` and a Python `User` are unrelated names that happen to match.
+   *
+   * Derived from pack membership rather than a hardcoded family list, so core
+   * never has to know that `.ts` and `.js` are related.
+   */
+  languageInterop(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const pack of this.packs()) {
+      for (const language of pack.languages ?? []) out.set(language.id, pack.id);
+    }
+    return out;
+  }
+
   /** Non-source file patterns packs want recorded, e.g. schema or config. */
   fileReaderPatterns(): readonly string[] {
     return this.packs().flatMap((p) => (p.fileReaders ?? []).flatMap((r) => r.match));

@@ -36,6 +36,15 @@ export interface ResolveOptions {
   db: GraphDb;
   /** Resolve only these files and everything depending on them. Omit for all. */
   files?: readonly string[];
+  /**
+   * Language id -> interop group, from `Registry.languageInterop()`.
+   *
+   * Name-based fallback only considers candidates in the ref's own group, so a
+   * PHP call cannot land on a Python class of the same name. Omitted, every
+   * language is its own group -- strict, which is the safe default; passing the
+   * registry's map is what lets TypeScript reach a JavaScript symbol.
+   */
+  interop?: ReadonlyMap<string, string>;
   onProgress?: (phase: string) => void;
 }
 
@@ -117,6 +126,8 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('scope chains');
     buildScopeTables(raw);
+
+    buildLanguageGroups(raw, options.interop);
 
     progress('symbol table');
     buildSymbolTable(raw);
@@ -258,6 +269,38 @@ function buildScopeTables(raw: Raw): void {
 }
 
 /**
+ * Language id -> interop group, for every language present in the index.
+ *
+ * A language the caller said nothing about is its own group, so an unmapped
+ * language can never widen the candidate set. Name-based fallback then only
+ * considers candidates in the reference's own group. An earlier `_reflang`
+ * table recorded this intent from the start and was never joined against, which
+ * let a PHP call resolve to a Python class of the same name at the ambiguous
+ * rung -- found by the ground-truth harness, not by reading the code.
+ */
+function buildLanguageGroups(raw: Raw, interop: ReadonlyMap<string, string> | undefined): void {
+  raw.exec(`DROP TABLE IF EXISTS _langgroup`);
+  raw.exec(`CREATE TEMP TABLE _langgroup (lang TEXT PRIMARY KEY, grp TEXT NOT NULL)`);
+  raw.exec(`INSERT INTO _langgroup (lang, grp) SELECT DISTINCT lang, lang FROM files WHERE lang IS NOT NULL`);
+
+  if (interop) {
+    const update = raw.prepare(`UPDATE _langgroup SET grp = ? WHERE lang = ?`);
+    for (const [lang, group] of interop) update.run(group, lang);
+  }
+
+  // Resolved per file once, not per candidate row. As a correlated subquery
+  // inside a join condition this is re-evaluated for every (ref, symbol) pair
+  // considered, which took WordPress core from 8 seconds to not finishing.
+  raw.exec(`DROP TABLE IF EXISTS _filegrp`);
+  raw.exec(`
+    CREATE TEMP TABLE _filegrp AS
+    SELECT f.id AS file_id, COALESCE(g.grp, f.lang) AS grp
+      FROM files f LEFT JOIN _langgroup g ON g.lang = f.lang
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _filegrp_file ON _filegrp(file_id)`);
+}
+
+/**
  * Symbols classified by what their name denotes.
  *
  * Kind matters for precision: a bare `is_singular()` should prefer the global
@@ -268,7 +311,7 @@ function buildSymbolTable(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _sym`);
   raw.exec(`
     CREATE TEMP TABLE _sym AS
-    SELECT id, file_id, name, qname, lang, scope_id,
+    SELECT symbols.id, symbols.file_id, name, qname, lang, scope_id, fg.grp AS grp,
            CASE kind
              WHEN 'function'  THEN 'function'
              WHEN 'method'    THEN 'method'
@@ -278,23 +321,14 @@ function buildSymbolTable(raw: Raw): void {
              ELSE 'member'
            END AS klass
       FROM symbols
+      JOIN _filegrp fg ON fg.file_id = symbols.file_id
      WHERE kind != 'file'
   `);
-  raw.exec(`CREATE INDEX _sym_name ON _sym(name, klass)`);
+  raw.exec(`CREATE INDEX _sym_name ON _sym(name, klass, grp)`);
   raw.exec(`CREATE INDEX _sym_file ON _sym(file_id, name, klass)`);
   raw.exec(`CREATE INDEX _sym_qname ON _sym(qname)`);
   raw.exec(`CREATE INDEX _sym_scope ON _sym(scope_id, name)`);
 
-  // Language of the file each reference lives in, so a TypeScript `User` can
-  // never bind to a Python `User`.
-  raw.exec(`DROP TABLE IF EXISTS _reflang`);
-  raw.exec(`
-    CREATE TEMP TABLE _reflang AS
-    SELECT r.id AS ref_id, f.lang AS lang
-      FROM refs r JOIN files f ON f.id = r.file_id
-      JOIN _target_files t ON t.file_id = r.file_id
-  `);
-  raw.exec(`CREATE UNIQUE INDEX _reflang_ref ON _reflang(ref_id)`);
 }
 
 /**
@@ -404,8 +438,9 @@ function resolveTypeNames(raw: Raw): void {
   applyPass(raw, `
     SELECT r.id AS ref_id, MIN(s.id) AS sym
       FROM refs r
+      JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _target_files t ON r.file_id = t.file_id
-      JOIN _sym s ON s.name = r.name AND s.klass = 'type'
+      JOIN _sym s ON s.name = r.name AND s.klass = 'type' AND s.grp = fg.grp
      WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
   `, 0.55);
@@ -460,13 +495,14 @@ function buildWorklist(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _want`);
   raw.exec(`
     CREATE TEMP TABLE _want AS
-    SELECT r.id AS ref_id, r.file_id AS file_id, r.name AS name,
+    SELECT r.id AS ref_id, r.file_id AS file_id, r.name AS name, fg.grp AS grp,
            CASE
              WHEN r.role IN ('new','extends','implements','return-type') THEN 'type'
              WHEN r.receiver IS NOT NULL THEN 'method'
              ELSE 'function'
            END AS klass
       FROM refs r
+      JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _target_files t ON r.file_id = t.file_id
      WHERE r.resolved_symbol IS NULL
   `);
@@ -490,7 +526,7 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
     applyPass(raw, `
       SELECT w.ref_id AS ref_id, MIN(s.id) AS sym
         FROM _want w
-        JOIN _sym s ON s.name = w.name AND (${pass.where})
+        JOIN _sym s ON s.name = w.name AND s.grp = w.grp AND (${pass.where})
        GROUP BY w.ref_id
       HAVING count(DISTINCT s.id) = 1
     `, pass.confidence);
@@ -521,7 +557,7 @@ function recordAmbiguous(raw: Raw): number {
            ROW_NUMBER() OVER (PARTITION BY w.ref_id ORDER BY (s.klass = w.klass) DESC, s.id) AS rn,
            COUNT(*)     OVER (PARTITION BY w.ref_id) AS total
       FROM _want w
-      JOIN _sym s ON s.name = w.name
+      JOIN _sym s ON s.name = w.name AND s.grp = w.grp
   `);
   raw.exec(`DELETE FROM _cand WHERE rn > ${MAX_AMBIGUOUS_CANDIDATES}`);
 
@@ -617,7 +653,7 @@ function confidenceHistogram(raw: Raw): Record<string, number> {
 function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
-    '_ambiguous', '_parent', '_ancestors', '_reflang', '_target_files',
+    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_target_files',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

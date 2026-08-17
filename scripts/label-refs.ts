@@ -33,9 +33,10 @@ const sampleAt = args.indexOf('--sample');
 const sample = sampleAt >= 0 ? Number(args[sampleAt + 1]) : 0;
 const onlyUnresolved = args.includes('--unresolved');
 
+const registry = buildRegistry();
 const db = GraphDb.open({ path: ':memory:', root });
-await index({ root, db, registry: buildRegistry() });
-resolve({ db });
+await index({ root, db, registry });
+resolve({ db, interop: registry.languageInterop() });
 
 const rows = db.db
   .prepare(

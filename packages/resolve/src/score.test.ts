@@ -11,12 +11,14 @@ import { explainFailures, scoreResolution, type Label } from './score.ts';
 const FIXTURES = join(import.meta.dir, '..', 'ground-truth', 'fixtures');
 const LABELS = join(import.meta.dir, '..', 'ground-truth', 'labels.json');
 
-async function scoreFixtures() {
+async function scoreFixtures(options: { minConfidence?: number } = {}) {
   const labels = (await Bun.file(LABELS).json()).labels as Label[];
   const db = GraphDb.open({ path: ':memory:', root: FIXTURES });
-  await index({ root: FIXTURES, db, registry: buildRegistry() });
-  resolve({ db });
-  const score = scoreResolution(db, labels);
+  const registry = buildRegistry();
+  await index({ root: FIXTURES, db, registry });
+  // Mirrors what the CLI does, so the score measures the shipped configuration.
+  resolve({ db, interop: registry.languageInterop() });
+  const score = scoreResolution(db, labels, options);
   db.close();
   return { score, labels };
 }
@@ -41,24 +43,30 @@ describe('resolution ground truth', () => {
   test('precision and recall hold at the measured baseline', async () => {
     // Thresholds, not exact values: they must never regress, and a change that
     // improves them is expected to raise the floor in the same commit.
-    // Baseline at the time of writing: precision 1.00, recall 0.80.
+    // Baseline: precision 1.00, recall 1.00.
     const { score, labels } = await scoreFixtures();
     expect(score.sites).toHaveLength(labels.length);
     expect(score.precision, explainFailures(score)).toBeGreaterThanOrEqual(1);
-    expect(score.recall).toBeGreaterThanOrEqual(0.8);
+    expect(score.recall, explainFailures(score)).toBeGreaterThanOrEqual(1);
   });
 
-  test('the low-confidence tier does not silently guess across languages', async () => {
-    // Scored with no threshold, so the ambiguous 0.25 guesses count as answers.
-    // Two of them currently reach a *Python* symbol from a PHP call: `_reflang`
-    // exists to prevent exactly this and is never joined against. The bound is
-    // a ratchet -- fixing it should drive this to 0, and the floor moves then.
+  test('it never resolves across an interop-group boundary', async () => {
+    // Scored with no threshold, so ambiguous 0.25 guesses count as answers.
+    // Before language groups, two of them reached a *Python* symbol from a PHP
+    // call site -- the candidate set was every symbol sharing the name.
     const { labels } = await scoreFixtures();
-    const db = GraphDb.open({ path: ':memory:', root: FIXTURES });
-    await index({ root: FIXTURES, db, registry: buildRegistry() });
-    resolve({ db });
-    const strict = scoreResolution(db, labels, { minConfidence: 0 });
-    db.close();
-    expect(strict.counts.wrong, explainFailures(strict)).toBeLessThanOrEqual(2);
+    const strict = await scoreFixtures({ minConfidence: 0 });
+    expect(strict.score.counts.wrong, explainFailures(strict.score)).toBe(0);
+    expect(labels.length).toBeGreaterThan(0);
+  });
+
+  test('languages a pack ships together still resolve into each other', async () => {
+    // The other half of the rule: TypeScript reaching a JavaScript symbol must
+    // keep working. A strict same-language filter would pass the test above and
+    // silently break every mixed .ts/.js repository.
+    const { score } = await scoreFixtures();
+    const crossLanguage = score.sites.filter((s) => s.at.startsWith('js/typed.ts'));
+    expect(crossLanguage).toHaveLength(2);
+    expect(crossLanguage.every((s) => s.outcome === 'correct'), explainFailures(score)).toBe(true);
   });
 });

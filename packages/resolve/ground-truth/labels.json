@@ -50,6 +50,16 @@
       "why": "method on a builtin string"
     },
     {
+      "at": "js/typed.ts:11:slugify",
+      "expect": "slugify",
+      "why": "TypeScript importing from a JavaScript file: same pack, so same interop group"
+    },
+    {
+      "at": "js/typed.ts:17:run",
+      "expect": "App.run",
+      "why": "untyped receiver, and App.run is the only `run` in the tree -- the globally-unique rung, reached across .ts -> .js"
+    },
+    {
       "at": "php/src/Data/Repo.php:7:User",
       "expect": "App\\Models\\User",
       "why": "`use App\\Models\\User` is in scope"

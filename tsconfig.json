@@ -36,5 +36,6 @@
     }
   },
   "include": ["packages/**/*.ts", "packs/**/*.ts", "scripts/**/*.ts"],
-  "exclude": ["node_modules", "dist", ".explore"]
+  "comment": "Ground-truth fixtures are input to the indexer, not project code: they are meant to contain untyped and cross-language references, which is exactly what tsc would reject.",
+  "exclude": ["node_modules", "dist", ".explore", "packages/resolve/ground-truth"]
 }
