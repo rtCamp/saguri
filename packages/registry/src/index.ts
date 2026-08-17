@@ -84,6 +84,20 @@ export class Registry {
     return [...this.#symbolKinds.values()];
   }
 
+  /** Per-language builtin and global names, for classifying unresolved refs. */
+  vocabularyByLanguage(): Map<string, { builtins: Set<string>; globals: Set<string> }> {
+    const out = new Map<string, { builtins: Set<string>; globals: Set<string> }>();
+    for (const pack of this.packs()) {
+      for (const language of pack.languages ?? []) {
+        out.set(language.id, {
+          builtins: new Set(language.builtins ?? []),
+          globals: new Set(language.globals ?? []),
+        });
+      }
+    }
+    return out;
+  }
+
   /** Non-source file patterns packs want recorded, e.g. schema or config. */
   fileReaderPatterns(): readonly string[] {
     return this.packs().flatMap((p) => (p.fileReaders ?? []).flatMap((r) => r.match));

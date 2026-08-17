@@ -162,11 +162,18 @@ export async function run(argv: readonly string[]): Promise<number> {
           if (!quiet) process.stderr.write('\r\x1b[K');
         }
 
-        const { reindexSearch } = await import('@codegraph/query');
+        const { reindexSearch, unresolvedBreakdown } = await import('@codegraph/query');
         const indexed = reindexSearch(db);
 
+        // A raw "unresolved" count reads as failure when most of it is the
+        // standard library, which no resolver could ever find. Splitting it
+        // keeps the number honest in both directions.
+        const unresolved = resolution ? unresolvedBreakdown(db, registry.vocabularyByLanguage()) : null;
+
         if (json) {
-          process.stdout.write(`${JSON.stringify({ ...report, resolution, passes, searchIndexed: indexed }, null, 2)}\n`);
+          process.stdout.write(
+            `${JSON.stringify({ ...report, resolution, unresolved, passes, searchIndexed: indexed }, null, 2)}\n`,
+          );
         } else {
           process.stdout.write(
             `indexed ${report.parsed} files in ${report.seconds.toFixed(2)}s` +
@@ -203,6 +210,12 @@ export async function run(argv: readonly string[]): Promise<number> {
                 ` into ${resolution.edges} edges in ${resolution.seconds.toFixed(2)}s\n` +
                 `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous\n`,
             );
+            if (unresolved && unresolved.total > 0) {
+              process.stdout.write(
+                `  of ${unresolved.total} unresolved refs: ${unresolved.builtin} language builtins,` +
+                  ` ${unresolved.global} runtime/external, ${unresolved.unknown} unknown\n`,
+              );
+            }
           }
         }
         return report.failed.length > 0 ? 1 : 0;

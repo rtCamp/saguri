@@ -80,6 +80,15 @@ export const PAGE = String.raw`<!doctype html>
       <label>depth</label>
       <select id="depth"><option>1</option><option selected>2</option><option>3</option></select>
     </div>
+    <div class="row" id="tierrow" style="display:none">
+      <label>tier</label>
+      <select id="tier">
+        <option value="unknown">unknown — real gaps</option>
+        <option value="">all unresolved</option>
+        <option value="builtin">language builtins</option>
+        <option value="global">runtime / external</option>
+      </select>
+    </div>
     <div class="row">
       <label>min confidence</label>
       <input id="conf" type="range" min="0" max="1" step="0.05" value="0.5" style="flex:1">
@@ -133,7 +142,11 @@ async function boot() {
 
 let timer;
 $('#q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 160); });
-$('#mode').addEventListener('change', runSearch);
+$('#mode').addEventListener('change', () => {
+  $('#tierrow').style.display = $('#mode').value === 'blind' ? 'flex' : 'none';
+  runSearch();
+});
+$('#tier').addEventListener('change', runSearch);
 $('#conf').addEventListener('input', () => {
   $('#confv').textContent = Number($('#conf').value).toFixed(2);
   if (rootId) explore(rootId);
@@ -153,11 +166,23 @@ async function runSearch() {
       r.fires + ' fire sites' + (r.pattern ? ' · pattern' : '') + '</div></div>').join('')
       || '<div class="pad muted">no hooks</div>';
   } else if (mode === 'blind') {
-    const rows = await api('/api/blind-spots?limit=60');
+    const tier = $('#tier').value;
+    const res = await api('/api/blind-spots?limit=60' + (tier ? '&category=' + tier : ''));
+    const b = res.breakdown;
+    // The split is the point: builtins and runtime globals have no definition
+    // to find, so only the unknown tier measures how blind the packs still are.
+    const pct = (n) => (b.total ? ((n / b.total) * 100).toFixed(0) : '0') + '%';
+    const rows = res.items.filter((r) => !q || r.name.includes(q));
     box.innerHTML =
-      '<div class="pad muted">Names no pack could resolve. Mostly language builtins; anything else is a gap.</div>' +
-      rows.map((r) => '<div class="hit"><div class="q">' + esc(r.name) + '</div>' +
-        '<div class="m">' + r.n + ' references · e.g. ' + esc(r.example) + '</div></div>').join('');
+      '<div class="pad muted">' + b.total + ' unresolved references · ' +
+      pct(b.builtin) + ' builtins · ' + pct(b.global) + ' runtime/external · ' +
+      '<b>' + pct(b.unknown) + ' unknown</b>, the only tier that is a real gap.</div>' +
+      rows.map((r) => '<div class="hit"><div class="q">' +
+        (r.receiver ? esc(r.receiver) + '.' : '') + esc(r.name) + '</div>' +
+        '<div class="m"><span class="tag">' + r.category + '</span>' +
+        (r.lang ? '<span class="tag">' + esc(r.lang) + '</span>' : '') +
+        r.count + ' references · e.g. ' + esc(r.example) + '</div></div>').join('')
+      || '<div class="pad muted">nothing in this tier</div>';
   } else {
     if (!q) { box.innerHTML = '<div class="pad muted">Type to search.</div>'; return; }
     const res = await api('/api/search?q=' + encodeURIComponent(q) + '&limit=50');

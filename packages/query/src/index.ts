@@ -500,3 +500,130 @@ export function pathBetween(db: GraphDb, from: string, to: string, maxDepth = 6)
   );
   return ids.map((id) => stmt.get(id) as PathStep).filter(Boolean);
 }
+
+// -------------------------------------------------------------- blind spots
+
+/**
+ * Per-language vocabulary, as the registry hands it over.
+ *
+ * Query deliberately takes the vocabulary as a parameter rather than importing
+ * the registry: the classification is data, and keeping it a parameter is what
+ * stops language names from leaking into the retrieval layer.
+ */
+export type Vocabulary = ReadonlyMap<
+  string,
+  { readonly builtins: ReadonlySet<string>; readonly globals: ReadonlySet<string> }
+>;
+
+/**
+ * Why a reference has no target.
+ *
+ * `builtin` and `global` are correct outcomes -- the definition is not in the
+ * repository, so no resolver could ever find it. `unknown` is the residue that
+ * actually measures how blind the packs still are, and the only tier worth
+ * looking at when improving resolution.
+ */
+export type RefClass = 'builtin' | 'global' | 'unknown';
+
+export function classifyUnresolved(
+  vocabulary: Vocabulary,
+  lang: string | null,
+  name: string,
+  receiver: string | null,
+): RefClass {
+  const vocab = lang ? vocabulary.get(lang) : undefined;
+  if (!vocab) return 'unknown';
+  // A receiver decides the question on its own: `Math.round` is external
+  // because `Math` is, whatever `round` happens to mean elsewhere.
+  if (receiver) {
+    return vocab.globals.has(receiver) || vocab.builtins.has(receiver) ? 'global' : 'unknown';
+  }
+  if (vocab.builtins.has(name)) return 'builtin';
+  return vocab.globals.has(name) ? 'global' : 'unknown';
+}
+
+export interface BlindSpot {
+  name: string;
+  receiver: string | null;
+  lang: string | null;
+  category: RefClass;
+  count: number;
+  /** One file the name appears in, so the row is actionable without a query. */
+  example: string;
+}
+
+interface UnresolvedGroup {
+  name: string;
+  receiver: string | null;
+  lang: string | null;
+  n: number;
+  example: string;
+}
+
+/**
+ * Distinct unresolved (name, receiver, language) triples, most frequent first.
+ *
+ * Grouping in SQL rather than classifying row by row keeps this proportional to
+ * the number of distinct names, not to the reference count -- on WordPress core
+ * that is tens of thousands of rows instead of hundreds of thousands.
+ */
+function unresolvedGroups(db: GraphDb): UnresolvedGroup[] {
+  return db.db
+    .prepare(
+      `SELECT r.name, r.receiver, f.lang, count(*) AS n, min(f.path) AS example
+         FROM refs r JOIN files f ON f.id = r.file_id
+        WHERE r.resolved_symbol IS NULL
+        GROUP BY r.name, r.receiver, f.lang
+        ORDER BY n DESC, r.name`,
+    )
+    .all() as UnresolvedGroup[];
+}
+
+export interface UnresolvedBreakdown {
+  total: number;
+  builtin: number;
+  global: number;
+  unknown: number;
+}
+
+/**
+ * How the unresolved backlog splits between "no definition exists" and
+ * "the packs are blind here".
+ *
+ * Without this a coverage percentage is unreadable: most of what any resolver
+ * misses is the standard library, and quoting the combined number understates
+ * the index while hiding the part that is genuinely fixable.
+ */
+export function unresolvedBreakdown(db: GraphDb, vocabulary: Vocabulary): UnresolvedBreakdown {
+  const out: UnresolvedBreakdown = { total: 0, builtin: 0, global: 0, unknown: 0 };
+  for (const g of unresolvedGroups(db)) {
+    out.total += g.n;
+    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver)] += g.n;
+  }
+  return out;
+}
+
+export interface BlindSpotOptions {
+  limit?: number;
+  /** Restrict to one tier; `unknown` is the one worth working through. */
+  category?: RefClass;
+}
+
+export function blindSpots(
+  db: GraphDb,
+  vocabulary: Vocabulary,
+  options: BlindSpotOptions = {},
+): Bounded<BlindSpot> {
+  const n = clamp(options.limit);
+  const rows = unresolvedGroups(db)
+    .map((g) => ({
+      name: g.name,
+      receiver: g.receiver,
+      lang: g.lang,
+      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver),
+      count: g.n,
+      example: g.example,
+    }))
+    .filter((r) => !options.category || r.category === options.category);
+  return bounded(rows, n, rows.length);
+}

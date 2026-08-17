@@ -60,6 +60,7 @@ function vocabularyHints(vocabularies: readonly PackVocabulary[]): {
 
 export function buildTools(registry: Registry): readonly ToolDef[] {
   const v = vocabularyHints(registry.vocabularies());
+  const languageVocabulary = registry.vocabularyByLanguage();
   return [
   {
     name: 'context_pack',
@@ -192,9 +193,9 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'status',
     description:
-      'Index freshness and size. Call this if results look wrong — a stale index is the usual cause, and `stale: true` means the graph was indexed after it was last resolved.',
+      'Index freshness and size. Call this if results look wrong — a stale index is the usual cause, and `stale: true` means the graph was indexed after it was last resolved. `unresolved` splits the unresolved references: builtins and runtime globals have no definition in the repository, so only `unknown` indicates the graph is actually missing something.',
     inputSchema: schema({}),
-    run: (db) => q.status(db),
+    run: (db) => ({ ...q.status(db), unresolved: q.unresolvedBreakdown(db, languageVocabulary) }),
   },
   ];
 }

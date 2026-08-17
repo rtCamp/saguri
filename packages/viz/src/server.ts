@@ -32,6 +32,8 @@ const json = (value: unknown, status = 200) =>
   });
 
 export function buildApi(db: GraphDb, registry: Registry) {
+  // Built once: the packs are fixed for the lifetime of the server.
+  const vocabulary = registry.vocabularyByLanguage();
   return {
     /** Vocabulary, so the client renders pack-contributed kinds correctly. */
     kinds: () => ({
@@ -116,19 +118,15 @@ export function buildApi(db: GraphDb, registry: Registry) {
         .all(limit),
 
     /**
-     * Where the packs are still blind: the most common unresolved names.
-     * Prototype has no equivalent -- it drops unresolved references entirely, so
-     * there is nothing to inspect.
+     * Where the packs are still blind: the most common unresolved names, split
+     * by whether a definition could exist in the repository at all. Prototype has no
+     * equivalent -- it drops unresolved references entirely, so there is
+     * nothing to inspect.
      */
-    blindSpots: (limit: number) =>
-      db.db
-        .prepare(
-          `SELECT r.name, count(*) AS n, min(f.path) AS example
-             FROM refs r JOIN files f ON f.id = r.file_id
-            WHERE r.resolved_symbol IS NULL
-            GROUP BY r.name ORDER BY n DESC LIMIT ?`,
-        )
-        .all(limit),
+    blindSpots: (limit: number, category?: q.RefClass) => ({
+      breakdown: q.unresolvedBreakdown(db, vocabulary),
+      ...q.blindSpots(db, vocabulary, { limit, ...(category ? { category } : {}) }),
+    }),
   };
 }
 
@@ -147,7 +145,11 @@ export function handle(request: Request, api: ReturnType<typeof buildApi>): Resp
   if (path === '/api/status') return json(api.status());
   if (path === '/api/search') return json(api.search(url.searchParams.get('q') ?? '', num('limit', 30)));
   if (path === '/api/hooks') return json(api.hooks(num('limit', 100)));
-  if (path === '/api/blind-spots') return json(api.blindSpots(num('limit', 40)));
+  if (path === '/api/blind-spots') {
+    const raw = url.searchParams.get('category');
+    const category = raw === 'builtin' || raw === 'global' || raw === 'unknown' ? raw : undefined;
+    return json(api.blindSpots(num('limit', 40), category));
+  }
 
   if (path.startsWith('/api/node/')) {
     const found = api.node(decodeURIComponent(path.slice('/api/node/'.length)));

@@ -5,6 +5,7 @@ import { definePack } from '@codegraph/registry';
 // sidecar files on disk.
 import grammarPath from '../../../grammars/tree-sitter-php.wasm' with { type: 'file' };
 
+import { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';
 import { extractPhp } from './extract.ts';
 
 export default definePack({
@@ -17,8 +18,11 @@ export default definePack({
       extensions: ['.php', '.php5', '.php7', '.phtml', '.inc'],
       grammarPath,
       extract: extractPhp,
+      builtins: PHP_BUILTINS,
+      globals: PHP_GLOBALS,
     },
   ],
 });
 
 export { extractPhp } from './extract.ts';
+export { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';

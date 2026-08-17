@@ -21,7 +21,7 @@ async function build() {
   dirs.push(root);
   writeFileSync(join(root, 'core.php'), `<?php
 function core_run() { do_action('ready'); }
-function helper() { core_run(); undefined_builtin_thing(); }`);
+function helper() { core_run(); undefined_builtin_thing(); sprintf('%s', 1); }`);
   writeFileSync(join(root, 'plugin.php'), `<?php
 add_action('ready', 'on_ready', 5);
 function on_ready() {}`);
@@ -111,8 +111,22 @@ describe('api', () => {
     // Prototype drops unresolved references entirely, so it has nothing to show.
     const { api } = await build();
     const { body } = await get(api, '/api/blind-spots?limit=10');
-    const names = (body as { name: string }[]).map((r) => r.name);
+    const res = body as { items: { name: string }[]; breakdown: { total: number } };
+    expect(res.items.map((r) => r.name)).toContain('undefined_builtin_thing');
+    expect(res.breakdown.total).toBeGreaterThan(0);
+  });
+
+  test('the unknown tier excludes language builtins', async () => {
+    // `sprintf` has no definition to find; `undefined_builtin_thing` does not
+    // either, but nothing says so -- only the second is a gap worth working on.
+    const { api } = await build();
+    const { body } = await get(api, '/api/blind-spots?limit=50&category=unknown');
+    const names = (body as { items: { name: string }[] }).items.map((r) => r.name);
     expect(names).toContain('undefined_builtin_thing');
+    expect(names).not.toContain('sprintf');
+
+    const builtins = await get(api, '/api/blind-spots?limit=50&category=builtin');
+    expect((builtins.body as { items: { name: string }[] }).items.map((r) => r.name)).toContain('sprintf');
   });
 
   test('an unknown route is a 404', async () => {

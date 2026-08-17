@@ -30,6 +30,22 @@ export interface LanguagePack {
   readonly grammarPath: string;
   /** Builds the scope tree, symbols, bindings and refs for one parsed file. */
   readonly extract: Extractor;
+  /**
+   * Names defined by the language itself, not by the repository.
+   *
+   * Without this, `sprintf` and `isset` count as resolution failures, which
+   * makes a coverage number meaningless: most of what a resolver "misses" is
+   * the standard library, and the genuinely-unknown residue is what actually
+   * needs work. Not exhaustive by design -- an unlisted builtin is reported as
+   * unknown, which is the safe direction to be wrong in.
+   */
+  readonly builtins?: readonly string[];
+  /**
+   * Receiver names belonging to the runtime or a ubiquitous external library
+   * (`Math`, `document`, `$`, `_`). A call on one of these is external, not a
+   * gap in the index.
+   */
+  readonly globals?: readonly string[];
 }
 
 /** M2: contributes binding sources -- PSR-4 from composer.json, tsconfig paths,
