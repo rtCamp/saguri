@@ -11,6 +11,26 @@ describe('parseArgs', () => {
     expect(a.flags.get('json')).toBe(true);
   });
 
+  test('a boolean flag does not swallow the path after it', () => {
+    // The bug this guards: every flag used to consume the next token, so
+    // `--local /some/path` set local='/some/path' and left no positional --
+    // the flag became a no-op and the wrong tree got indexed, successfully.
+    const a = parseArgs(['index', '--local', './repo']);
+    expect(a.positional).toEqual(['./repo']);
+    expect(a.flags.get('local')).toBe(true);
+
+    const b = parseArgs(['index', '--json', '--no-resolve', './repo']);
+    expect(b.positional).toEqual(['./repo']);
+    expect(b.flags.get('json')).toBe(true);
+    expect(b.flags.get('no-resolve')).toBe(true);
+  });
+
+  test('an unknown flag is boolean, so it cannot eat an argument either', () => {
+    const a = parseArgs(['index', '--wat', './repo']);
+    expect(a.positional).toEqual(['./repo']);
+    expect(a.flags.get('wat')).toBe(true);
+  });
+
   test('supports --key=value and --key value', () => {
     expect(parseArgs(['install', '--harness=codex']).flags.get('harness')).toBe('codex');
     expect(parseArgs(['install', '--harness', 'codex']).flags.get('harness')).toBe('codex');

@@ -7,7 +7,7 @@ export const VERSION = '0.1.0';
 
 const USAGE = `saguri ${VERSION} — a code knowledge graph for AI coding agents
 
-usage: cg <command> [options]
+usage: sgr <command> [options]
 
   init [path]            create the index for a repository
   index [path]           parse, index and resolve a repository
@@ -31,6 +31,19 @@ interface Args {
   flags: Map<string, string | true>;
 }
 
+/**
+ * Flags that take a value in the `--flag value` form.
+ *
+ * Listing them is not pedantry. Consuming the next token for *any* flag means
+ * `index --local /some/path` parses as `{local: '/some/path'}` with no
+ * positional left: `--local` silently stops being local, and the path is
+ * ignored in favour of the working directory. It indexes the wrong tree and
+ * reports success. Anything not listed here is a boolean and never eats an
+ * argument; `--flag=value` keeps working regardless, so an unknown value flag
+ * has a spelling that still works.
+ */
+const VALUE_FLAGS = new Set(['budget', 'harness', 'port', 'scope']);
+
 export function parseArgs(argv: readonly string[]): Args {
   const positional: string[] = [];
   const flags = new Map<string, string | true>();
@@ -48,7 +61,7 @@ export function parseArgs(argv: readonly string[]): Args {
       continue;
     }
     const next = argv[i + 1];
-    if (next !== undefined && !next.startsWith('--')) {
+    if (VALUE_FLAGS.has(body) && next !== undefined && !next.startsWith('--')) {
       flags.set(body, next);
       i++;
     } else {
@@ -61,7 +74,7 @@ export function parseArgs(argv: readonly string[]): Args {
 
 class NotImplemented extends Error {
   constructor(command: string, milestone: string) {
-    super(`"${command}" lands in ${milestone}. Run "cg doctor" to verify the install.`);
+    super(`"${command}" lands in ${milestone}. Run "sgr doctor" to verify the install.`);
     this.name = 'NotImplemented';
   }
 }
@@ -239,7 +252,7 @@ export async function run(argv: readonly string[]): Promise<number> {
 
     case 'query': {
       const text = positional.join(' ').trim();
-      if (!text) throw new Error('usage: cg query <text>');
+      if (!text) throw new Error('usage: sgr query <text>');
       const qmod = await import('@saguri/query');
       const db = GraphDb.open({ root: resolveRoot(), local, readonly: true });
       try {
