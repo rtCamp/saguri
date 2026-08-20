@@ -1,0 +1,47 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+
+      # The same gates as ci. A tag must not be able to ship something that
+      # would have failed a pull request.
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run scripts/check-pack-isolation.ts
+
+      - run: bun run build
+
+      - name: smoke test the host binary
+        run: |
+          ./dist/sgr-linux-x64 version
+          ./dist/sgr-linux-x64 doctor --json
+
+      # install.sh refuses to install anything without this file, so a release
+      # missing it is a broken release rather than an unverified one.
+      - name: checksums
+        working-directory: dist
+        run: |
+          rm -f bin.js.map
+          sha256sum sgr-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/sgr-*
+            dist/SHA256SUMS
+          generate_release_notes: true

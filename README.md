@@ -11,6 +11,18 @@ semantics. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
 Frappe packs, MCP, and the visualizer all work end to end against real
 repositories.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rtCamp/saguri/main/scripts/install.sh | sh
+```
+
+Puts `sgr` in `~/.local/bin`. Set `SAGURI_BIN_DIR` to install elsewhere, or
+`SAGURI_BASE_URL` to pull the binaries from an internal mirror. While the
+repository is private you need `SAGURI_TOKEN` -- release assets on a private
+repository are not readable anonymously, and the anonymous request 404s in a
+way that is indistinguishable from a missing build.
+
 ```bash
 sgr index .                       # parse, resolve, run framework passes
 sgr query "how are revisions saved"
