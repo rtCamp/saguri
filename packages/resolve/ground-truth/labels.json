@@ -128,6 +128,16 @@
       "at": "py/pkg/service.py:12:len",
       "expect": null,
       "why": "builtin"
+    },
+    {
+      "at": "php/src/Kinds.php:29:is_active",
+      "expect": "App\\Session::is_active",
+      "why": "a call with a receiver cannot reach the same-file is_active() function, however unique the name match looks"
+    },
+    {
+      "at": "php/src/Kinds.php:45:count",
+      "expect": null,
+      "why": "a bare call cannot reach the enclosing class's count() method; it is the PHP builtin, which this tree does not declare"
     }
   ]
 }
