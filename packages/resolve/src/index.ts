@@ -563,12 +563,29 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
     { label: 'global unique (any kind)', confidence: 0.45, where: `1 = 1` },
   ] as const;
 
+  /**
+   * The one kind crossing the "any kind" rungs must never make.
+   *
+   * Those rungs exist for the crossings that are real: a `->` call reaching a
+   * property that holds a closure, a `new` reaching a class or an interface. A
+   * call with a receiver reaching a plain *function*, or a bare call reaching a
+   * *method*, is not loose matching -- it is impossible in PHP, JavaScript and
+   * Python alike. `$wp_query->is_robots()` took the same-file rung to the
+   * `is_robots` function declared eight lines above it, at 0.70, instead of
+   * WP_Query::is_robots. `count($data)` inside SplFixedArray took it to
+   * SplFixedArray::count, turning a builtin into a false edge.
+   */
+  const kindSanity = `
+    NOT (w.klass = 'method'   AND s.klass = 'function')
+    AND NOT (w.klass = 'function' AND s.klass = 'method')`;
+
   for (const pass of passes) {
     progress(pass.label);
     applyPass(raw, `
       SELECT w.ref_id AS ref_id, MIN(s.id) AS sym
         FROM _want w
         JOIN _sym s ON s.name = w.name AND s.grp = w.grp AND (${pass.where})
+       WHERE ${kindSanity}
        GROUP BY w.ref_id
       HAVING count(DISTINCT s.id) = 1
     `, pass.confidence);
