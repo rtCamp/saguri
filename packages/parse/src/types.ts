@@ -119,7 +119,7 @@ export interface ExtractResult {
   bindings: ExtractedBinding[];
   refs: ExtractedRef[];
   imports: ExtractedImport[];
-  /** Non-fatal problems, surfaced by `cg doctor` rather than swallowed. */
+  /** Non-fatal problems, surfaced by `sgr doctor` rather than swallowed. */
   warnings?: string[];
 }
 

@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 async function build(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'cg-mcp-'));
+  const root = mkdtempSync(join(tmpdir(), 'sgr-mcp-'));
   dirs.push(root);
   for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
   const db = GraphDb.open({ path: ':memory:', root });

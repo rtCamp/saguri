@@ -12,11 +12,11 @@ Frappe packs, MCP, and the visualizer all work end to end against real
 repositories.
 
 ```bash
-cg index .                       # parse, resolve, run framework passes
-cg query "how are revisions saved"
-cg mcp .                         # MCP server over stdio
-cg viz .                         # browser visualizer
-cg install --harness claude-code # also: codex, opencode, cursor
+sgr index .                       # parse, resolve, run framework passes
+sgr query "how are revisions saved"
+sgr mcp .                         # MCP server over stdio
+sgr viz .                         # browser visualizer
+sgr install --harness claude-code # also: codex, opencode, cursor
 ```
 
 ## Develop
@@ -28,7 +28,7 @@ bun test
 bun run scripts/check-pack-isolation.ts
 bun run build          # all five platform binaries
 bun run build:local    # host only
-bun run cg doctor      # run from source
+bun run sgr doctor      # run from source
 ```
 
 ## Layout

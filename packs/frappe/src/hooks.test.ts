@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 async function build(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'cg-frappe-'));
+  const root = mkdtempSync(join(tmpdir(), 'sgr-frappe-'));
   dirs.push(root);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });

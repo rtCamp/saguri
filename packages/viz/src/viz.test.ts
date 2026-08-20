@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 async function build() {
-  const root = mkdtempSync(join(tmpdir(), 'cg-viz-'));
+  const root = mkdtempSync(join(tmpdir(), 'sgr-viz-'));
   dirs.push(root);
   writeFileSync(join(root, 'core.php'), `<?php
 function core_run() { do_action('ready'); }

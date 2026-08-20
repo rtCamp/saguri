@@ -1,7 +1,7 @@
 import { definePack } from '@saguri/registry';
 
 // `with { type: 'file' }` yields a path at runtime and embeds the grammar into
-// the compiled binary, so the pack stays self-contained and `cg` needs no
+// the compiled binary, so the pack stays self-contained and `sgr` needs no
 // sidecar files on disk.
 import grammarPath from '../../../grammars/tree-sitter-php.wasm' with { type: 'file' };
 

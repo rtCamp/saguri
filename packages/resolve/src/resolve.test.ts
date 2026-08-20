@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 async function build(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'cg-resolve-'));
+  const root = mkdtempSync(join(tmpdir(), 'sgr-resolve-'));
   dirs.push(root);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -296,7 +296,7 @@ function caller() { target(); target(); target(); }`,
 
 describe('incremental relink', () => {
   test('changing a file relinks only it and its dependents', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cg-inc-'));
+    const root = mkdtempSync(join(tmpdir(), 'sgr-inc-'));
     dirs.push(root);
     writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }`);
     writeFileSync(join(root, 'user.php'), `<?php
@@ -325,7 +325,7 @@ class User { public function f(Lib $l) { $l->go(); } }`);
   });
 
   test('a scoped relink leaves other files edges intact', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cg-inc2-'));
+    const root = mkdtempSync(join(tmpdir(), 'sgr-inc2-'));
     dirs.push(root);
     writeFileSync(join(root, 'x.php'), `<?php function xa() {} function xb() { xa(); }`);
     writeFileSync(join(root, 'y.php'), `<?php function ya() {} function yb() { ya(); }`);
@@ -347,7 +347,7 @@ describe('convergence', () => {
     // the files row on rewrite (which cascaded away inbound deps), and symbol
     // ids that ignored the declaring file (so same-named declarations in two
     // files collapsed and ownership flipped on re-index).
-    const root = mkdtempSync(join(tmpdir(), 'cg-conv-'));
+    const root = mkdtempSync(join(tmpdir(), 'sgr-conv-'));
     dirs.push(root);
     writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }`);
     writeFileSync(join(root, 'a.php'), `<?php

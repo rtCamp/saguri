@@ -15,11 +15,11 @@ const ENTRY = 'packages/cli/src/bin.ts';
 const OUT_DIR = 'dist';
 
 export const TARGETS = [
-  { target: 'bun-darwin-arm64', out: 'cg-darwin-arm64' },
-  { target: 'bun-darwin-x64', out: 'cg-darwin-x64' },
-  { target: 'bun-linux-x64', out: 'cg-linux-x64' },
-  { target: 'bun-linux-arm64', out: 'cg-linux-arm64' },
-  { target: 'bun-windows-x64', out: 'cg-windows-x64.exe' },
+  { target: 'bun-darwin-arm64', out: 'sgr-darwin-arm64' },
+  { target: 'bun-darwin-x64', out: 'sgr-darwin-x64' },
+  { target: 'bun-linux-x64', out: 'sgr-linux-x64' },
+  { target: 'bun-linux-arm64', out: 'sgr-linux-arm64' },
+  { target: 'bun-windows-x64', out: 'sgr-windows-x64.exe' },
 ] as const;
 
 function hostTarget(): (typeof TARGETS)[number] {

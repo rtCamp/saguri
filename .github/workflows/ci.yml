@@ -34,8 +34,8 @@ jobs:
 
       - name: smoke test the host binary
         run: |
-          ./dist/cg-linux-x64 version
-          ./dist/cg-linux-x64 doctor --json
+          ./dist/sgr-linux-x64 version
+          ./dist/sgr-linux-x64 doctor --json
 
       - uses: actions/upload-artifact@v4
         with:

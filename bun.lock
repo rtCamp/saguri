@@ -16,7 +16,7 @@
       "name": "@saguri/cli",
       "version": "0.1.0",
       "bin": {
-        "cg": "./src/bin.ts",
+        "sgr": "./src/bin.ts",
       },
       "dependencies": {
         "@saguri/core": "workspace:*",

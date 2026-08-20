@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "bin": {
-    "cg": "./src/bin.ts"
+    "sgr": "./src/bin.ts"
   },
   "exports": {
     ".": "./src/index.ts"

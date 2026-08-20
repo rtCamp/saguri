@@ -12,7 +12,7 @@
     "test": "bun test",
     "build": "bun run scripts/build.ts",
     "build:local": "bun run scripts/build.ts --local",
-    "cg": "bun run packages/cli/src/bin.ts"
+    "sgr": "bun run packages/cli/src/bin.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",
