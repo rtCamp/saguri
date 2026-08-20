@@ -54,7 +54,7 @@ export interface SymbolRow extends Range {
   meta: Record<string, unknown>;
 }
 
-export type BindingKind = 'import' | 'use' | 'alias' | 'param' | 'self';
+export type BindingKind = 'import' | 'use' | 'alias' | 'param' | 'self' | 'catch';
 
 export interface BindingRow {
   scopeId: ScopeId;

@@ -316,6 +316,23 @@ function visitField(node: Node, ctx: Context, input: ExtractInput): void {
   });
 }
 
+/**
+ * Type annotations that name no declaration.
+ *
+ * `view: any` is not a receiver type, it is the absence of one, and the two must
+ * not be confused: a binding that names a type the index cannot find is treated
+ * as pointing outside the index, which would take `view.run()` off the name
+ * rungs it legitimately needs. Primitives are here for the same reason -- a
+ * `string` has no members this index could ever hold.
+ *
+ * `Promise` and `Array` are deliberately absent. They are nominal, they really
+ * are not in the index, and a call on one really should abstain.
+ */
+const NON_NOMINAL_TYPES = new Set([
+  'any', 'unknown', 'never', 'void', 'undefined', 'null',
+  'string', 'number', 'boolean', 'bigint', 'symbol', 'object', 'this',
+]);
+
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
@@ -333,7 +350,10 @@ function bindParameters(node: Node, ctx: Context): void {
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: pattern.text,
-      targetQname: typeName && /^[A-Za-z_$][\w$]*$/.test(typeName) ? typeName : null,
+      targetQname:
+        typeName && /^[A-Za-z_$][\w$]*$/.test(typeName) && !NON_NOMINAL_TYPES.has(typeName)
+          ? typeName
+          : null,
       kind: 'param',
     });
   }

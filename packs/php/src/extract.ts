@@ -175,6 +175,9 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'object_creation_expression':
       visitObjectCreation(node, ctx);
       break;
+    case 'catch_clause':
+      bindCatch(node, ctx);
+      break;
     case 'require_expression':
     case 'require_once_expression':
     case 'include_expression':
@@ -359,6 +362,20 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.closeScope();
 }
 
+/**
+ * PHP type names that name no declaration.
+ *
+ * Same reason as the JS list: a binding naming a type the index cannot find is
+ * read as pointing outside the index, and `int` or `mixed` would then take a
+ * member call off the name rungs for no reason. `self`, `static` and `parent`
+ * are excluded here because the pack already binds those separately, with the
+ * enclosing class as the target.
+ */
+const NON_NOMINAL_TYPES = new Set([
+  'string', 'int', 'float', 'bool', 'array', 'object', 'mixed', 'callable',
+  'iterable', 'void', 'null', 'false', 'true', 'never',
+]);
+
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
@@ -369,13 +386,46 @@ function bindParameters(node: Node, ctx: Context): void {
     const nameNode = field(param, 'name') ?? param.namedChildren.find((c) => c.type === 'variable_name');
     if (!nameNode) continue;
     const typeNode = field(param, 'type');
+    const typeName = typeNode ? normaliseQualified(stripNullable(typeNode.text)) : null;
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: nameNode.text,
-      targetQname: typeNode ? normaliseQualified(stripNullable(typeNode.text)) : null,
+      targetQname: typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null,
       kind: 'param',
     });
   }
+}
+
+/**
+ * `catch (Exception $e)` types `$e`.
+ *
+ * The type is written right there at the call site, which makes this the
+ * cheapest receiver type in the language -- and the one that stops
+ * `$e->getMessage()` hunting for any `getMessage` in the repository. On
+ * WordPress core that hunt found `AiClient\Results\DTO\Candidate::getMessage`,
+ * an unrelated class in a bundled dependency, twice.
+ *
+ * PHP scopes variables to the function, not the block, so the binding belongs
+ * to the enclosing scope rather than to the catch body.
+ *
+ * A union -- `catch (RuntimeException | LogicException $x)` -- binds the name
+ * with no type. Picking the first arm would be a guess, and the point of typing
+ * the receiver is to stop guessing; an untyped binding still records that `$x`
+ * is a local, which is what keeps it off the name rungs.
+ */
+function bindCatch(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  const nameNode = field(node, 'name');
+  if (!nameNode) return; // PHP 8 allows `catch (Exception)` with no variable.
+  const typeText = field(node, 'type')?.text?.trim();
+  const single = typeText && !typeText.includes('|') ? normaliseQualified(typeText) : null;
+  ctx.bindings.push({
+    scopeLocalId: scope,
+    localName: nameNode.text,
+    targetQname: single,
+    kind: 'catch',
+  });
 }
 
 function stripNullable(text: string): string {

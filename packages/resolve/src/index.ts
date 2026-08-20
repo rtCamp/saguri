@@ -58,6 +58,8 @@ export interface ResolveReport {
   unresolved: number;
   /** Unresolved because the target lives in a dependency, with evidence. */
   external: number;
+  /** Member refs dropped because the receiver's type did not contain the member. */
+  receiverExternal: number;
   ambiguous: number;
   edges: number;
   byConfidence: Record<string, number>;
@@ -119,7 +121,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
   const report: ResolveReport = {
     filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0, external: 0,
-    ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
+    receiverExternal: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
   };
 
   db.transaction(() => {
@@ -166,6 +168,11 @@ export function resolve(options: ResolveOptions): ResolveReport {
     progress('inherited members');
     buildAncestors(raw);
     resolveInherited(raw);
+
+    // After the rungs that use the receiver's type, before the rungs that match
+    // on a bare name and would happily ignore it.
+    progress('typed receivers that missed');
+    report.receiverExternal = markTypedReceiverMisses(raw);
 
     resolveByName(raw, progress);
 
@@ -676,6 +683,72 @@ function markExternal(raw: Raw): number {
       )
   `);
   return count(raw, `SELECT count(*) c FROM refs WHERE json_extract(meta, '$.external') IS NOT NULL`);
+}
+
+/**
+ * Member references whose receiver has a type, where the type did not answer.
+ *
+ * Two rungs above this one already tried the receiver's type: its own class,
+ * then its ancestors. If neither had the member, every rung below is strictly
+ * worse than silence, because they all match on a bare name and the one thing
+ * we know for certain is which type the receiver is. Falling through let
+ * `catch (Exception $e) { $e->getMessage() }` reach
+ * `AiClient\Results\DTO\Candidate::getMessage` -- an unrelated class in a
+ * bundled dependency, picked because it was the only `getMessage` in the
+ * repository. Twice, on WordPress core.
+ *
+ * Not knowing the type and knowing it are different situations, and this is the
+ * distinction the earlier attempt got wrong. Refusing the name rungs for *every*
+ * receiver was measured and rejected: it cost seven correct answers to remove
+ * two wrong ones, because `$phpmailer->addCC()` and `$wpdb->tables()` have no
+ * binding at all, and the name rungs are exactly what resolves them. A receiver
+ * with no type is left alone here. Only a receiver whose type was stated, and
+ * did not contain the member, is taken off the ladder.
+ *
+ * The type is recorded as the external module, which is the honest answer to
+ * "where does this go": into `Exception`, whose members this index does not
+ * hold -- PHPMailer's own Exception class is indexed, but the `getMessage` it
+ * inherits from PHP's belongs to the runtime.
+ */
+function markTypedReceiverMisses(raw: Raw): number {
+  raw.exec(`DROP TABLE IF EXISTS _recv_typed`);
+  raw.exec(`
+    CREATE TEMP TABLE _recv_typed AS
+    SELECT r.id AS ref_id, b.target_qname AS type_name
+      FROM refs r
+      JOIN _chain c   ON c.ref_id = r.id
+      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+     WHERE r.resolved_symbol IS NULL
+       AND r.receiver IS NOT NULL
+       AND b.target_qname IS NOT NULL
+       AND json_extract(r.meta, '$.external') IS NULL
+       AND r.file_id IN (SELECT file_id FROM _target_files)
+       -- Unless a class that DESCENDS from the receiver's type declares it.
+       -- $this->_exec() inside WordPress's abstract ftp_base is implemented
+       -- by ftp_sockets and ftp_pure, in sibling files of the same repository:
+       -- the target is polymorphic, not absent, and calling that a dependency
+       -- would be a false claim about where the code lives. Sixty-three sites
+       -- on WordPress core, the largest group this pass touches. The ambiguous
+       -- rung records the implementations as a candidate list, which is the
+       -- honest answer to a call that genuinely has several.
+       AND NOT EXISTS (
+         SELECT 1
+           FROM _sym t
+           JOIN _ancestors a ON a.ancestor = t.id
+           JOIN scopes msc   ON msc.symbol_id = a.child
+           JOIN _sym m       ON m.scope_id = msc.id AND m.name = r.name
+          WHERE t.klass = 'type'
+            AND (t.id = b.target_symbol OR t.qname = b.target_qname OR t.name = b.target_qname)
+       )
+     GROUP BY r.id
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _recv_typed_ref ON _recv_typed(ref_id)`);
+  raw.exec(`
+    UPDATE refs SET meta = json_set(meta, '$.external',
+      (SELECT type_name FROM _recv_typed WHERE ref_id = refs.id))
+     WHERE id IN (SELECT ref_id FROM _recv_typed)
+  `);
+  return count(raw, `SELECT count(*) c FROM _recv_typed`);
 }
 
 /**

@@ -138,6 +138,11 @@
       "at": "php/src/Kinds.php:45:count",
       "expect": null,
       "why": "a bare call cannot reach the enclosing class's count() method; it is the PHP builtin, which this tree does not declare"
+    },
+    {
+      "at": "php/src/Kinds.php:64:explode",
+      "expect": null,
+      "why": "catch (Boom $b) states the receiver's type and Boom is not in this tree, so the member has no target here -- not even Detonator::explode, the only explode in the tree and exactly what the globally-unique rung would offer"
     }
   ]
 }

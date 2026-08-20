@@ -77,10 +77,15 @@ import { User, Post as Entry } from './models';
   });
 
   test('a typed parameter binds the variable to its type', () => {
-    const r = ts(`function f(u: User, n: number) {}`);
+    const r = ts(`function f(u: User, n: number, a: any) {}`);
     expect(r.bindings.find((b) => b.localName === 'u')?.targetQname).toBe('User');
-    // `number` is a builtin, not a symbol to link to.
-    expect(r.bindings.find((b) => b.localName === 'n')?.targetQname).toBe('number');
+    // A primitive names no declaration, and `any` is the absence of a type
+    // rather than a type. Both bind the variable as a local with no target: a
+    // binding that names a type the index cannot find is read as pointing
+    // outside the index, which would take `n.toFixed()` and `a.run()` off the
+    // name rungs they need.
+    expect(r.bindings.find((b) => b.localName === 'n')?.targetQname).toBeNull();
+    expect(r.bindings.find((b) => b.localName === 'a')?.targetQname).toBeNull();
   });
 
   test('this binds to the enclosing class', () => {

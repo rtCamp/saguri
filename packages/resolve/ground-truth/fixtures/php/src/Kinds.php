@@ -45,3 +45,30 @@ class Counter
         return count($items);
     }
 }
+
+class Caught
+{
+    /**
+     * A receiver whose type is stated and does not have the member.
+     *
+     * `Boom` is not declared anywhere in this tree, so `explode()` has no
+     * target here and no name rung should look for one -- not even the
+     * `explode` method on Session below, which is the only one in the tree and
+     * is exactly what the globally-unique rung would have offered.
+     */
+    public function run(): void
+    {
+        try {
+            risky();
+        } catch (Boom $b) {
+            $b->explode();
+        }
+    }
+}
+
+class Detonator
+{
+    public function explode(): void
+    {
+    }
+}
