@@ -4,7 +4,10 @@ import { join, relative, sep } from 'node:path';
 /** Directories never worth walking, regardless of ignore files. */
 const ALWAYS_SKIP = new Set([
   '.git', 'node_modules', 'vendor', 'dist', 'build', 'coverage',
-  '.next', '.cache', '.venv', 'venv', '__pycache__', '.codegraph',
+  '.next', '.cache', '.venv', 'venv', '__pycache__', '.saguri',
+  // '.codegraph' is the pre-rename index dir: still skipped so a stale one
+  // on disk is never walked as source.
+  '.codegraph',
 ]);
 
 export interface DiscoverOptions {

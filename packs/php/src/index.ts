@@ -1,4 +1,4 @@
-import { definePack } from '@codegraph/registry';
+import { definePack } from '@saguri/registry';
 
 // `with { type: 'file' }` yields a path at runtime and embeds the grammar into
 // the compiled binary, so the pack stays self-contained and `cg` needs no

@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { GraphDb } from '@codegraph/core';
-import { index } from '@codegraph/indexer';
-import { buildRegistry } from '@codegraph/registry/packs';
-import { resolve } from '@codegraph/resolve';
-import { reindexSearch } from '@codegraph/query';
+import { GraphDb } from '@saguri/core';
+import { index } from '@saguri/indexer';
+import { buildRegistry } from '@saguri/registry/packs';
+import { resolve } from '@saguri/resolve';
+import { reindexSearch } from '@saguri/query';
 
 import { buildTools, handleRequest } from './index.ts';
 
@@ -58,7 +58,7 @@ describe('protocol', () => {
     const b = await build(FIXTURE);
     const res = handleRequest({ jsonrpc: '2.0', id: 1, method: 'initialize' }, { db: b.db, version: '1.2.3', tools: b.tools });
     expect(res!.result).toMatchObject({
-      serverInfo: { name: 'codegraph', version: '1.2.3' },
+      serverInfo: { name: 'saguri', version: '1.2.3' },
       capabilities: { tools: {} },
     });
   });

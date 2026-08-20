@@ -5,7 +5,8 @@ dist/
 # local exploration clones (prototype reference checkout) — never commit
 .explore/
 
-# local index artifacts
+# local index artifacts (.codegraph is the pre-rename name)
+.saguri/
 .codegraph/
 *.sqlite
 *.sqlite-wal

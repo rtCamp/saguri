@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 
-import { FileParser, type ExtractResult } from '@codegraph/parse';
+import { FileParser, type ExtractResult } from '@saguri/parse';
 
 import grammarPath from '../../../grammars/tree-sitter-php.wasm' with { type: 'file' };
 import { extractPhp } from './extract.ts';

@@ -1,11 +1,11 @@
 import { join } from 'node:path';
 
-import { GraphDb, SCHEMA_VERSION, resolveRoot } from '@codegraph/core';
-import { buildRegistry } from '@codegraph/registry/packs';
+import { GraphDb, SCHEMA_VERSION, resolveRoot } from '@saguri/core';
+import { buildRegistry } from '@saguri/registry/packs';
 
 export const VERSION = '0.1.0';
 
-const USAGE = `codegraph ${VERSION} — a code knowledge graph for AI coding agents
+const USAGE = `saguri ${VERSION} — a code knowledge graph for AI coding agents
 
 usage: cg <command> [options]
 
@@ -19,7 +19,7 @@ usage: cg <command> [options]
   version                print the version
 
 options:
-  --local                store the index in <repo>/.codegraph instead of ~/.codegraph
+  --local                store the index in <repo>/.saguri instead of ~/.saguri
   --json                 machine-readable output
   --full                 re-index everything, ignoring content hashes
   --port <n>             visualizer port (default 3737)
@@ -110,7 +110,7 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
 
     case 'index': {
-      const { index } = await import('@codegraph/indexer');
+      const { index } = await import('@saguri/indexer');
       const db = GraphDb.open({ root, local });
       try {
         const quiet = json || flags.get('quiet') === true;
@@ -134,7 +134,7 @@ export async function run(argv: readonly string[]): Promise<number> {
 
         // Resolution is a separate phase with its own incrementality: only the
         // changed files and their dependents are relinked, never the whole repo.
-        const { resolve: resolveRefs } = await import('@codegraph/resolve');
+        const { resolve: resolveRefs } = await import('@saguri/resolve');
         const changed = report.parsed > 0 || report.removed > 0;
         const resolution = flags.get('no-resolve') === true
           ? null
@@ -165,7 +165,7 @@ export async function run(argv: readonly string[]): Promise<number> {
           if (!quiet) process.stderr.write('\r\x1b[K');
         }
 
-        const { reindexSearch, unresolvedBreakdown } = await import('@codegraph/query');
+        const { reindexSearch, unresolvedBreakdown } = await import('@saguri/query');
         const indexed = reindexSearch(db);
 
         // A raw "unresolved" count reads as failure when most of it is the
@@ -229,7 +229,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       }
     }
     case 'mcp': {
-      const { serve, buildTools } = await import('@codegraph/mcp');
+      const { serve, buildTools } = await import('@saguri/mcp');
       const db = GraphDb.open({ root, local });
       // stdout is the protocol channel; nothing else may write to it.
       await serve({ db, version: VERSION, tools: buildTools(buildRegistry()) });
@@ -240,7 +240,7 @@ export async function run(argv: readonly string[]): Promise<number> {
     case 'query': {
       const text = positional.join(' ').trim();
       if (!text) throw new Error('usage: cg query <text>');
-      const qmod = await import('@codegraph/query');
+      const qmod = await import('@saguri/query');
       const db = GraphDb.open({ root: resolveRoot(), local, readonly: true });
       try {
         const pack = qmod.contextPack(db, text, {
@@ -293,11 +293,11 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
 
     case 'viz': {
-      const { serveViz } = await import('@codegraph/viz');
+      const { serveViz } = await import('@saguri/viz');
       const db = GraphDb.open({ root, local, readonly: true });
       const port = Number(flags.get('port') ?? 3737);
       const handle = serveViz({ db, registry: buildRegistry(), port });
-      process.stdout.write(`codegraph visualizer on ${handle.url}\n  ctrl-c to stop\n`);
+      process.stdout.write(`saguri visualizer on ${handle.url}\n  ctrl-c to stop\n`);
       await new Promise<void>((resolve) => {
         const stop = () => { handle.stop(); db.close(); resolve(); };
         process.on('SIGINT', stop);

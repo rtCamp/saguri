@@ -1,12 +1,12 @@
 {
-  "name": "@codegraph/pack-python",
+  "name": "@saguri/pack-python",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
-    "@codegraph/core": "workspace:*",
-    "@codegraph/parse": "workspace:*",
-    "@codegraph/registry": "workspace:*"
+    "@saguri/core": "workspace:*",
+    "@saguri/parse": "workspace:*",
+    "@saguri/registry": "workspace:*"
   }
 }

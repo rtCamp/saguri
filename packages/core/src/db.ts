@@ -9,7 +9,7 @@ import { repoId } from './ids.ts';
 export interface OpenOptions {
   /** Repository root. Defaults to cwd. */
   root?: string;
-  /** Store inside the repo at `.codegraph/graph.sqlite` instead of `~/.codegraph/<id>/`. */
+  /** Store inside the repo at `.saguri/graph.sqlite` instead of `~/.saguri/<id>/`. */
   local?: boolean;
   /** Explicit database path, overriding both defaults. `:memory:` is honoured. */
   path?: string;
@@ -60,11 +60,11 @@ export class GraphDb {
     return handle;
   }
 
-  /** `~/.codegraph/<repo>/graph.sqlite`, or `<root>/.codegraph/graph.sqlite` when local. */
+  /** `~/.saguri/<repo>/graph.sqlite`, or `<root>/.saguri/graph.sqlite` when local. */
   static defaultPath(root: string, repo: string, local: boolean): string {
     return local
-      ? join(root, '.codegraph', 'graph.sqlite')
-      : join(process.env.CODEGRAPH_DATA_DIR ?? join(homedir(), '.codegraph'), repo, 'graph.sqlite');
+      ? join(root, '.saguri', 'graph.sqlite')
+      : join(process.env.SAGURI_DATA_DIR ?? join(homedir(), '.saguri'), repo, 'graph.sqlite');
   }
 
   /**
@@ -76,7 +76,7 @@ export class GraphDb {
     if (current === SCHEMA_VERSION) return;
     if (current > SCHEMA_VERSION) {
       throw new Error(
-        `database at ${this.info.path} has schema version ${current}, but this build only knows ${SCHEMA_VERSION}. Upgrade codegraph or delete the index.`,
+        `database at ${this.info.path} has schema version ${current}, but this build only knows ${SCHEMA_VERSION}. Upgrade saguri or delete the index.`,
       );
     }
 

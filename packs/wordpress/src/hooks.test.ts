@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { GraphDb } from '@codegraph/core';
-import { index } from '@codegraph/indexer';
-import { buildRegistry } from '@codegraph/registry/packs';
-import { resolve } from '@codegraph/resolve';
+import { GraphDb } from '@saguri/core';
+import { index } from '@saguri/indexer';
+import { buildRegistry } from '@saguri/registry/packs';
+import { resolve } from '@saguri/resolve';
 
 import { runHookPass } from './hooks.ts';
 

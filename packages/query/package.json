@@ -1,8 +1,8 @@
 {
-  "name": "@codegraph/query",
+  "name": "@saguri/query",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@codegraph/core": "workspace:*" }
+  "dependencies": { "@saguri/core": "workspace:*" }
 }

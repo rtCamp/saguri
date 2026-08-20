@@ -1,4 +1,4 @@
-import type { GraphDb } from '@codegraph/core';
+import type { GraphDb } from '@saguri/core';
 
 import { buildTools, toolsByName, type ToolDef } from './tools.ts';
 
@@ -13,7 +13,7 @@ export { buildTools, toolsByName, type ToolDef } from './tools.ts';
  */
 
 const PROTOCOL_VERSION = '2025-06-18';
-const SERVER_NAME = 'codegraph';
+const SERVER_NAME = 'saguri';
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';

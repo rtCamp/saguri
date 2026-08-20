@@ -1,4 +1,4 @@
-import type { GraphDb } from '@codegraph/core';
+import type { GraphDb } from '@saguri/core';
 
 /**
  * Reference resolution.

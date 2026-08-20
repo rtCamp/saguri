@@ -1,4 +1,4 @@
-import type { BindingKind, RefRole, ScopeKind } from '@codegraph/core';
+import type { BindingKind, RefRole, ScopeKind } from '@saguri/core';
 
 /**
  * The extraction contract between core and a language pack.

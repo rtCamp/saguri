@@ -4,7 +4,7 @@ import { GraphDb } from './db.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './schema.ts';
 import { entityId, fileContentHash, symbolId } from './ids.ts';
 
-const open = () => GraphDb.open({ path: ':memory:', root: '/tmp/codegraph-test' });
+const open = () => GraphDb.open({ path: ':memory:', root: '/tmp/saguri-test' });
 
 describe('schema', () => {
   test('migrations are sequential and append-only', () => {

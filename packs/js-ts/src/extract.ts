@@ -7,10 +7,10 @@ import type {
   ExtractedScope,
   ExtractedSymbol,
   Node,
-} from '@codegraph/parse';
-import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@codegraph/parse';
+} from '@saguri/parse';
+import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@saguri/parse';
 
-import type { ScopeKind } from '@codegraph/core';
+import type { ScopeKind } from '@saguri/core';
 
 /**
  * JavaScript and TypeScript extraction.

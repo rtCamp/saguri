@@ -1,6 +1,6 @@
-import type { GraphDb } from '@codegraph/core';
-import * as q from '@codegraph/query';
-import type { PackVocabulary, Registry } from '@codegraph/registry';
+import type { GraphDb } from '@saguri/core';
+import * as q from '@saguri/query';
+import type { PackVocabulary, Registry } from '@saguri/registry';
 
 /**
  * The MCP tool surface.

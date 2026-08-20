@@ -77,13 +77,19 @@ export function install(options: InstallOptions): InstallResult {
   if (harness === 'codex') {
     // Codex uses TOML. Append a stanza rather than parse and rewrite, and skip
     // if one is already present, so a hand-edited config is left alone.
-    const existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
+    let existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
+    // Drop a stanza left by the pre-rename name, or the harness ends up
+    // launching two servers over the same index.
     if (existing.includes('[mcp_servers.codegraph]')) {
-      notes.push('codegraph already configured; left unchanged');
+      existing = existing.replace(/\n*\[mcp_servers\.codegraph\]\n(?:(?!\[).*\n)*/g, '\n');
+      notes.push('removed the old `codegraph` stanza');
+    }
+    if (existing.includes('[mcp_servers.saguri]')) {
+      notes.push('saguri already configured; left unchanged');
     } else {
       const stanza = [
         '',
-        '[mcp_servers.codegraph]',
+        '[mcp_servers.saguri]',
         `command = ${JSON.stringify(command)}`,
         `args = ${JSON.stringify(args)}`,
         '',
@@ -97,10 +103,18 @@ export function install(options: InstallOptions): InstallResult {
     const key = harness === 'opencode' ? 'mcp' : 'mcpServers';
     const servers = (config[key] as Record<string, unknown>) ?? {};
 
+    // Same reason as the Codex stanza above: a config written before the
+    // rename still points at `codegraph`, and leaving it registers a second
+    // server over the same index.
+    if ('codegraph' in servers) {
+      delete servers.codegraph;
+      notes.push('removed the old `codegraph` server');
+    }
+
     if (harness === 'opencode') {
-      servers.codegraph = { type: 'local', command: [command, ...args], enabled: true };
+      servers.saguri = { type: 'local', command: [command, ...args], enabled: true };
     } else {
-      servers.codegraph = server;
+      servers.saguri = server;
     }
 
     config[key] = servers;
@@ -119,7 +133,7 @@ export function install(options: InstallOptions): InstallResult {
     writeFileSync(guidePath, GUIDE + (options.guidance ?? []).map((g) => `- ${g}\n`).join(''));
     files.push(guidePath);
   } else if (guidePath) {
-    notes.push(`${guidePath} exists; add the codegraph section yourself if you want it`);
+    notes.push(`${guidePath} exists; add the saguri section yourself if you want it`);
   }
 
   return { harness, scope, files, notes };
@@ -127,7 +141,7 @@ export function install(options: InstallOptions): InstallResult {
 
 const GUIDE = `# Working in this repository
 
-A \`codegraph\` index is available over MCP. Prefer it to grepping.
+A \`saguri\` index is available over MCP. Prefer it to grepping.
 
 - \`context_pack\` — start here. Give it the task in words; it returns matching
   symbols with signatures, docs and inline source, plus one hop of callers and

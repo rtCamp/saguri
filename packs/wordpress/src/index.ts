@@ -1,5 +1,5 @@
-import { definePack } from '@codegraph/registry';
-import type { GraphDb } from '@codegraph/core';
+import { definePack } from '@saguri/registry';
+import type { GraphDb } from '@saguri/core';
 
 import { runHookPass } from './hooks.ts';
 

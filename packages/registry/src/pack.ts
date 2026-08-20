@@ -1,4 +1,4 @@
-import type { Extractor } from '@codegraph/parse';
+import type { Extractor } from '@saguri/parse';
 
 import type { EdgeKind, SymbolKind } from './kinds.ts';
 

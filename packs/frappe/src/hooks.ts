@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { type GraphDb, entityId } from '@codegraph/core';
-import { FileParser, field, type Node } from '@codegraph/parse';
+import { type GraphDb, entityId } from '@saguri/core';
+import { FileParser, field, type Node } from '@saguri/parse';
 
 import grammarPath from '../../../grammars/tree-sitter-python.wasm' with { type: 'file' };
 

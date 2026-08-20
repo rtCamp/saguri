@@ -17,10 +17,10 @@
  * `--sample` takes an evenly-spaced slice rather than a random one, so a repeat
  * run on an unchanged tree emits the same worksheet.
  */
-import { GraphDb } from '@codegraph/core';
-import { index } from '@codegraph/indexer';
-import { buildRegistry } from '@codegraph/registry/packs';
-import { resolve } from '@codegraph/resolve';
+import { GraphDb } from '@saguri/core';
+import { index } from '@saguri/indexer';
+import { buildRegistry } from '@saguri/registry/packs';
+import { resolve } from '@saguri/resolve';
 
 const args = process.argv.slice(2);
 const root = args.find((a) => !a.startsWith('--'));

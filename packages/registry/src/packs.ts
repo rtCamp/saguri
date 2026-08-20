@@ -7,11 +7,11 @@ import type { Pack } from './pack.ts';
  * M1 adds `packs/php`, M3 adds `packs/wordpress`, M6 adds `packs/js-ts` and
  * `packs/python`, M7 adds `packs/frappe`.
  */
-import php from '@codegraph/pack-php';
-import jsTs from '@codegraph/pack-js-ts';
-import python from '@codegraph/pack-python';
-import wordpress from '@codegraph/pack-wordpress';
-import frappe from '@codegraph/pack-frappe';
+import php from '@saguri/pack-php';
+import jsTs from '@saguri/pack-js-ts';
+import python from '@saguri/pack-python';
+import wordpress from '@saguri/pack-wordpress';
+import frappe from '@saguri/pack-frappe';
 
 const PACKS: readonly Pack[] = [php, jsTs, python, wordpress, frappe];
 

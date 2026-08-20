@@ -1,4 +1,4 @@
-import { definePack } from '@codegraph/registry';
+import { definePack } from '@saguri/registry';
 
 import grammarPath from '../../../grammars/tree-sitter-python.wasm' with { type: 'file' };
 

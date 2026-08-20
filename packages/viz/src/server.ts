@@ -1,6 +1,6 @@
-import type { GraphDb } from '@codegraph/core';
-import * as q from '@codegraph/query';
-import type { Registry } from '@codegraph/registry';
+import type { GraphDb } from '@saguri/core';
+import * as q from '@saguri/query';
+import type { Registry } from '@saguri/registry';
 
 import { PAGE } from './client.ts';
 

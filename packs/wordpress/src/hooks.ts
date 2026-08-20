@@ -1,4 +1,4 @@
-import { type GraphDb, entityId } from '@codegraph/core';
+import { type GraphDb, entityId } from '@saguri/core';
 
 /**
  * The WordPress hook graph.

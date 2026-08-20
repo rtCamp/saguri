@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "codegraph",
+      "name": "saguri",
       "dependencies": {
         "web-tree-sitter": "0.24.7",
       },
@@ -13,171 +13,171 @@
       },
     },
     "packages/cli": {
-      "name": "@codegraph/cli",
+      "name": "@saguri/cli",
       "version": "0.1.0",
       "bin": {
         "cg": "./src/bin.ts",
       },
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/indexer": "workspace:*",
-        "@codegraph/mcp": "workspace:*",
-        "@codegraph/query": "workspace:*",
-        "@codegraph/registry": "workspace:*",
-        "@codegraph/resolve": "workspace:*",
-        "@codegraph/viz": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/indexer": "workspace:*",
+        "@saguri/mcp": "workspace:*",
+        "@saguri/query": "workspace:*",
+        "@saguri/registry": "workspace:*",
+        "@saguri/resolve": "workspace:*",
+        "@saguri/viz": "workspace:*",
       },
     },
     "packages/core": {
-      "name": "@codegraph/core",
+      "name": "@saguri/core",
       "version": "0.1.0",
     },
     "packages/indexer": {
-      "name": "@codegraph/indexer",
+      "name": "@saguri/indexer",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/parse": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/parse": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
     },
     "packages/mcp": {
-      "name": "@codegraph/mcp",
+      "name": "@saguri/mcp",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/query": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/query": "workspace:*",
       },
       "devDependencies": {
-        "@codegraph/indexer": "workspace:*",
-        "@codegraph/registry": "workspace:*",
-        "@codegraph/resolve": "workspace:*",
+        "@saguri/indexer": "workspace:*",
+        "@saguri/registry": "workspace:*",
+        "@saguri/resolve": "workspace:*",
       },
     },
     "packages/parse": {
-      "name": "@codegraph/parse",
+      "name": "@saguri/parse",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
+        "@saguri/core": "workspace:*",
         "web-tree-sitter": "0.24.7",
       },
     },
     "packages/query": {
-      "name": "@codegraph/query",
+      "name": "@saguri/query",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
+        "@saguri/core": "workspace:*",
       },
     },
     "packages/registry": {
-      "name": "@codegraph/registry",
+      "name": "@saguri/registry",
       "version": "0.1.0",
     },
     "packages/resolve": {
-      "name": "@codegraph/resolve",
+      "name": "@saguri/resolve",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
+        "@saguri/core": "workspace:*",
       },
       "devDependencies": {
-        "@codegraph/indexer": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/indexer": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
     },
     "packages/viz": {
-      "name": "@codegraph/viz",
+      "name": "@saguri/viz",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/query": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/query": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
       "devDependencies": {
-        "@codegraph/indexer": "workspace:*",
-        "@codegraph/resolve": "workspace:*",
+        "@saguri/indexer": "workspace:*",
+        "@saguri/resolve": "workspace:*",
       },
     },
     "packs/frappe": {
-      "name": "@codegraph/pack-frappe",
+      "name": "@saguri/pack-frappe",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/parse": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/parse": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
       "devDependencies": {
-        "@codegraph/indexer": "workspace:*",
-        "@codegraph/resolve": "workspace:*",
+        "@saguri/indexer": "workspace:*",
+        "@saguri/resolve": "workspace:*",
       },
     },
     "packs/js-ts": {
-      "name": "@codegraph/pack-js-ts",
+      "name": "@saguri/pack-js-ts",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/parse": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/parse": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
     },
     "packs/php": {
-      "name": "@codegraph/pack-php",
+      "name": "@saguri/pack-php",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/parse": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/parse": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
     },
     "packs/python": {
-      "name": "@codegraph/pack-python",
+      "name": "@saguri/pack-python",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/parse": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/parse": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
     },
     "packs/wordpress": {
-      "name": "@codegraph/pack-wordpress",
+      "name": "@saguri/pack-wordpress",
       "version": "0.1.0",
       "dependencies": {
-        "@codegraph/core": "workspace:*",
-        "@codegraph/registry": "workspace:*",
+        "@saguri/core": "workspace:*",
+        "@saguri/registry": "workspace:*",
       },
       "devDependencies": {
-        "@codegraph/indexer": "workspace:*",
-        "@codegraph/resolve": "workspace:*",
+        "@saguri/indexer": "workspace:*",
+        "@saguri/resolve": "workspace:*",
       },
     },
   },
   "packages": {
-    "@codegraph/cli": ["@codegraph/cli@workspace:packages/cli"],
+    "@saguri/cli": ["@saguri/cli@workspace:packages/cli"],
 
-    "@codegraph/core": ["@codegraph/core@workspace:packages/core"],
+    "@saguri/core": ["@saguri/core@workspace:packages/core"],
 
-    "@codegraph/indexer": ["@codegraph/indexer@workspace:packages/indexer"],
+    "@saguri/indexer": ["@saguri/indexer@workspace:packages/indexer"],
 
-    "@codegraph/mcp": ["@codegraph/mcp@workspace:packages/mcp"],
+    "@saguri/mcp": ["@saguri/mcp@workspace:packages/mcp"],
 
-    "@codegraph/pack-frappe": ["@codegraph/pack-frappe@workspace:packs/frappe"],
+    "@saguri/pack-frappe": ["@saguri/pack-frappe@workspace:packs/frappe"],
 
-    "@codegraph/pack-js-ts": ["@codegraph/pack-js-ts@workspace:packs/js-ts"],
+    "@saguri/pack-js-ts": ["@saguri/pack-js-ts@workspace:packs/js-ts"],
 
-    "@codegraph/pack-php": ["@codegraph/pack-php@workspace:packs/php"],
+    "@saguri/pack-php": ["@saguri/pack-php@workspace:packs/php"],
 
-    "@codegraph/pack-python": ["@codegraph/pack-python@workspace:packs/python"],
+    "@saguri/pack-python": ["@saguri/pack-python@workspace:packs/python"],
 
-    "@codegraph/pack-wordpress": ["@codegraph/pack-wordpress@workspace:packs/wordpress"],
+    "@saguri/pack-wordpress": ["@saguri/pack-wordpress@workspace:packs/wordpress"],
 
-    "@codegraph/parse": ["@codegraph/parse@workspace:packages/parse"],
+    "@saguri/parse": ["@saguri/parse@workspace:packages/parse"],
 
-    "@codegraph/query": ["@codegraph/query@workspace:packages/query"],
+    "@saguri/query": ["@saguri/query@workspace:packages/query"],
 
-    "@codegraph/registry": ["@codegraph/registry@workspace:packages/registry"],
+    "@saguri/registry": ["@saguri/registry@workspace:packages/registry"],
 
-    "@codegraph/resolve": ["@codegraph/resolve@workspace:packages/resolve"],
+    "@saguri/resolve": ["@saguri/resolve@workspace:packages/resolve"],
 
-    "@codegraph/viz": ["@codegraph/viz@workspace:packages/viz"],
+    "@saguri/viz": ["@saguri/viz@workspace:packages/viz"],
 
     "@types/bun": ["@types/bun@1.3.14", "", { "dependencies": { "bun-types": "1.3.14" } }, "sha512-h1hFqFVcvAvD9j9K7ZW7vd82aSA+rTdznZa+5bwvCwqSB1jmmfLcbIWhOLx1/+boy/xmjgCs/OMUL8hRJSmnPw=="],
 

@@ -1,4 +1,4 @@
-# codegraph
+# saguri
 
 A local code knowledge graph for AI coding agents. Parses source with
 Tree-sitter, stores scope-aware symbols and relationships in SQLite, and serves

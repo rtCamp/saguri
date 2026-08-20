@@ -11,7 +11,7 @@ export const PAGE = String.raw`<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>codegraph</title>
+<title>saguri</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -65,7 +65,7 @@ export const PAGE = String.raw`<!doctype html>
 <body>
 <div id="side">
   <header>
-    <h1>codegraph</h1>
+    <h1>saguri</h1>
     <div id="status">loading…</div>
   </header>
   <div class="pad">

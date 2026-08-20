@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 
-import { FileParser, type ExtractResult } from '@codegraph/parse';
+import { FileParser, type ExtractResult } from '@saguri/parse';
 
 import typescript from '../../../grammars/tree-sitter-typescript.wasm' with { type: 'file' };
 import javascript from '../../../grammars/tree-sitter-javascript.wasm' with { type: 'file' };

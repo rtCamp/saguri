@@ -1,16 +1,16 @@
 {
-  "name": "@codegraph/viz",
+  "name": "@saguri/viz",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
-    "@codegraph/core": "workspace:*",
-    "@codegraph/query": "workspace:*",
-    "@codegraph/registry": "workspace:*"
+    "@saguri/core": "workspace:*",
+    "@saguri/query": "workspace:*",
+    "@saguri/registry": "workspace:*"
   },
   "devDependencies": {
-    "@codegraph/indexer": "workspace:*",
-    "@codegraph/resolve": "workspace:*"
+    "@saguri/indexer": "workspace:*",
+    "@saguri/resolve": "workspace:*"
   }
 }

@@ -7,10 +7,10 @@ import type {
   ExtractedScope,
   ExtractedSymbol,
   Node,
-} from '@codegraph/parse';
-import { cleanDocComment, field, fieldText, inlineSourceOf, positionOf } from '@codegraph/parse';
+} from '@saguri/parse';
+import { cleanDocComment, field, fieldText, inlineSourceOf, positionOf } from '@saguri/parse';
 
-import type { ScopeKind } from '@codegraph/core';
+import type { ScopeKind } from '@saguri/core';
 
 /**
  * Python extraction.

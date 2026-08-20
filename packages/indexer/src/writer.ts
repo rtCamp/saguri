@@ -1,7 +1,7 @@
 import type { Statement } from 'bun:sqlite';
 
-import { type GraphDb, symbolId } from '@codegraph/core';
-import type { ExtractResult } from '@codegraph/parse';
+import { type GraphDb, symbolId } from '@saguri/core';
+import type { ExtractResult } from '@saguri/parse';
 
 export interface FileWriteInput {
   path: string;

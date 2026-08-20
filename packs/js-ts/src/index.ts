@@ -1,4 +1,4 @@
-import { definePack } from '@codegraph/registry';
+import { definePack } from '@saguri/registry';
 
 import javascript from '../../../grammars/tree-sitter-javascript.wasm' with { type: 'file' };
 import typescript from '../../../grammars/tree-sitter-typescript.wasm' with { type: 'file' };

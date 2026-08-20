@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { type GraphDb, fileContentHash } from '@codegraph/core';
-import { FileParser } from '@codegraph/parse';
-import type { Registry } from '@codegraph/registry';
+import { type GraphDb, fileContentHash } from '@saguri/core';
+import { FileParser } from '@saguri/parse';
+import type { Registry } from '@saguri/registry';
 
 import { discover, statFile } from './discovery.ts';
 import { Writer, type WriteStats } from './writer.ts';
