@@ -19,6 +19,7 @@ import type { GraphDb } from '@saguri/core';
  *         and would happily return a local class that merely shares it
  *   0.92  a declaration in the enclosing scope chain (a local, a nested class)
  *   0.90  a receiver whose type is known
+ *   0.89  a receiver that is itself a call, typed by what that call returns
  *   0.88  a member inherited from an ancestor class
  *   0.87  a receiver that names a class outright (`Crypto32::box_secretkey()`)
  *   0.86  the same, found on one of that class's ancestors
@@ -35,6 +36,15 @@ import type { GraphDb } from '@saguri/core';
 
 /** Guard against pathological or cyclic scope and inheritance chains. */
 const MAX_CHAIN_DEPTH = 64;
+/**
+ * How many times the typed rungs may re-run as inference feeds itself.
+ *
+ * A local typed by what a call returns can type the next call's receiver, so one
+ * pass leaves a chain half-resolved. Bounded rather than run to exhaustion:
+ * sodium_compat's carry arithmetic is the longest chain measured and converges
+ * in three.
+ */
+const MAX_INFERENCE_ROUNDS = 4;
 /** An ambiguous name records at most this many candidates. */
 const MAX_AMBIGUOUS_CANDIDATES = 8;
 
@@ -189,21 +199,12 @@ export function resolve(options: ResolveOptions): ResolveReport {
     progress('enclosing scopes');
     resolveInScope(raw);
 
-    progress('typed receivers');
-    resolveTypedReceivers(raw);
-
-    // Type references must resolve before the hierarchy is built from them.
-    progress('type names');
-    resolveTypeNames(raw);
-
-    progress('inherited members');
-    buildAncestors(raw);
-    resolveInherited(raw);
-
-    // Needs _ancestors, so it runs with the inherited pass rather than with the
-    // typed-receiver pass it belongs to on the ladder.
-    progress('class receivers');
-    resolveStaticReceivers(raw);
+    // The typed rungs run to a fixpoint, because a type can arrive from the
+    // round before it: `$carry10 = $s10->shiftRight(21)` types `$carry10` only
+    // once the call on `$s10` has resolved, and `$s10` was typed the same way one
+    // statement earlier. Bounded, and it stops as soon as a round propagates
+    // nothing.
+    inferTypes(raw, progress, true);
 
     // After the rungs that use the receiver's type, before the rungs that match
     // on a bare name and would happily ignore it.
@@ -214,6 +215,13 @@ export function resolve(options: ResolveOptions): ResolveReport {
     report.runtimeReceiver = markRuntimeReceivers(raw, options.globals);
 
     resolveByName(raw, progress);
+
+    // Again, now that the name rungs have answered. A local typed by what a
+    // call returns needs that call resolved first, and plenty of calls only
+    // resolve on a name rung -- sodium_compat's `$carry10 = $s10->shiftRight(21)`
+    // is one. This round can only fill in references still unresolved, so an
+    // answer already given is never revisited.
+    inferTypes(raw, progress, false);
 
     progress('ambiguous candidates');
     report.ambiguous = recordAmbiguous(raw);
@@ -684,6 +692,43 @@ function resolveInherited(raw: Raw): void {
 }
 
 /**
+ * The typed rungs, run until inference stops feeding itself.
+ *
+ * `first` builds the tables that only need building once -- the type references
+ * the hierarchy is derived from, and the hierarchy itself.
+ */
+function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean): void {
+  for (let round = 0; round < MAX_INFERENCE_ROUNDS; round++) {
+    buildReturnTypes(raw);
+
+    progress('typed receivers');
+    resolveTypedReceivers(raw);
+
+    if (first && round === 0) {
+      // Type references must resolve before the hierarchy is built from them.
+      progress('type names');
+      resolveTypeNames(raw);
+
+      progress('inherited members');
+      buildAncestors(raw);
+    }
+    resolveInherited(raw);
+
+    // Needs _ancestors, so it runs with the inherited pass rather than with the
+    // typed-receiver pass it belongs to on the ladder.
+    progress('class receivers');
+    resolveStaticReceivers(raw);
+
+    progress('chained receivers');
+    resolveChainedReceivers(raw);
+
+    progress('return types');
+    if (propagateReturnTypes(raw) === 0) break;
+    buildReceivers(raw);
+  }
+}
+
+/**
  * A receiver that is a class name, not a variable.
  *
  * `ParagonIE_Sodium_Crypto32::box_secretkey($keypair)` states its target
@@ -760,6 +805,132 @@ function resolveStaticReceivers(raw: Raw): void {
       JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name
      GROUP BY v.ref_id
   `, 0.86);
+}
+
+/**
+ * A receiver that is itself a call.
+ *
+ * `$s0->addInt(1 << 20)->shiftRight(21)` -- the receiver of `shiftRight` is not a
+ * variable at all, so no binding could ever describe it, and the ladder saw a
+ * bare `shiftRight` that two classes in sodium_compat declare. What the inner
+ * call returns is the answer, and the inner call is a reference of its own with
+ * its own resolution.
+ *
+ * The pack records where that inner reference is; this joins the two once it has
+ * an answer, which is why both live inside the fixpoint loop. A fluent chain
+ * resolves one link per round.
+ */
+function resolveChainedReceivers(raw: Raw): void {
+  applyPass(raw, `
+    SELECT o.id AS ref_id, MIN(s.id) AS sym
+      FROM refs o
+      JOIN _target_files tf ON tf.file_id = o.file_id
+      JOIN refs i      ON i.file_id = o.file_id
+                      AND i.off = json_extract(o.meta, '$.receiverRefOff')
+      JOIN _rettype rt ON rt.sym = i.resolved_symbol
+      JOIN scopes csc  ON csc.symbol_id = rt.type_sym
+      JOIN _sym s      ON s.scope_id = csc.id AND s.name = o.name
+     WHERE o.resolved_symbol IS NULL
+       AND json_extract(o.meta, '$.receiverRefOff') IS NOT NULL
+     GROUP BY o.id
+  `, 0.89);
+
+  applyPass(raw, `
+    SELECT o.id AS ref_id, s.id AS sym, MIN(a.depth) AS d
+      FROM refs o
+      JOIN _target_files tf ON tf.file_id = o.file_id
+      JOIN refs i       ON i.file_id = o.file_id
+                       AND i.off = json_extract(o.meta, '$.receiverRefOff')
+      JOIN _rettype rt  ON rt.sym = i.resolved_symbol
+      JOIN _ancestors a ON a.child = rt.type_sym
+      JOIN scopes asc   ON asc.symbol_id = a.ancestor
+      JOIN _sym s       ON s.scope_id = asc.id AND s.name = o.name
+     WHERE o.resolved_symbol IS NULL
+       AND json_extract(o.meta, '$.receiverRefOff') IS NOT NULL
+     GROUP BY o.id
+  `, 0.89);
+}
+
+/**
+ * The type a local gets from the call it was assigned.
+ *
+ * `$carry10 = $s10->shiftRight(21)` says exactly what `$carry10` is, in a way no
+ * annotation in the file does: whatever `shiftRight` returns. sodium_compat is
+ * PHP 5 code and declares no return types at all, so the answer lives in the
+ * `@return` docblock -- which the PHP pack now emits as an ordinary return-type
+ * reference, resolved by the same ladder as everything else.
+ *
+ * The pack records which local each call's result flows into; this joins that to
+ * what the call resolved to. Only a declaration counts as the answer -- one
+ * return type per function, agreed by everything the function says about itself,
+ * and one type per local. Two calls assigning different types to one name leave
+ * it untyped, the same rule a `new` gets.
+ *
+ * Returns how many bindings it typed, which is what stops the loop.
+ */
+/**
+ * What each function returns, from its own declaration.
+ *
+ * A resolved return-type reference, which is either a declared return type or --
+ * for code older than those, which is most of WordPress -- an `@return` docblock
+ * the pack emits as an ordinary reference. One type per function, agreed by
+ * everything the function says about itself.
+ */
+function buildReturnTypes(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _rettype`);
+  raw.exec(`
+    CREATE TEMP TABLE _rettype AS
+    SELECT o.symbol_id AS sym, MIN(t.id) AS type_sym, MIN(t.qname) AS type_qname
+      FROM refs r
+      JOIN _scope_owner o ON o.scope_id = r.scope_id
+      JOIN _sym t        ON t.id = r.resolved_symbol AND t.klass = 'type'
+     WHERE r.role = 'return-type'
+     GROUP BY o.symbol_id
+    HAVING count(DISTINCT r.resolved_symbol) = 1
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _rettype_sym ON _rettype(sym)`);
+}
+
+function propagateReturnTypes(raw: Raw): number {
+
+  raw.exec(`DROP TABLE IF EXISTS _flow`);
+  raw.exec(`
+    CREATE TEMP TABLE _flow AS
+    SELECT r.scope_id AS scope_id,
+           json_extract(r.meta, '$.assigns') AS local_name,
+           MIN(rt.type_sym) AS type_sym,
+           MIN(rt.type_qname) AS type_qname
+      FROM refs r
+      JOIN _target_files tf ON tf.file_id = r.file_id
+      JOIN _rettype rt ON rt.sym = r.resolved_symbol
+     WHERE json_extract(r.meta, '$.assigns') IS NOT NULL
+       AND r.scope_id IS NOT NULL
+     GROUP BY r.scope_id, json_extract(r.meta, '$.assigns')
+    HAVING count(DISTINCT rt.type_sym) = 1
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _flow_key ON _flow(scope_id, local_name)`);
+
+  // Only bindings that state no type of their own: an annotation, a `new`, or a
+  // catch clause is written down at the site and beats an inference.
+  raw.exec(`
+    UPDATE bindings SET
+      target_qname = (SELECT type_qname FROM _flow f
+                       WHERE f.scope_id = bindings.scope_id AND f.local_name = bindings.local_name),
+      target_symbol = (SELECT type_sym FROM _flow f
+                        WHERE f.scope_id = bindings.scope_id AND f.local_name = bindings.local_name)
+    WHERE target_qname IS NULL
+      AND EXISTS (SELECT 1 FROM _flow f
+                   WHERE f.scope_id = bindings.scope_id AND f.local_name = bindings.local_name)
+  `);
+  const typed = raw.query<{ c: number }, []>(`SELECT changes() c`).get()?.c ?? 0;
+
+  // A local the packs recorded no binding for at all -- most locals in PHP,
+  // which has no declaration syntax for them.
+  raw.exec(`
+    INSERT OR IGNORE INTO bindings (scope_id, local_name, target_qname, target_symbol, kind)
+    SELECT scope_id, local_name, type_qname, type_sym, 'assign' FROM _flow
+  `);
+  return typed + (raw.query<{ c: number }, []>(`SELECT changes() c`).get()?.c ?? 0);
 }
 
 /** What each still-unresolved reference is looking for. */
@@ -1278,6 +1449,15 @@ function markUndeclared(raw: Raw): void {
  * far more tokens than the extra recall is worth.
  */
 function recordAmbiguous(raw: Raw): number {
+  // The worklist was built before the last inference round, which resolved some
+  // of it. Recording a candidate list over a real answer would be a regression
+  // wearing a candidate list's clothes.
+  raw.exec(`
+    DELETE FROM _want WHERE EXISTS (
+      SELECT 1 FROM refs r WHERE r.id = _want.ref_id AND r.resolved_symbol IS NOT NULL
+    )
+  `);
+
   raw.exec(`DROP TABLE IF EXISTS _cand`);
   raw.exec(`
     CREATE TEMP TABLE _cand AS
@@ -1386,7 +1566,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype',
+    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

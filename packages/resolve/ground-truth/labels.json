@@ -253,6 +253,31 @@
       "at": "php/src/Globals.php:45:reset",
       "expect": "App\\Globals\\Registry::reset",
       "why": "the global's type is stated once, in registry(), and two classes here declare reset"
+    },
+    {
+      "at": "php/src/Flow.php:50:shift",
+      "expect": "App\\Flow\\Int64::shift",
+      "why": "the parameter's type is stated only in an @param docblock, which is how all PHP 5 code states it"
+    },
+    {
+      "at": "php/src/Flow.php:53:shift",
+      "expect": "App\\Flow\\Int64::shift",
+      "why": "$carry is whatever the call on the line above returned, and that is stated only in an @return docblock"
+    },
+    {
+      "at": "php/src/Flow.php:60:value",
+      "expect": "App\\Flow\\Int64::value",
+      "why": "the receiver is a call, not a variable: no binding could ever describe it, and what the call returns is the answer"
+    },
+    {
+      "at": "js/flow.ts:21:save",
+      "expect": "Seed.save",
+      "why": "`const seed = make()` types seed with make's declared return type"
+    },
+    {
+      "at": "js/flow.ts:24:save",
+      "expect": "Seed.save",
+      "why": "the receiver is the call itself"
     }
   ]
 }

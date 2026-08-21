@@ -30,6 +30,8 @@ class Context {
   readonly imports: ExtractedImport[] = [];
   readonly stack: number[] = [];
   container: string | null = null;
+  /** The local an assignment's right-hand side flows into, by source offset. */
+  assignTo: { off: number; name: string } | null = null;
   /** Scope of the enclosing class: where a field's type belongs, since
    *  `self.dep` means the same thing in every method. */
   containerScope: number | null = null;
@@ -220,9 +222,34 @@ function visitFunction(node: Node, ctx: Context, input: ExtractInput): void {
     meta: arityOf(node, isMethod),
   });
 
+  pushReturnTypeRef(node, ctx);
   bindParameters(node, ctx);
   visitChildren(node, ctx, input);
   ctx.closeScope();
+}
+
+/**
+ * `def make() -> Seed:` -- a declared return type, as a reference.
+ *
+ * A reference rather than a note in meta, so it resolves on the same ladder as
+ * everything else and produces a `returns` edge -- and so a local assigned from
+ * the call can be typed: `seed = make()` then `seed.save()`.
+ */
+function pushReturnTypeRef(node: Node, ctx: Context): void {
+  const annotation = field(node, 'return_type');
+  const inner = annotation?.namedChildren[0] ?? annotation;
+  if (!inner || inner.type !== 'identifier' || !/^[A-Z]/.test(inner.text)) return;
+
+  const pos = positionOf(inner);
+  ctx.refs.push({
+    scopeLocalId: ctx.scope,
+    name: inner.text,
+    receiver: null,
+    role: 'return-type',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+  });
 }
 
 /**
@@ -337,7 +364,14 @@ function visitAssignment(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (!left || scope === null) return;
 
-  const type = annotatedType(node) ?? constructedType(field(node, 'right'));
+  // `doc = get_doc(...)`: the call is visited next and records that its result
+  // becomes `doc`. What it returns is a question only the resolver can answer.
+  const right = field(node, 'right');
+  if (right?.type === 'call' && left.type === 'identifier' && !annotatedType(node)) {
+    ctx.assignTo = { off: right.startIndex, name: left.text };
+  }
+
+  const type = annotatedType(node) ?? constructedType(right);
   if (!type) return;
 
   if (left.type === 'identifier') {
@@ -431,6 +465,14 @@ function scopeForAssignment(ctx: Context, name: string): number | null {
   return ctx.scope;
 }
 
+/** The callee of a call, whose reference carries its resolution. */
+function innerCallee(call: Node): Node | null {
+  const callee = field(call, 'function');
+  if (!callee) return null;
+  if (callee.type === 'attribute') return field(callee, 'attribute');
+  return callee.type === 'identifier' ? callee : null;
+}
+
 /** The attribute name in `self.x`, or null for anything else. */
 function selfAttributeName(node: Node): string | null {
   if (node.type !== 'attribute') return null;
@@ -464,12 +506,32 @@ function visitCall(node: Node, ctx: Context): void {
   } else if (callee.type === 'attribute') {
     const attribute = field(callee, 'attribute');
     const object = field(callee, 'object');
-    if (attribute) pushRef(ctx, node, attribute, attribute.text, object?.text ?? null);
+    // `get_doc(x).save()`: the receiver is another call, and what that call
+    // returns is the only thing that says what this one is called on. Recorded
+    // as the offset of the inner call's own reference.
+    const inner = object?.type === 'call' ? innerCallee(object) : null;
+    if (attribute) {
+      pushRef(ctx, node, attribute, attribute.text, object?.text ?? null,
+        inner ? { receiverRefOff: positionOf(inner).offStart } : {});
+    }
   }
 }
 
-function pushRef(ctx: Context, call: Node, at: Node, name: string, receiver: string | null): void {
+function pushRef(
+  ctx: Context,
+  call: Node,
+  at: Node,
+  name: string,
+  receiver: string | null,
+  extra: Record<string, unknown> = {},
+): void {
   const pos = positionOf(at);
+  const args = argumentMeta(call).meta ?? {};
+  const pending = ctx.assignTo;
+  const assigns = pending && pending.off === call.startIndex ? { assigns: pending.name } : {};
+  if (Object.keys(assigns).length > 0) ctx.assignTo = null;
+
+  const meta = { ...args, ...assigns, ...extra };
   ctx.refs.push({
     scopeLocalId: ctx.scope,
     name,
@@ -477,7 +539,7 @@ function pushRef(ctx: Context, call: Node, at: Node, name: string, receiver: str
     // A capitalised bare name in Python is conventionally a constructor.
     role: receiver === null && /^[A-Z]/.test(name) ? 'new' : 'call',
     line: pos.lineStart, col: pos.colStart, off: pos.offStart,
-    ...argumentMeta(call),
+    ...(Object.keys(meta).length > 0 ? { meta } : {}),
   });
 }
 

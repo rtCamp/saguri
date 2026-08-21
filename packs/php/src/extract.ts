@@ -30,6 +30,9 @@ const CALLABLE: Record<string, string> = {
 
 const ANONYMOUS_CALLABLE = ['anonymous_function_creation_expression', 'arrow_function'] as const;
 
+/** Expressions whose value is whatever the thing they call returns. */
+const CALL_EXPRESSIONS = ['function_call_expression', 'member_call_expression', 'scoped_call_expression'];
+
 class Context {
   readonly scopes: ExtractedScope[] = [];
   readonly symbols: ExtractedSymbol[] = [];
@@ -47,6 +50,15 @@ class Context {
   /** Scope of that declaration: where a field's type belongs, since
    *  `$this->headers` means the same thing in every method of the class. */
   containerScope: number | null = null;
+  /**
+   * The local an assignment's right-hand side flows into, by source offset.
+   *
+   * `$carry10 = $s10->shiftRight(21)` types `$carry10` with whatever
+   * `shiftRight` returns -- but only the resolver knows what that is, so the
+   * call carries the name it assigns and the resolver joins the two up.
+   */
+  assignTo: { off: number; name: string } | null = null;
+
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
   anonymousCount = 0;
@@ -377,8 +389,10 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   });
 
   // Declared return type, inside the function scope so it attributes here.
+  const doc = docOf(node, input).doc;
   if (returnType) pushReturnTypeRef(ctx, returnType);
-  bindParameters(node, ctx);
+  else pushDocReturnTypeRef(ctx, doc, node);
+  bindParameters(node, ctx, doc);
   visitChildren(node, ctx, input);
   ctx.closeScope();
 }
@@ -469,9 +483,12 @@ function hasDefault(param: Node): boolean {
   return at >= 0 && at < param.namedChildren.length - 1;
 }
 
-function bindParameters(node: Node, ctx: Context): void {
+function bindParameters(node: Node, ctx: Context, doc?: string): void {
   const scope = ctx.scope;
   if (scope === null) return;
+  // `@param ParagonIE_Sodium_Core32_Int64 $x` -- how PHP 5 code states a
+  // parameter type, and sodium_compat states every one of them this way.
+  const documented = docParamTypes(doc);
   const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
   if (!params) return;
 
@@ -480,7 +497,9 @@ function bindParameters(node: Node, ctx: Context): void {
     if (!nameNode) continue;
     const typeNode = field(param, 'type');
     const typeName = typeNode ? normaliseQualified(stripNullable(typeNode.text)) : null;
-    const nominal = typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null;
+    const nominal = (typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null)
+      ?? documented.get(nameNode.text)
+      ?? null;
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: nameNode.text,
@@ -553,6 +572,12 @@ function bindAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const right = field(node, 'right');
   if (!left || !right) return;
+
+  // `$x = something()`: the call is visited next, and records that its result
+  // becomes `$x`. What it returns is a question only the resolver can answer.
+  if (CALL_EXPRESSIONS.includes(right.type) && left.type === 'variable_name') {
+    ctx.assignTo = { off: right.startIndex, name: left.text };
+  }
 
   const type = newlyCreatedType(right);
   if (!type) return;
@@ -753,6 +778,57 @@ function pushReturnTypeRef(ctx: Context, node: Node): void {
   });
 }
 
+/** `@param Type $name` lines of a docblock, as a map keyed by `$name`. */
+function docParamTypes(doc: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!doc) return out;
+  for (const match of doc.matchAll(/@param\s+([^\s*]+)\s+(\$[A-Za-z_][\w]*)/g)) {
+    const type = singleNominalType(match[1]!);
+    if (type) out.set(match[2]!, type);
+  }
+  return out;
+}
+
+/** One nominal type, or null for a union, a nullable pair, or a builtin. */
+function singleNominalType(written: string): string | null {
+  const arms = written.replace(/\[\]$/, '').split('|').filter((a) => a.toLowerCase() !== 'null');
+  if (arms.length !== 1) return null;
+  const type = stripNullable(arms[0]!);
+  if (!type || !/^[\\\w]+$/.test(type) || NON_NOMINAL_TYPES.has(type.toLowerCase())) return null;
+  if (/^(self|static|parent|mixed|object|callable|resource|iterable|array)$/i.test(type)) return null;
+  return normaliseQualified(type);
+}
+
+/**
+ * `@return ParagonIE_Sodium_Core32_Int64` when no return type is declared.
+ *
+ * sodium_compat is written for PHP 5 and declares no return types at all, so the
+ * docblock is the only statement of what a method hands back -- and what it hands
+ * back is what types the local the call is assigned to. Same rule as `@var` on a
+ * property: a union or a nullable with more than one arm states nothing single.
+ */
+function pushDocReturnTypeRef(ctx: Context, doc: string | undefined, node: Node): void {
+  if (!doc) return;
+  const match = /@return\s+([^\s*]+)/.exec(doc);
+  if (!match) return;
+
+  const written = singleNominalType(match[1]!);
+  if (!written) return;
+
+  const pos = positionOf(node);
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: written.split('\\').pop()!,
+    receiver: null,
+    role: 'return-type',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(written.startsWith('\\') ? { qualified: normaliseQualified(written) } : {}),
+    meta: { fromDoc: true },
+  });
+}
+
 function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
   const doc = docOf(node, input).doc;
   const type = propertyType(node, doc);
@@ -834,7 +910,7 @@ function visitFunctionCall(node: Node, ctx: Context): void {
     col: pos.colStart,
     off: pos.offStart,
     ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
-    ...argumentMeta(node),
+    ...callMeta(node, ctx),
   });
 }
 
@@ -844,6 +920,13 @@ function visitMethodCall(node: Node, ctx: Context): void {
 
   const receiverNode = field(node, 'object') ?? field(node, 'scope');
   const pos = positionOf(nameNode);
+  // `$s0->addInt(1 << 20)->shiftRight(21)`: the receiver is another call, and
+  // what it returns is the only thing that says what this one is called on.
+  // Recorded as the offset of the inner call's own reference, which the resolver
+  // can join to once that reference has an answer.
+  const inner = receiverNode && CALL_EXPRESSIONS.includes(receiverNode.type)
+    ? field(receiverNode, 'name')
+    : null;
 
   ctx.addRef({
     scopeLocalId: ctx.scope,
@@ -853,7 +936,7 @@ function visitMethodCall(node: Node, ctx: Context): void {
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...argumentMeta(node),
+    ...callMeta(node, ctx, inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
   });
 }
 
@@ -944,6 +1027,28 @@ function visitInclude(node: Node, ctx: Context): void {
     line: positionOf(node).lineStart,
     kind: 'require',
   });
+}
+
+/**
+ * Everything a call site records: its arguments, and the local its result flows
+ * into.
+ *
+ * One `meta` object, built once. Spreading two of them into the same reference
+ * silently keeps the last -- which cost three argument counts, and with them
+ * three correct answers, before the labelled sample said so.
+ */
+function callMeta(
+  node: Node,
+  ctx: Context,
+  extra: Record<string, unknown> = {},
+): { meta: Record<string, unknown> } | Record<string, never> {
+  const args = argumentMeta(node).meta ?? {};
+  const pending = ctx.assignTo;
+  const assigns = pending && pending.off === node.startIndex ? { assigns: pending.name } : {};
+  if (pending && pending.off === node.startIndex) ctx.assignTo = null;
+
+  const meta = { ...args, ...assigns, ...extra };
+  return Object.keys(meta).length > 0 ? { meta } : {};
 }
 
 /**

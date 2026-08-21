@@ -457,3 +457,61 @@ class File {
     expect(r.refs.some((x) => x.name === 'go')).toBe(true);
   });
 });
+
+describe('docblocks as declarations', () => {
+  test('@param and @return type code that declares nothing', () => {
+    // sodium_compat is PHP 5 code: no parameter types, no return types, and
+    // every type in a docblock. Ignoring them leaves a whole subtree of
+    // WordPress untyped.
+    const r = run(`<?php
+class Math {
+  /**
+   * @param Int64 $start
+   * @param int $times
+   * @return Int64
+   */
+  public function twice($start, $times) { return $start; }
+
+  /** @return Int64|Int32 */
+  public function either() {}
+
+  /** @return $this */
+  public function self_ish() {}
+}
+`);
+    expect(r.bindings.find((b) => b.localName === '$start')?.targetQname).toBe('Int64');
+    // A builtin names no declaration to reach.
+    expect(r.bindings.find((b) => b.localName === '$times')?.targetQname).toBeNull();
+
+    const returns = r.refs.filter((x) => x.role === 'return-type');
+    expect(returns.map((x) => x.name)).toEqual(['Int64']);
+    // A union states nothing single, and `$this` is not a class name.
+    expect(returns).toHaveLength(1);
+  });
+
+  test('a call records the local it is assigned to, and a receiver that is a call', () => {
+    const r = run(`<?php
+function go($start) {
+  $carry = $start->shift();
+  return $carry->shift()->value();
+}
+`);
+    const shift = r.refs.filter((x) => x.name === 'shift');
+    expect(shift[0]?.meta?.assigns).toBe('$carry');
+
+    // The chained call points at the inner call's reference by offset, which is
+    // what the resolver joins to once that reference has an answer.
+    const value = r.refs.find((x) => x.name === 'value');
+    expect(value?.meta?.receiverRefOff).toBe(shift[1]?.off);
+  });
+
+  test('argument counts survive alongside the assignment it records', () => {
+    // Two `meta` objects spread into one reference silently keeps the last, and
+    // this is the test that would have caught it: three correct answers were
+    // lost to it before the labelled sample said so.
+    const r = run(`<?php $value = apply_filters('the_content', $content);`);
+    const ref = r.refs.find((x) => x.name === 'apply_filters');
+    expect(ref?.meta?.argc).toBe(2);
+    expect(ref?.meta?.assigns).toBe('$value');
+  });
+});

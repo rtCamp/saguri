@@ -35,6 +35,9 @@ const CLASS_LIKE: Record<string, string> = {
   enum_declaration: 'class',
 };
 
+/** Expressions whose value is whatever the thing they call returns. */
+const CALL_EXPRESSIONS = ['call_expression', 'new_expression'];
+
 class Context {
   readonly scopes: ExtractedScope[] = [];
   readonly symbols: ExtractedSymbol[] = [];
@@ -43,6 +46,10 @@ class Context {
   readonly imports: ExtractedImport[] = [];
   readonly stack: number[] = [];
   container: string | null = null;
+  /** The local an assignment's right-hand side flows into, by source offset:
+   *  `const seed = make()` types `seed` with whatever `make` returns, and only
+   *  the resolver knows what that is. */
+  assignTo: { off: number; name: string } | null = null;
   /** Scope of the enclosing class: where a field's type belongs, since `this.x`
    *  means the same thing in every method. */
   containerScope: number | null = null;
@@ -258,6 +265,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     meta: arityOf(node),
   });
 
+  pushReturnTypeRef(node, ctx);
   bindParameters(node, ctx);
   visitChildren(node, ctx, input);
   ctx.closeScope();
@@ -368,7 +376,12 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
     scopeLocalId: outer, kind: 'variable', name, qname: qualify(ctx.container, name), ...pos,
   });
 
-  // `const q = new Q()` and `const q: Q = make()` both state what `q` is.
+  // `const q = new Q()` and `const q: Q = make()` both state what `q` is; and
+  // `const seed = make()` states it too, once the resolver knows what `make`
+  // returns.
+  if (value?.type === 'call_expression' && !annotatedType(node)) {
+    ctx.assignTo = { off: value.startIndex, name };
+  }
   const stated = annotatedType(node) ?? newlyCreatedType(value);
   if (stated && ctx.scope !== null) {
     ctx.bindings.push({ scopeLocalId: ctx.scope, localName: name, targetQname: stated, kind: 'assign' });
@@ -455,6 +468,31 @@ function arityOf(node: Node): { arity: { min: number; max: number | null } } | R
   return { arity: { min: 0, max } };
 }
 
+/**
+ * `function make(): Seed` -- a declared return type, as a reference.
+ *
+ * A reference rather than a note in meta, so it resolves on the same ladder as
+ * everything else and produces a `returns` edge. It is also what lets a local
+ * assigned from a call be typed: `const seed = make(); seed.save()`.
+ */
+function pushReturnTypeRef(node: Node, ctx: Context): void {
+  const annotation = field(node, 'return_type');
+  const inner = annotation?.namedChildren[0] ?? null;
+  if (!inner || inner.type !== 'type_identifier') return;
+  if (NON_NOMINAL_TYPES.has(inner.text)) return;
+
+  const pos = positionOf(inner);
+  ctx.refs.push({
+    scopeLocalId: ctx.scope,
+    name: inner.text,
+    receiver: null,
+    role: 'return-type',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+  });
+}
+
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
@@ -493,8 +531,17 @@ function bindParameters(node: Node, ctx: Context): void {
  */
 function bindAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
-  const type = newlyCreatedType(field(node, 'right'));
-  if (!left || !type) return;
+  const right = field(node, 'right');
+  if (!left) return;
+
+  // `x = make()`: the call is visited next and records that its result becomes
+  // `x`. What it returns is a question only the resolver can answer.
+  if (right && right.type === 'call_expression' && left.type === 'identifier') {
+    ctx.assignTo = { off: right.startIndex, name: left.text };
+  }
+
+  const type = newlyCreatedType(right);
+  if (!type) return;
 
   if (left.type === 'identifier' && ctx.scope !== null) {
     ctx.bindings.push({ scopeLocalId: ctx.scope, localName: left.text, targetQname: type, kind: 'assign' });
@@ -555,6 +602,14 @@ function instanceofNarrowing(condition: Node | null): { name: string; type: stri
   return property ? { name: `this.${property}`, type: right.text } : null;
 }
 
+/** The callee of a call expression, whose reference carries its resolution. */
+function innerCallee(call: Node): Node | null {
+  const target = field(call, 'function') ?? field(call, 'constructor');
+  if (!target) return null;
+  if (target.type === 'member_expression') return field(target, 'property');
+  return target.type === 'identifier' ? target : null;
+}
+
 /** The property name in `this.x`, or null for anything else. */
 function thisPropertyName(node: Node): string | null {
   if (node.type !== 'member_expression') return null;
@@ -587,7 +642,14 @@ function visitCall(node: Node, ctx: Context): void {
   } else if (target.type === 'member_expression') {
     const property = field(target, 'property');
     const object = field(target, 'object');
-    if (property) push(ctx, property, property.text, object?.text ?? null, 'call');
+    // `fetch(url).then(...)`: the receiver is another call, and what that call
+    // returns is the only thing that says what this one is called on. Recorded
+    // as the offset of the inner call's own reference.
+    const inner = object && CALL_EXPRESSIONS.includes(object.type) ? innerCallee(object) : null;
+    if (property) {
+      push(ctx, property, property.text, object?.text ?? null, 'call',
+        inner ? { receiverRefOff: positionOf(inner).offStart } : {});
+    }
   }
   // Anything else (`(await x)()`, computed access) is dynamic; recording a
   // guess would be a false edge.
@@ -603,12 +665,28 @@ function visitNew(node: Node, ctx: Context): void {
   }
 }
 
-function push(ctx: Context, node: Node, name: string, receiver: string | null, role: 'call' | 'new'): void {
+function push(
+  ctx: Context,
+  node: Node,
+  name: string,
+  receiver: string | null,
+  role: 'call' | 'new',
+  extra: Record<string, unknown> = {},
+): void {
   const pos = positionOf(node);
+  const call = node.parent;
+  const args = argumentMeta(call).meta ?? {};
+  // The call expression itself is what an assignment's right-hand side is, and
+  // `push` is handed the callee -- so the offset compared here is the outer node's.
+  const pending = ctx.assignTo;
+  const assigns = call && pending && pending.off === call.startIndex ? { assigns: pending.name } : {};
+  if (Object.keys(assigns).length > 0) ctx.assignTo = null;
+
+  const meta = { ...args, ...assigns, ...extra };
   ctx.refs.push({
     scopeLocalId: ctx.scope, name, receiver, role,
     line: pos.lineStart, col: pos.colStart, off: pos.offStart,
-    ...argumentMeta(node.parent),
+    ...(Object.keys(meta).length > 0 ? { meta } : {}),
   });
 }
 
