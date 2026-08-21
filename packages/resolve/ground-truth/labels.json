@@ -248,6 +248,11 @@
       "at": "js/widget-literal.js:18:round",
       "expect": null,
       "why": "a call on `Math`, which no repository declares -- and the only `round` in the index is written 6 lines below it in this same file, which is all the same-file rung asks"
+    },
+    {
+      "at": "php/src/Globals.php:45:reset",
+      "expect": "App\\Globals\\Registry::reset",
+      "why": "the global's type is stated once, in registry(), and two classes here declare reset"
     }
   ]
 }

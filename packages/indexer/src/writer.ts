@@ -104,7 +104,11 @@ export class Writer {
          WHEN bindings.target_qname IS NULL              THEN excluded.target_qname
          WHEN excluded.target_qname IS NULL              THEN bindings.target_qname
          WHEN bindings.target_qname = excluded.target_qname THEN bindings.target_qname
-       END`,
+       END,
+       -- A global declaration and an assignment to the same name in one scope
+       -- merge into one row, and which came first in the source must not decide
+       -- what the row means: a name declared global here is a global.
+       kind = CASE WHEN 'global' IN (bindings.kind, excluded.kind) THEN 'global' ELSE bindings.kind END`,
     );
     this.#ownerOf = raw.prepare(`SELECT file_id FROM symbols WHERE id = ?`);
     this.#linkScope = raw.prepare(`UPDATE scopes SET symbol_id = ? WHERE id = ?`);

@@ -167,6 +167,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
     buildExternalModules(raw, options.moduleMap);
     followReexports(raw);
 
+    progress('globals');
+    typeGlobals(raw);
+
     progress('bindings');
     resolveBindings(raw);
     buildReceivers(raw);
@@ -419,6 +422,37 @@ const IN_REPO_BINDING = `(
   OR b.source_module NOT IN (SELECT module FROM _extmod)
   OR b.target_qname LIKE '%\\%' OR b.target_qname LIKE '%.%' OR b.target_qname LIKE '%/%'
 )`;
+
+/**
+ * What a global holds, from wherever the repository says so.
+ *
+ * `global $wp_styles;` states that the name is not a local and nothing more.
+ * WordPress states the type once, in `wp_styles()`:
+ * `global $wp_styles; ... $wp_styles = new WP_Styles();` -- one function out of
+ * the 88 that declare it. Carried across, `$wp_styles->reset()` in
+ * script-loader.php stops being one of six classes that declare `reset`.
+ *
+ * Only when the whole repository agrees on one type. Two different assignments
+ * and the global stays untyped, which is the same rule a local gets.
+ */
+function typeGlobals(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _globaltype`);
+  raw.exec(`
+    CREATE TEMP TABLE _globaltype AS
+    SELECT local_name AS name, MIN(target_qname) AS type
+      FROM bindings
+     WHERE kind = 'global' AND target_qname IS NOT NULL
+     GROUP BY local_name
+    HAVING count(DISTINCT target_qname) = 1
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _globaltype_name ON _globaltype(name)`);
+  raw.exec(`
+    UPDATE bindings
+       SET target_qname = (SELECT type FROM _globaltype WHERE name = bindings.local_name)
+     WHERE kind = 'global' AND target_qname IS NULL
+       AND local_name IN (SELECT name FROM _globaltype)
+  `);
+}
 
 function resolveBindings(raw: Raw): void {
   raw.exec(`
@@ -1352,7 +1386,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport',
+    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

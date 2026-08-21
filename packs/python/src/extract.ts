@@ -107,6 +107,9 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       break;
     case 'if_statement':
       return visitIf(node, ctx, input);
+    case 'global_statement':
+      bindGlobals(node, ctx);
+      break;
     default:
       break;
   }
@@ -338,7 +341,9 @@ function visitAssignment(node: Node, ctx: Context): void {
   if (!type) return;
 
   if (left.type === 'identifier') {
-    ctx.bindings.push({ scopeLocalId: scope, localName: left.text, targetQname: type, kind: 'assign' });
+    const target = scopeForAssignment(ctx, left.text);
+    if (target === null) return;
+    ctx.bindings.push({ scopeLocalId: target, localName: left.text, targetQname: type, kind: 'assign' });
     return;
   }
 
@@ -347,6 +352,21 @@ function visitAssignment(node: Node, ctx: Context): void {
     ctx.bindings.push({
       scopeLocalId: ctx.containerScope, localName: `self.${property}`, targetQname: type, kind: 'field',
     });
+  }
+}
+
+/**
+ * `global registry` says this name is not a local.
+ *
+ * It states no type by itself; the resolver carries one across from whichever
+ * function that also declares it global assigns a constructor to it.
+ */
+function bindGlobals(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  for (const child of node.namedChildren) {
+    if (child.type !== 'identifier') continue;
+    ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: null, kind: 'global' });
   }
 }
 
@@ -391,6 +411,24 @@ function isinstanceNarrowing(condition: Node | null): { name: string; type: stri
   if (subject.type === 'identifier') return { name: subject.text, type: type.text };
   const property = selfAttributeName(subject);
   return property ? { name: `self.${property}`, type: type.text } : null;
+}
+
+/**
+ * Which scope an assignment's type belongs to.
+ *
+ * Normally the scope it is written in. But a name declared global in an
+ * enclosing scope belongs to *that* scope -- otherwise the type lands on a block
+ * that no other function can see, and the one place the repository states what
+ * the global holds is the one place that cannot say so.
+ */
+function scopeForAssignment(ctx: Context, name: string): number | null {
+  for (let i = ctx.stack.length - 1; i >= 0; i--) {
+    const scope = ctx.stack[i]!;
+    if (ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global')) {
+      return scope;
+    }
+  }
+  return ctx.scope;
 }
 
 /** The attribute name in `self.x`, or null for anything else. */

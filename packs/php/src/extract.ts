@@ -192,6 +192,9 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       break;
     case 'if_statement':
       return visitIf(node, ctx, input);
+    case 'global_declaration':
+      bindGlobals(node, ctx);
+      break;
     case 'require_expression':
     case 'require_once_expression':
     case 'include_expression':
@@ -555,8 +558,9 @@ function bindAssignment(node: Node, ctx: Context): void {
   if (!type) return;
 
   if (left.type === 'variable_name') {
-    if (ctx.scope === null) return;
-    ctx.bindings.push({ scopeLocalId: ctx.scope, localName: left.text, targetQname: type, kind: 'assign' });
+    const scope = scopeForAssignment(ctx, left.text);
+    if (scope === null) return;
+    ctx.bindings.push({ scopeLocalId: scope, localName: left.text, targetQname: type, kind: 'assign' });
     return;
   }
 
@@ -572,6 +576,24 @@ function bindAssignment(node: Node, ctx: Context): void {
         kind: 'field',
       });
     }
+  }
+}
+
+/**
+ * `global $wp_styles;` says this name is not a local.
+ *
+ * On its own it states no type -- but somewhere in the repository a function
+ * that also declares it global assigns `new WP_Styles()` to it, and the resolver
+ * carries that across. `$wp_styles->reset()` in script-loader.php is one of six
+ * classes in WordPress core declaring `reset`, and the global is how you know
+ * which.
+ */
+function bindGlobals(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  for (const child of node.namedChildren) {
+    if (child.type !== 'variable_name') continue;
+    ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: null, kind: 'global' });
   }
 }
 
@@ -638,6 +660,24 @@ function receiverName(node: Node): string | null {
     if (object?.text === '$this' && name) return `$this->${name.text}`;
   }
   return null;
+}
+
+/**
+ * Which scope an assignment's type belongs to.
+ *
+ * Normally the scope it is written in. But a name declared global in an
+ * enclosing scope belongs to *that* scope -- otherwise the type lands on a block
+ * that no other function can see, and the one place the repository states what
+ * the global holds is the one place that cannot say so.
+ */
+function scopeForAssignment(ctx: Context, name: string): number | null {
+  for (let i = ctx.stack.length - 1; i >= 0; i--) {
+    const scope = ctx.stack[i]!;
+    if (ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global')) {
+      return scope;
+    }
+  }
+  return ctx.scope;
 }
 
 /** The class a `new` expression names, or null for anything less certain. */
