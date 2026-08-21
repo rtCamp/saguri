@@ -7,9 +7,17 @@ them over MCP. No embeddings, no vector database, no server.
 Targets PHP, JavaScript, TypeScript and Python, with deep WordPress and Frappe
 semantics. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
 
-**Status: M0–M7 complete.** Indexing, scope-aware resolution, WordPress and
+**Status: M0–M8 complete.** Indexing, scope-aware resolution, WordPress and
 Frappe packs, MCP, and the visualizer all work end to end against real
 repositories.
+
+Resolution is measured rather than asserted. Against 200 hand-labelled reference
+sites in WordPress core, scored at the confidence an agent would act on:
+**precision 100%, recall 99.2%, abstention 100%** — of the answers it gives,
+every one is right; of the answers it owed, it gives all but one; and it declines
+every time it should. 58.2% of all 155,532 references resolve confidently, the
+rest being language builtins, calls into dependencies, and a candidate list where
+the source genuinely does not say. `scripts/score-labels.ts` reproduces it.
 
 ## Install
 

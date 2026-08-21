@@ -96,7 +96,10 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   // what makes that impossible -- and reparsing WordPress core costs 3.5s, which
   // is not a price worth being wrong for.
   const signature = extractorSignature(languages);
-  const extractorsChanged = db.getMeta('extractor_signature') !== signature;
+  const stamped = db.getMeta('extractor_signature');
+  // A fresh index has nothing to invalidate, and saying "reparsed everything" on
+  // a first run is noise rather than news.
+  const extractorsChanged = stamped !== null && stamped !== signature;
   const full = options.full === true || extractorsChanged;
 
   const report: IndexReport = {
