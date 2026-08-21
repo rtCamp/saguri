@@ -434,6 +434,74 @@ function buildSymbolTable(raw: Raw): void {
 }
 
 /**
+ * An import of a barrel: a file that declares nothing and re-exports everything.
+ *
+ * `import { AuthError } from './backend'` where `backend/index.ts` is one line,
+ * `export * from './base'`. The name is not declared in the file the import
+ * names, so the pass above finds nothing, and before this the answer came from
+ * matching the bare name across the repository -- right when the name happened
+ * to be unique, and confidently wrong when it did not. 151 references in one
+ * repository were resolving that way.
+ *
+ * Two hops, because barrels nest: a package's `src/index.ts` re-exports
+ * `./backend`, whose own `index.ts` re-exports `./base`. Bounded rather than
+ * followed to exhaustion.
+ *
+ * Both shapes: a named re-export is a binding of that name in the barrel, and a
+ * star re-export names a module to look in. Python's `__init__.py` produces the
+ * first shape already, which is why that case worked before this existed.
+ */
+function followBarrels(raw: Raw): void {
+  for (let hop = 0; hop < 2; hop++) {
+    // `export { AuthError } from './base'` -- the barrel binds the name itself.
+    applyBindingPass(raw, `
+      SELECT b.rowid AS rid, MIN(re.target_symbol) AS sym
+        FROM bindings b
+        JOIN _modfile m  ON m.rid = b.rowid
+        JOIN scopes bsc  ON bsc.file_id = m.file_id AND bsc.kind = 'file'
+        JOIN bindings re ON re.scope_id = bsc.id
+                        AND re.local_name = COALESCE(b.target_qname, b.local_name)
+                        AND re.target_symbol IS NOT NULL
+       WHERE b.target_symbol IS NULL
+       GROUP BY b.rowid
+    `);
+
+    // `export * from './base'` -- the barrel names a module, and the symbol is
+    // declared there.
+    applyBindingPass(raw, `
+      SELECT b.rowid AS rid, MIN(s.id) AS sym
+        FROM bindings b
+        JOIN _modfile m   ON m.rid = b.rowid
+        JOIN scopes bsc   ON bsc.file_id = m.file_id AND bsc.kind = 'file'
+        JOIN bindings star ON star.scope_id = bsc.id AND star.local_name LIKE '*%'
+        JOIN _modfile sm  ON sm.rid = star.rowid
+        JOIN symbols s    ON s.file_id = sm.file_id
+                         AND s.name = COALESCE(b.target_qname, b.local_name)
+       WHERE b.target_symbol IS NULL
+       GROUP BY b.rowid
+    `);
+
+    // A star pointing at another barrel: `src/index.ts` re-exports `./core`,
+    // whose own index re-exports `./error`. Two levels of indirection is the
+    // ordinary shape of a package, not an edge case.
+    applyBindingPass(raw, `
+      SELECT b.rowid AS rid, MIN(re.target_symbol) AS sym
+        FROM bindings b
+        JOIN _modfile m    ON m.rid = b.rowid
+        JOIN scopes bsc    ON bsc.file_id = m.file_id AND bsc.kind = 'file'
+        JOIN bindings star ON star.scope_id = bsc.id AND star.local_name LIKE '*%'
+        JOIN _modfile sm   ON sm.rid = star.rowid
+        JOIN scopes ssc    ON ssc.file_id = sm.file_id AND ssc.kind = 'file'
+        JOIN bindings re   ON re.scope_id = ssc.id
+                          AND re.local_name = COALESCE(b.target_qname, b.local_name)
+                          AND re.target_symbol IS NOT NULL
+       WHERE b.target_symbol IS NULL
+       GROUP BY b.rowid
+    `);
+  }
+}
+
+/**
  * The file each import binding's specifier names.
  *
  * Recorded before binding resolution, so a name can be looked up *in the module
@@ -549,6 +617,8 @@ function resolveBindings(raw: Raw): void {
      WHERE b.target_symbol IS NULL
      GROUP BY b.rowid
   `);
+
+  followBarrels(raw);
 
   raw.exec(`
     UPDATE bindings SET target_symbol = (

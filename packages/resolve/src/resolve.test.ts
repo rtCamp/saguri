@@ -762,11 +762,11 @@ describe('an import names a file, not just a name', () => {
     expect(target?.confidence).toBe(0.95);
   });
 
-  test('a barrel that re-exports abstains rather than guessing', async () => {
-    // `import { AuthError } from './backend/index.js'` where index.ts only
-    // re-exports: the name is not declared in the file the import names, so the
-    // repository-wide name passes would answer with an unrelated package's
-    // class. `export *` is not modelled, so the honest answer is silence.
+  test('a barrel is followed to the file that declares the name', async () => {
+    // `import { AuthError } from './backend'` where index.ts only re-exports.
+    // The name is not declared in the file the import names, and matching the
+    // bare name across the repository answered with an unrelated directory's
+    // class. Barrels are how every modern TypeScript package presents itself.
     const { db } = await build({
       'src/backend/base.ts': `export class AuthError extends Error {}`,
       'src/backend/index.ts': `export * from './base';`,
@@ -782,8 +782,27 @@ describe('an import names a file, not just a name', () => {
           WHERE r.name = 'AuthError' AND r.role = 'new'`,
       )
       .get();
-    // Not src/other/AuthError.ts, which is what matching the bare name found.
-    expect(call?.path).not.toBe('src/other/AuthError.ts');
-    expect(call?.confidence).toBeLessThan(0.5);
+    expect(call?.path).toBe('src/backend/base.ts');
+    expect(call?.confidence).toBe(0.95);
+  });
+
+  test('a named re-export is followed, and a nested barrel is followed twice', async () => {
+    const { db } = await build({
+      'src/core/error.ts': `export class AuthError extends Error {}`,
+      'src/core/index.ts': `export { AuthError } from './error';`,
+      'src/index.ts': `export * from './core';`,
+      'src/other/AuthError.ts': `export class AuthError extends Error {}`,
+      'app.ts': `import { AuthError } from './src';\nexport function boom() { throw new AuthError(); }`,
+    });
+
+    const call = db.db
+      .query<{ path: string | null; confidence: number }, []>(
+        `SELECT f.path, r.confidence FROM refs r
+           LEFT JOIN symbols s ON s.id = r.resolved_symbol
+           LEFT JOIN files f   ON f.id = s.file_id
+          WHERE r.name = 'AuthError' AND r.role = 'new'`,
+      )
+      .get();
+    expect(call?.path).toBe('src/core/error.ts');
   });
 });

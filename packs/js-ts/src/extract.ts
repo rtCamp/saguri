@@ -111,6 +111,9 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'import_statement':
       visitImport(node, ctx);
       break;
+    case 'export_statement':
+      visitReexport(node, ctx);
+      break;
     case 'class_declaration':
     case 'abstract_class_declaration':
     case 'interface_declaration':
@@ -193,6 +196,49 @@ function visitImport(node: Node, ctx: Context): void {
         });
       }
     }
+  }
+}
+
+/**
+ * `export * from './base'` and `export { a, b as c } from './x'`.
+ *
+ * A barrel file declares nothing and exports everything, and it is how every
+ * modern TypeScript package presents itself: `import { AuthError } from
+ * './backend'` names a file whose only content is re-exports. Recorded as import
+ * bindings so the resolver can follow the hop -- the same shape Python's
+ * `__init__.py` already produced, which is why that case worked and this one did
+ * not.
+ *
+ * A star export has no name to bind, so the module goes in the binding's *name*:
+ * one row per re-exported module, since (scope, name) is unique and a file may
+ * re-export several.
+ */
+function visitReexport(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+
+  const source = field(node, 'source');
+  const specifier = source?.namedChildren.find((c) => c.type === 'string_fragment')?.text;
+  // `export const x = 1` has no source: a declaration, handled elsewhere.
+  if (!specifier) return;
+
+  const from = { sourceModule: specifier, kind: 'import' as const };
+  const clause = node.namedChildren.find((c) => c.type === 'export_clause');
+  if (!clause) {
+    ctx.bindings.push({ scopeLocalId: scope, localName: `*${specifier}`, targetQname: null, ...from });
+    return;
+  }
+
+  for (const spec of clause.namedChildren) {
+    if (spec.type !== 'export_specifier') continue;
+    const [name, alias] = spec.namedChildren.filter((c) => c.type === 'identifier' || c.type === 'string');
+    if (!name) continue;
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: (alias ?? name).text,
+      targetQname: name.text,
+      ...from,
+    });
   }
 }
 
