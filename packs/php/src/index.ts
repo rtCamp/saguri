@@ -6,6 +6,7 @@ import { definePack } from '@saguri/registry';
 import grammarPath from '../../../grammars/tree-sitter-php.wasm' with { type: 'file' };
 
 import { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';
+import { PHP_INTERNAL } from './builtins.generated.ts';
 import { composerModuleMap } from './composer.ts';
 import { extractPhp } from './extract.ts';
 
@@ -19,7 +20,10 @@ export default definePack({
       extensions: ['.php', '.php5', '.php7', '.phtml', '.inc'],
       grammarPath,
       extract: extractPhp,
-      builtins: PHP_BUILTINS,
+      // The hand-written list first, then everything the interpreter itself
+      // reports. Both, because the curated one carries names the interpreter on
+      // one machine may not have compiled in.
+      builtins: [...PHP_BUILTINS, ...PHP_INTERNAL],
       globals: PHP_GLOBALS,
     },
   ],
@@ -28,3 +32,4 @@ export default definePack({
 
 export { extractPhp } from './extract.ts';
 export { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';
+export { PHP_INTERNAL } from './builtins.generated.ts';
