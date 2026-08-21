@@ -1,10 +1,12 @@
 import { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS, type EdgeKind, type SymbolKind } from './kinds.ts';
-import type { LanguagePack, Pack } from './pack.ts';
+import type { LanguagePack, ModuleMapping, Pack } from './pack.ts';
 
 export { definePack } from './pack.ts';
 export { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS } from './kinds.ts';
 export type { EdgeKind, SymbolKind } from './kinds.ts';
-export type { Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack, PackVocabulary, PassResult } from './pack.ts';
+export type {
+  Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack, PackVocabulary, PassResult, ModuleMapping,
+} from './pack.ts';
 
 /**
  * The static pack registry.
@@ -82,6 +84,25 @@ export class Registry {
 
   symbolKinds(): readonly SymbolKind[] {
     return [...this.#symbolKinds.values()];
+  }
+
+  /**
+   * First-party module prefixes, gathered from every resolver pack.
+   *
+   * Each pack reads the repository's own configuration -- composer.json,
+   * tsconfig.json -- so an aliased first-party import stops looking like a
+   * dependency. A pack that cannot read its config file contributes nothing
+   * rather than failing the index.
+   */
+  async moduleMap(root: string): Promise<ModuleMapping[]> {
+    const out: ModuleMapping[] = [];
+    for (const pack of this.packs()) {
+      for (const resolver of pack.resolvers ?? []) {
+        if (!resolver.moduleMap) continue;
+        out.push(...(await resolver.moduleMap(root)));
+      }
+    }
+    return out;
   }
 
   /**

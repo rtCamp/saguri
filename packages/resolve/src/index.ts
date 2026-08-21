@@ -59,6 +59,15 @@ export interface ResolveOptions {
    * literal further down the same file.
    */
   globals?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * First-party module prefixes, from `Registry.moduleMap(root)`: composer.json's
+   * psr-4 map, tsconfig's path aliases.
+   *
+   * Without them, `@/lib/util` and `App\Models\User` name no directory in the
+   * index and read as dependencies -- which takes real first-party references
+   * off the ladder.
+   */
+  moduleMap?: readonly { readonly prefix: string; readonly directory: string }[];
   onProgress?: (phase: string) => void;
 }
 
@@ -154,7 +163,8 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     // Must precede binding resolution: it decides which import specifiers may
     // be satisfied by a repository symbol at all.
-    buildExternalModules(raw);
+    buildExternalModules(raw, options.moduleMap);
+    followReexports(raw);
 
     progress('bindings');
     resolveBindings(raw);
@@ -844,7 +854,10 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
  * top-level directory or module in the index is first-party, whatever syntax
  * imported it.
  */
-function buildExternalModules(raw: Raw): void {
+function buildExternalModules(
+  raw: Raw,
+  moduleMap: readonly { readonly prefix: string; readonly directory: string }[] | undefined,
+): void {
   const head = (module: string) => module.split(/[./\\]/)[0] ?? module;
 
   const own = new Set<string>();
@@ -853,6 +866,19 @@ function buildExternalModules(raw: Raw): void {
     // A top-level file contributes its module name; a directory contributes its own.
     own.add(first.includes('.') ? first.slice(0, first.lastIndexOf('.')) : first);
   }
+
+  // A prefix the repository's own configuration maps to a directory is
+  // first-party by declaration, whatever its leading segment looks like: `@/`
+  // and `App\` name no directory, and the file tree test alone calls both
+  // dependencies.
+  const mapped = (module: string): string | null => {
+    for (const entry of moduleMap ?? []) {
+      if (entry.prefix && module.startsWith(entry.prefix)) {
+        return `${entry.directory}${module.slice(entry.prefix.length)}`;
+      }
+    }
+    return null;
+  };
 
   raw.exec(`DROP TABLE IF EXISTS _extmod`);
   raw.exec(`CREATE TEMP TABLE _extmod (module TEXT PRIMARY KEY)`);
@@ -863,9 +889,113 @@ function buildExternalModules(raw: Raw): void {
     .all() as { m: string }[];
   for (const { m } of modules) {
     if (m.startsWith('.')) continue;
+    const rewritten = mapped(m);
+    if (rewritten !== null && (rewritten === '' || own.has(head(rewritten)))) continue;
     if (own.has(head(m))) continue;
     insert.run(m);
   }
+}
+
+/**
+ * An import of a first-party module that re-exports from a dependency.
+ *
+ * `from fastapi.testclient import TestClient` inside fastapi is first-party by
+ * every test there is -- and `fastapi/testclient.py` is one line,
+ * `from starlette.testclient import TestClient`. The definition is in starlette,
+ * the index does not hold it, and until now the reference sat in the unknown
+ * tier as though the resolver had fumbled it.
+ *
+ * The chase is one hop, and only through an import the *same name*: the module
+ * a specifier names is looked up as an actual indexed file, so a candidate path
+ * that guesses wrong simply matches nothing. Deeper chains stay unresolved
+ * rather than being followed on thinner evidence.
+ */
+function followReexports(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _reexport`);
+  raw.exec(`
+    CREATE TEMP TABLE _reexport (scope_id INTEGER NOT NULL, local_name TEXT NOT NULL, module TEXT NOT NULL,
+      PRIMARY KEY (scope_id, local_name))
+  `);
+
+  const paths = new Set<string>();
+  for (const row of raw.prepare(`SELECT path FROM files`).all() as { path: string }[]) paths.add(row.path);
+
+  // Candidate files for a specifier. Only exact hits against the index count,
+  // so an extension this list does not know about costs a missed hop, never a
+  // wrong one.
+  const EXTENSIONS = ['.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.php'];
+  const fileFor = (module: string, from: string): string | null => {
+    const base = module.startsWith('.')
+      ? resolveRelative(from, module)
+      : module.replace(/\./g, '/').replace(/\\/g, '/');
+    if (base === null) return null;
+
+    const stem = base.replace(/\.[a-z]+$/i, '');
+    const candidates = [base, ...EXTENSIONS.flatMap((e) => [`${stem}${e}`, `${stem}/__init__${e}`, `${stem}/index${e}`])];
+    for (const candidate of candidates) if (paths.has(candidate)) return candidate;
+    return null;
+  };
+
+  const rows = raw
+    .prepare(
+      `SELECT b.rowid AS rid, b.scope_id AS scope_id, b.local_name AS local_name,
+              b.source_module AS module, f.path AS path
+         FROM bindings b
+         JOIN scopes sc ON sc.id = b.scope_id
+         JOIN files f   ON f.id = sc.file_id
+        WHERE b.source_module IS NOT NULL
+          AND b.target_symbol IS NULL
+          AND b.kind IN ('import','use')
+          AND b.source_module NOT IN (SELECT module FROM _extmod)`,
+    )
+    .all() as { rid: number; scope_id: number; local_name: string; module: string; path: string }[];
+
+  const lookup = raw.prepare(
+    `SELECT b.source_module AS module
+       FROM bindings b
+       JOIN scopes sc ON sc.id = b.scope_id
+       JOIN files f   ON f.id = sc.file_id
+      WHERE f.path = ? AND b.local_name = ? AND b.kind IN ('import','use')
+        AND b.source_module IN (SELECT module FROM _extmod)
+      LIMIT 1`,
+  );
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _reexport (scope_id, local_name, module) VALUES (?, ?, ?)`);
+
+  for (const row of rows) {
+    const file = fileFor(row.module, row.path);
+    if (file === null || file === row.path) continue;
+    const hop = lookup.get(file, row.local_name) as { module: string } | null;
+    if (hop) insert.run(row.scope_id, row.local_name, hop.module);
+  }
+}
+
+/**
+ * `from .models import User` in `pkg/service.py` means `pkg/models`.
+ *
+ * Python writes depth as leading dots and JavaScript as `./` and `../`, and the
+ * two are told apart by what follows the dots: a separator, or a name.
+ */
+function resolveRelative(from: string, specifier: string): string | null {
+  const segments = from.split('/');
+  segments.pop();
+
+  const dots = /^\.+/.exec(specifier)?.[0].length ?? 0;
+  if (dots === 0) return null;
+  let rest = specifier.slice(dots);
+
+  if (rest.startsWith('/')) {
+    // `./x`, `../../x`: one level up per dot beyond the first pair.
+    let up = dots - 1;
+    rest = rest.slice(1);
+    while (rest.startsWith('../')) { up += 1; rest = rest.slice(3); }
+    for (let i = 0; i < up; i++) segments.pop();
+  } else {
+    // `.client`, `..pkg.mod`: one level up per dot beyond the first.
+    for (let i = 1; i < dots; i++) segments.pop();
+    rest = rest.replace(/\./g, '/');
+  }
+
+  return [...segments, rest].filter((s) => s !== '').join('/');
 }
 
 /**
@@ -885,14 +1015,19 @@ function buildExternalModules(raw: Raw): void {
 function markExternal(raw: Raw): number {
   raw.exec(`
     UPDATE refs SET meta = json_set(meta, '$.external', (
-      SELECT b.source_module
+      SELECT COALESCE(
+               (SELECT x.module FROM _reexport x
+                 WHERE x.scope_id = b.scope_id AND x.local_name = b.local_name),
+               b.source_module)
         FROM _chain c
         JOIN bindings b ON b.scope_id = c.scope_id
                        AND b.local_name = COALESCE(refs.receiver, refs.name)
        WHERE c.ref_id = refs.id
          AND b.kind IN ('import','use')
          AND b.target_symbol IS NULL
-         AND b.source_module IN (SELECT module FROM _extmod)
+         AND (b.source_module IN (SELECT module FROM _extmod)
+              OR EXISTS (SELECT 1 FROM _reexport x
+                          WHERE x.scope_id = b.scope_id AND x.local_name = b.local_name))
        ORDER BY c.depth LIMIT 1
     ))
     WHERE resolved_symbol IS NULL
@@ -904,7 +1039,9 @@ function markExternal(raw: Raw): number {
          WHERE c.ref_id = refs.id
            AND b.kind IN ('import','use')
            AND b.target_symbol IS NULL
-           AND b.source_module IN (SELECT module FROM _extmod)
+           AND (b.source_module IN (SELECT module FROM _extmod)
+                OR EXISTS (SELECT 1 FROM _reexport x
+                            WHERE x.scope_id = b.scope_id AND x.local_name = b.local_name))
       )
   `);
   return count(raw, `SELECT count(*) c FROM refs WHERE json_extract(meta, '$.external') IS NOT NULL`);
@@ -1178,7 +1315,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime',
+    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

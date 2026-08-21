@@ -48,12 +48,33 @@ export interface LanguagePack {
   readonly globals?: readonly string[];
 }
 
-/** M2: contributes binding sources -- PSR-4 from composer.json, tsconfig paths,
- *  Frappe app layouts. Prototype hardcodes resolution per file extension inside the
- *  parser, so an extension can never supply one. */
+/**
+ * One first-party module prefix, as the repository's own configuration declares
+ * it: composer.json's `autoload.psr-4`, tsconfig's `compilerOptions.paths`.
+ */
+export interface ModuleMapping {
+  /** Prefix as an import specifier writes it: `App\\`, `@/`, `~/components/`. */
+  readonly prefix: string;
+  /** Repo-relative directory it names, e.g. `src/`. */
+  readonly directory: string;
+}
+
+/**
+ * Contributes binding sources: PSR-4 from composer.json, tsconfig paths.
+ *
+ * Prototype hardcodes resolution per file extension inside the parser, so an
+ * extension can never supply one -- and PHP `use Foo\Bar` therefore never
+ * resolves there at all.
+ *
+ * The capability is deliberately *data*, not a resolver function: a pack reads
+ * the repository's configuration and says which prefixes name first-party
+ * directories. Everything the resolver does with that -- deciding a specifier
+ * is not a dependency, finding the file a module names -- is then one
+ * implementation rather than one per language.
+ */
 export interface ResolverPack {
   readonly id: string;
-  readonly resolve?: unknown;
+  readonly moduleMap?: (root: string) => Promise<readonly ModuleMapping[]> | readonly ModuleMapping[];
 }
 
 /** Non-source inputs: Frappe `hooks.py` and DocType JSON, composer.json,

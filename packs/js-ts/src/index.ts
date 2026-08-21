@@ -6,6 +6,7 @@ import tsx from '../../../grammars/tree-sitter-tsx.wasm' with { type: 'file' };
 
 import { JS_BUILTINS, JS_GLOBALS } from './builtins.ts';
 import { extractJsTs } from './extract.ts';
+import { tsconfigModuleMap } from './tsconfig.ts';
 
 export default definePack({
   id: 'js-ts',
@@ -19,6 +20,7 @@ export default definePack({
     { id: 'typescript', extensions: ['.ts', '.mts', '.cts'], grammarPath: typescript, extract: extractJsTs, builtins: JS_BUILTINS, globals: JS_GLOBALS },
     { id: 'tsx', extensions: ['.tsx'], grammarPath: tsx, extract: extractJsTs, builtins: JS_BUILTINS, globals: JS_GLOBALS },
   ],
+  resolvers: [{ id: 'tsconfig', moduleMap: tsconfigModuleMap }],
 });
 
 export { extractJsTs } from './extract.ts';

@@ -6,6 +6,7 @@ import { definePack } from '@saguri/registry';
 import grammarPath from '../../../grammars/tree-sitter-php.wasm' with { type: 'file' };
 
 import { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';
+import { composerModuleMap } from './composer.ts';
 import { extractPhp } from './extract.ts';
 
 export default definePack({
@@ -22,6 +23,7 @@ export default definePack({
       globals: PHP_GLOBALS,
     },
   ],
+  resolvers: [{ id: 'composer', moduleMap: composerModuleMap }],
 });
 
 export { extractPhp } from './extract.ts';

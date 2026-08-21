@@ -30,7 +30,12 @@ const { labels } = (await Bun.file(labelsPath).json()) as { labels: Label[] };
 const db = GraphDb.open({ path: ':memory:', root });
 const registry = buildRegistry();
 await index({ root, db, registry });
-resolve({ db, interop: registry.languageInterop(), globals: registry.runtimeGlobals() });
+resolve({
+  db,
+  interop: registry.languageInterop(),
+  globals: registry.runtimeGlobals(),
+  moduleMap: await registry.moduleMap(root),
+});
 
 const score = scoreResolution(db, labels, { minConfidence });
 const pct = (n: number) => (Number.isNaN(n) ? '   n/a' : `${(n * 100).toFixed(1)}%`);

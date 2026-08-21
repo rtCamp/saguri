@@ -14,16 +14,22 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-async function build(files: Record<string, string>) {
+async function build(files: Record<string, string>, options: { configured?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'sgr-resolve-'));
   dirs.push(root);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   }
+  const registry = buildRegistry();
   const db = GraphDb.open({ path: ':memory:', root });
-  await index({ root, db, registry: buildRegistry() });
-  const report = resolve({ db });
+  await index({ root, db, registry });
+  // Most cases here test resolution in isolation. `configured` adds what the CLI
+  // passes: the repository's own module map, read by the packs.
+  const report = resolve({
+    db,
+    ...(options.configured ? { moduleMap: await registry.moduleMap(root) } : {}),
+  });
   return { db, root, report };
 }
 
@@ -458,5 +464,68 @@ function pick($tool) {
 
     const call = ref(db, 'read');
     expect(call?.confidence).toBe(0.9);
+  });
+});
+
+describe("what the repository says about its own layout", () => {
+  test('a tsconfig path alias is first-party, not a dependency', async () => {
+    // `@/lib/util` names no directory in the index, so the file-tree test calls
+    // it a dependency and takes the reference off the ladder -- losing a real
+    // first-party edge in most modern TypeScript repositories.
+    const files = {
+      'tsconfig.json': `{
+  // Comments and trailing commas are legal here and common.
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@/*": ["src/*"], },
+  },
+}`,
+      'src/lib/util.ts': `export function slugify(value: string) { return value; }`,
+      'src/app.ts': `import { slugify } from '@/lib/util';\nexport function run() { return slugify('x'); }`,
+    };
+
+    const blind = await build(files);
+    expect(ref(blind.db, 'slugify')?.resolved_symbol).toBeNull();
+    expect(JSON.parse(ref(blind.db, 'slugify')!.meta).external).toBe('@/lib/util');
+
+    const { db } = await build(files, { configured: true });
+    const call = ref(db, 'slugify');
+    expect(call?.confidence).toBe(0.95);
+    expect(edge(db, 'run', 'slugify')).toBeDefined();
+  });
+
+  test('a psr-4 namespace is first-party even though it names no directory', async () => {
+    const { db } = await build({
+      'composer.json': `{"autoload": {"psr-4": {"App\\\\": "src/"}}}`,
+      'src/Models/User.php': `<?php\nnamespace App\\Models;\nclass User { public function save() {} }`,
+      'src/run.php': `<?php\nnamespace App;\nuse App\\Models\\User;\nfunction go() { $u = new User(); $u->save(); }`,
+    }, { configured: true });
+
+    expect(ref(db, 'save')?.confidence).toBe(0.9);
+    expect(edge(db, 'App\\go', 'App\\Models\\User::save')).toBeDefined();
+  });
+
+  test('a first-party module that re-exports from a dependency answers with the dependency', async () => {
+    // fastapi's own `fastapi/testclient.py` is one line:
+    // `from starlette.testclient import TestClient`. Every test says the import
+    // is first-party, and the definition is still in starlette -- so the honest
+    // answer is "starlette", not "unknown".
+    const { db } = await build({
+      'app/client.py': `from starlette.testclient import TestClient\n`,
+      'app/main.py': `from app.client import TestClient\n\n\ndef check():\n    return TestClient()\n`,
+    });
+
+    const call = ref(db, 'TestClient');
+    expect(call?.resolved_symbol).toBeNull();
+    expect(JSON.parse(call!.meta).external).toBe('starlette.testclient');
+  });
+
+  test('a relative re-export is followed the same way', async () => {
+    const { db } = await build({
+      'pkg/client.py': `from requests import Session\n`,
+      'pkg/main.py': `from .client import Session\n\n\ndef go():\n    return Session()\n`,
+    });
+
+    expect(JSON.parse(ref(db, 'Session')!.meta).external).toBe('requests');
   });
 });
