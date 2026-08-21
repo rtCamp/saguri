@@ -43,6 +43,9 @@ class Context {
   readonly imports: ExtractedImport[] = [];
   readonly stack: number[] = [];
   container: string | null = null;
+  /** Scope of the enclosing class: where a field's type belongs, since `this.x`
+   *  means the same thing in every method. */
+  containerScope: number | null = null;
   anonymousCount = 0;
   #next = 0;
 
@@ -123,6 +126,11 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'function_expression':
     case 'function':
       return visitAnonymous(node, ctx, input);
+    case 'assignment_expression':
+      bindAssignment(node, ctx);
+      break;
+    case 'if_statement':
+      return visitIf(node, ctx, input);
     case 'call_expression':
       visitCall(node, ctx);
       break;
@@ -182,9 +190,11 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   const outer = ctx.scope;
   const pos = positionOf(node);
   const previous = ctx.container;
+  const previousScope = ctx.containerScope;
   ctx.container = qualify(null, name);
 
   const opened = ctx.openScope('class', name, node);
+  ctx.containerScope = opened;
   ctx.symbols.push({
     scopeLocalId: outer,
     kind: CLASS_LIKE[node.type] ?? 'class',
@@ -217,6 +227,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   visitChildren(node, ctx, input);
   ctx.closeScope();
   ctx.container = previous;
+  ctx.containerScope = previousScope;
 }
 
 function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
@@ -302,12 +313,31 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.symbols.push({
     scopeLocalId: outer, kind: 'variable', name, qname: qualify(ctx.container, name), ...pos,
   });
+
+  // `const q = new Q()` and `const q: Q = make()` both state what `q` is.
+  const stated = annotatedType(node) ?? newlyCreatedType(value);
+  if (stated && ctx.scope !== null) {
+    ctx.bindings.push({ scopeLocalId: ctx.scope, localName: name, targetQname: stated, kind: 'assign' });
+  }
+
   if (value) visitChildren(value, ctx, input);
 }
 
 function visitField(node: Node, ctx: Context, input: ExtractInput): void {
   const name = fieldText(node, 'name');
   if (!name) return;
+
+  // `private seed: Seed` and `seed = new Seed()` are the same statement of type.
+  const stated = annotatedType(node) ?? newlyCreatedType(field(node, 'value'));
+  if (stated && ctx.containerScope !== null) {
+    ctx.bindings.push({
+      scopeLocalId: ctx.containerScope,
+      localName: `this.${name}`,
+      targetQname: stated,
+      kind: 'field',
+    });
+  }
+
   ctx.symbols.push({
     scopeLocalId: ctx.scope,
     kind: 'property',
@@ -393,6 +423,103 @@ function bindParameters(node: Node, ctx: Context): void {
       kind: 'param',
     });
   }
+}
+
+/**
+ * `this.seed = new Seed()` and `const q = new Q()` -- types stated by assignment.
+ *
+ * The plan called attribute-chain receivers like `this.seed.save()` the largest
+ * defect class and put them in the ambiguous tier. A field assigned a `new` in
+ * the constructor states its type as plainly as a signature does, and the
+ * receiver is matched textually, so binding `this.seed` on the class scope is all
+ * it takes. Anything other than a `new` or an annotation names no class, and a
+ * guessed type is worse than none.
+ */
+function bindAssignment(node: Node, ctx: Context): void {
+  const left = field(node, 'left');
+  const type = newlyCreatedType(field(node, 'right'));
+  if (!left || !type) return;
+
+  if (left.type === 'identifier' && ctx.scope !== null) {
+    ctx.bindings.push({ scopeLocalId: ctx.scope, localName: left.text, targetQname: type, kind: 'assign' });
+    return;
+  }
+
+  // `this.x = new Foo()`, in whatever method it is written in: the field belongs
+  // to the class, not to the constructor.
+  const name = thisPropertyName(left);
+  if (name && ctx.containerScope !== null) {
+    ctx.bindings.push({
+      scopeLocalId: ctx.containerScope, localName: `this.${name}`, targetQname: type, kind: 'field',
+    });
+  }
+}
+
+/**
+ * `if (x instanceof Foo) { ... }` types `x` inside the body, and only there.
+ *
+ * The narrowed binding lives in a block scope over the consequence, so the
+ * nearest binding wins inside it and whatever the name means elsewhere is
+ * untouched.
+ */
+function visitIf(node: Node, ctx: Context, input: ExtractInput): void {
+  const body = field(node, 'consequence');
+  const narrowing = instanceofNarrowing(field(node, 'condition'));
+
+  for (const child of node.namedChildren) {
+    // By position: web-tree-sitter hands out a fresh wrapper per access, so the
+    // consequence node and the same child are never the same object.
+    const isBody = body !== null && child.startIndex === body.startIndex;
+    if (isBody && narrowing && ctx.scope !== null) {
+      ctx.openScope('block', null, child);
+      ctx.bindings.push({
+        scopeLocalId: ctx.scope!, localName: narrowing.name, targetQname: narrowing.type, kind: 'assign',
+      });
+      visitChildren(child, ctx, input);
+      ctx.closeScope();
+      continue;
+    }
+    visit(child, ctx, input);
+  }
+}
+
+function instanceofNarrowing(condition: Node | null): { name: string; type: string } | null {
+  let node = condition;
+  while (node && node.type === 'parenthesized_expression') node = node.namedChildren[0] ?? null;
+  if (!node || node.type !== 'binary_expression') return null;
+  if (field(node, 'operator')?.text !== 'instanceof') return null;
+
+  const left = field(node, 'left');
+  const right = field(node, 'right');
+  if (!left || !right) return null;
+  if (right.type !== 'identifier' && right.type !== 'type_identifier') return null;
+
+  if (left.type === 'identifier') return { name: left.text, type: right.text };
+  const property = thisPropertyName(left);
+  return property ? { name: `this.${property}`, type: right.text } : null;
+}
+
+/** The property name in `this.x`, or null for anything else. */
+function thisPropertyName(node: Node): string | null {
+  if (node.type !== 'member_expression') return null;
+  const object = field(node, 'object');
+  const property = field(node, 'property');
+  return object?.type === 'this' && property ? property.text : null;
+}
+
+/** The class a `new` expression names. */
+function newlyCreatedType(node: Node | null): string | null {
+  if (!node || node.type !== 'new_expression') return null;
+  const target = field(node, 'constructor') ?? node.namedChildren[0];
+  return target && target.type === 'identifier' ? target.text : null;
+}
+
+/** A nominal TypeScript annotation: `x: Seed`, never `x: string` or `x: A | B`. */
+function annotatedType(node: Node): string | null {
+  const annotation = field(node, 'type');
+  const inner = annotation?.namedChildren[0] ?? null;
+  if (!inner || inner.type !== 'type_identifier') return null;
+  return NON_NOMINAL_TYPES.has(inner.text) ? null : inner.text;
 }
 
 function visitCall(node: Node, ctx: Context): void {

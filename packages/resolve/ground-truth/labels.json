@@ -208,6 +208,31 @@
       "at": "php/src/Fields.php:83:read",
       "expect": "App\\Fields\\Writer::read",
       "why": "`instanceof` makes the type certain inside the guard, and the parameter has no type at all"
+    },
+    {
+      "at": "py/pkg/fields.py:23:save",
+      "expect": "Draft.save",
+      "why": "`self.draft = Draft()` in __init__ states the field's type, and it binds on the class so every method sees it"
+    },
+    {
+      "at": "py/pkg/fields.py:26:save",
+      "expect": "User.save",
+      "why": "an annotated attribute, `self.author: User`"
+    },
+    {
+      "at": "py/pkg/fields.py:31:save",
+      "expect": "Draft.save",
+      "why": "isinstance makes the type certain inside the guard; the parameter has none"
+    },
+    {
+      "at": "js/editor.js:21:save",
+      "expect": "Draft.save",
+      "why": "`this.draft = new Draft()` in the constructor states the field's type -- the plan's this.seed.save() case"
+    },
+    {
+      "at": "js/editor.js:27:save",
+      "expect": "Record.save",
+      "why": "instanceof makes the type certain inside the guard"
     }
   ]
 }

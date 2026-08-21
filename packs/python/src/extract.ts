@@ -30,6 +30,9 @@ class Context {
   readonly imports: ExtractedImport[] = [];
   readonly stack: number[] = [];
   container: string | null = null;
+  /** Scope of the enclosing class: where a field's type belongs, since
+   *  `self.dep` means the same thing in every method. */
+  containerScope: number | null = null;
   anonymousCount = 0;
   #next = 0;
 
@@ -102,6 +105,8 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'assignment':
       visitAssignment(node, ctx);
       break;
+    case 'if_statement':
+      return visitIf(node, ctx, input);
     default:
       break;
   }
@@ -165,9 +170,11 @@ function visitClass(node: Node, ctx: Context, input: ExtractInput): void {
   const outer = ctx.scope;
   const pos = positionOf(node);
   const previous = ctx.container;
+  const previousScope = ctx.containerScope;
   ctx.container = name;
 
   const opened = ctx.openScope('class', name, node);
+  ctx.containerScope = opened;
   ctx.symbols.push({
     scopeLocalId: outer, kind: 'class', name, qname: name,
     opensScopeLocalId: opened, ...pos,
@@ -188,6 +195,7 @@ function visitClass(node: Node, ctx: Context, input: ExtractInput): void {
   visitChildren(node, ctx, input);
   ctx.closeScope();
   ctx.container = previous;
+  ctx.containerScope = previousScope;
 }
 
 function visitFunction(node: Node, ctx: Context, input: ExtractInput): void {
@@ -308,20 +316,105 @@ function bindParameters(node: Node, ctx: Context): void {
   }
 }
 
+/**
+ * `x = SomeClass()`, `x: SomeClass = ...`, and `self.dep = Dep()`.
+ *
+ * The last one is the plan's largest named defect class: `self.dep.save()` was
+ * landing in the ambiguous tier for want of a type on the field. Assigned a
+ * constructor in `__init__`, the field states its type as plainly as an
+ * annotation does -- and it binds on the *class* scope, because `self.dep` means
+ * the same thing in every method.
+ *
+ * A capitalised callee is Python's only statement that a call constructs
+ * something. It is a convention rather than a rule, which is why nothing here
+ * reads a lowercase factory call as a type.
+ */
 function visitAssignment(node: Node, ctx: Context): void {
-  // `x = SomeClass()` teaches the resolver what `x` is.
   const left = field(node, 'left');
-  const right = field(node, 'right');
   const scope = ctx.scope;
-  if (!left || !right || scope === null || left.type !== 'identifier') return;
-  if (right.type !== 'call') return;
+  if (!left || scope === null) return;
 
-  const callee = field(right, 'function');
-  if (!callee || (callee.type !== 'identifier' && callee.type !== 'attribute')) return;
-  const typeName = callee.text.split('.').pop()!;
-  if (!/^[A-Z]/.test(typeName)) return;
+  const type = annotatedType(node) ?? constructedType(field(node, 'right'));
+  if (!type) return;
 
-  ctx.bindings.push({ scopeLocalId: scope, localName: left.text, targetQname: typeName, kind: 'alias' });
+  if (left.type === 'identifier') {
+    ctx.bindings.push({ scopeLocalId: scope, localName: left.text, targetQname: type, kind: 'assign' });
+    return;
+  }
+
+  const property = selfAttributeName(left);
+  if (property && ctx.containerScope !== null) {
+    ctx.bindings.push({
+      scopeLocalId: ctx.containerScope, localName: `self.${property}`, targetQname: type, kind: 'field',
+    });
+  }
+}
+
+/**
+ * `if isinstance(thing, Widget):` types `thing` inside the body, and only there.
+ *
+ * Python's equivalent of an `instanceof` guard, and the same reasoning: inside
+ * the block the type is certain, and outside it the parameter may have no type
+ * at all. The narrowed binding lives in a block scope over the consequence.
+ */
+function visitIf(node: Node, ctx: Context, input: ExtractInput): void {
+  const body = field(node, 'consequence');
+  const narrowing = isinstanceNarrowing(field(node, 'condition'));
+
+  for (const child of node.namedChildren) {
+    // By position: web-tree-sitter hands out a fresh wrapper per access, so the
+    // consequence node and the same child are never the same object.
+    const isBody = body !== null && child.startIndex === body.startIndex;
+    if (isBody && narrowing && ctx.scope !== null) {
+      ctx.openScope('block', null, child);
+      ctx.bindings.push({
+        scopeLocalId: ctx.scope!, localName: narrowing.name, targetQname: narrowing.type, kind: 'assign',
+      });
+      visitChildren(child, ctx, input);
+      ctx.closeScope();
+      continue;
+    }
+    visit(child, ctx, input);
+  }
+}
+
+function isinstanceNarrowing(condition: Node | null): { name: string; type: string } | null {
+  if (!condition || condition.type !== 'call') return null;
+  if (field(condition, 'function')?.text !== 'isinstance') return null;
+
+  const args = field(condition, 'arguments') ?? condition.namedChildren.find((c) => c.type === 'argument_list');
+  const [subject, type] = (args?.namedChildren ?? []).filter((c) => c.type !== 'comment');
+  // `isinstance(x, (A, B))` asserts one of several: nothing certain to bind.
+  if (!subject || !type || type.type !== 'identifier') return null;
+  if (!/^[A-Z]/.test(type.text)) return null;
+
+  if (subject.type === 'identifier') return { name: subject.text, type: type.text };
+  const property = selfAttributeName(subject);
+  return property ? { name: `self.${property}`, type: type.text } : null;
+}
+
+/** The attribute name in `self.x`, or null for anything else. */
+function selfAttributeName(node: Node): string | null {
+  if (node.type !== 'attribute') return null;
+  const [object, attribute] = node.namedChildren;
+  return object?.text === 'self' && attribute ? attribute.text : null;
+}
+
+/** The class a call constructs, by Python's capitalisation convention. */
+function constructedType(node: Node | null): string | null {
+  if (!node || node.type !== 'call') return null;
+  const callee = field(node, 'function');
+  if (!callee || (callee.type !== 'identifier' && callee.type !== 'attribute')) return null;
+  const name = callee.text.split('.').pop()!;
+  return /^[A-Z]/.test(name) ? name : null;
+}
+
+/** A nominal annotation: `x: Widget`, never `x: int` or `x: list[Widget]`. */
+function annotatedType(node: Node): string | null {
+  const annotation = field(node, 'type');
+  const inner = annotation?.namedChildren[0] ?? null;
+  if (!inner || inner.type !== 'identifier') return null;
+  return /^[A-Z]/.test(inner.text) ? inner.text : null;
 }
 
 function visitCall(node: Node, ctx: Context): void {
