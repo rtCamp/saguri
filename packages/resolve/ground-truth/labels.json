@@ -233,6 +233,21 @@
       "at": "js/editor.js:27:save",
       "expect": "Record.save",
       "why": "instanceof makes the type certain inside the guard"
+    },
+    {
+      "at": "js/widget-literal.js:6:removePlayer",
+      "expect": "removePlayer",
+      "why": "an object literal's method is a real declaration, and `this.removePlayer()` two lines below must reach it -- three of the WordPress sample's misses were this shape"
+    },
+    {
+      "at": "js/query.js:4:find",
+      "expect": null,
+      "why": "jQuery's find on a jQuery object; the only `find` in the index belongs to an object literal in another file, and proximity is the only evidence such a declaration carries"
+    },
+    {
+      "at": "js/widget-literal.js:18:round",
+      "expect": null,
+      "why": "a call on `Math`, which no repository declares -- and the only `round` in the index is written 6 lines below it in this same file, which is all the same-file rung asks"
     }
   ]
 }

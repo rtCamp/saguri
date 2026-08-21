@@ -50,6 +50,15 @@ export interface ResolveOptions {
    * registry's map is what lets TypeScript reach a JavaScript symbol.
    */
   interop?: ReadonlyMap<string, string>;
+  /**
+   * Language id -> receiver names belonging to the runtime or a ubiquitous
+   * external library, from `Registry.vocabularyByLanguage()`.
+   *
+   * A call on one of these is external, and saying so is the difference between
+   * `Math.round( x )` abstaining and reaching a `round:` written in an object
+   * literal further down the same file.
+   */
+  globals?: ReadonlyMap<string, ReadonlySet<string>>;
   onProgress?: (phase: string) => void;
 }
 
@@ -62,6 +71,8 @@ export interface ResolveReport {
   external: number;
   /** Member refs dropped because the receiver's type did not contain the member. */
   receiverExternal: number;
+  /** Member refs dropped because the receiver is a runtime or library global. */
+  runtimeReceiver: number;
   ambiguous: number;
   edges: number;
   byConfidence: Record<string, number>;
@@ -123,7 +134,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
   const report: ResolveReport = {
     filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0, external: 0,
-    receiverExternal: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
+    receiverExternal: 0, runtimeReceiver: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
   };
 
   db.transaction(() => {
@@ -181,6 +192,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
     // on a bare name and would happily ignore it.
     progress('typed receivers that missed');
     report.receiverExternal = markTypedReceiverMisses(raw);
+
+    progress('runtime receivers');
+    report.runtimeReceiver = markRuntimeReceivers(raw, options.globals);
 
     resolveByName(raw, progress);
 
@@ -344,18 +358,24 @@ function buildSymbolTable(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _sym`);
   raw.exec(`
     CREATE TEMP TABLE _sym AS
-    SELECT symbols.id, symbols.file_id, name, qname, lang, scope_id, fg.grp AS grp,
-           CASE kind
+    SELECT symbols.id, symbols.file_id, symbols.name, symbols.qname, symbols.lang,
+           symbols.scope_id, fg.grp AS grp,
+           CASE symbols.kind
              WHEN 'function'  THEN 'function'
              WHEN 'method'    THEN 'method'
              WHEN 'class'     THEN 'type'
              WHEN 'interface' THEN 'type'
              WHEN 'trait'     THEN 'type'
              ELSE 'member'
-           END AS klass
+           END AS klass,
+           -- A member of no named type: an object literal's method. Reachable
+           -- within its own file and nowhere else. See resolveByName.
+           CASE WHEN symbols.kind = 'method' AND COALESCE(sc.kind, 'file') != 'class'
+                THEN 1 ELSE 0 END AS filelocal
       FROM symbols
       JOIN _filegrp fg ON fg.file_id = symbols.file_id
-     WHERE kind != 'file'
+      LEFT JOIN scopes sc ON sc.id = symbols.scope_id
+     WHERE symbols.kind != 'file'
   `);
   raw.exec(`CREATE INDEX _sym_name ON _sym(name, klass, grp)`);
   raw.exec(`CREATE INDEX _sym_file ON _sym(file_id, name, klass)`);
@@ -677,9 +697,11 @@ function buildWorklist(raw: Raw): void {
       JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _target_files t ON r.file_id = t.file_id
      WHERE r.resolved_symbol IS NULL
-       -- Known to come from a dependency: neither the name passes nor the
-       -- ambiguous rung should offer a same-named local symbol for it.
+       -- Known to come from a dependency, or to be a call on the runtime:
+       -- neither the name passes nor the ambiguous rung should offer a
+       -- same-named local symbol for it.
        AND json_extract(r.meta, '$.external') IS NULL
+       AND json_extract(r.meta, '$.runtime') IS NULL
   `);
   raw.exec(`CREATE UNIQUE INDEX _want_ref ON _want(ref_id)`);
   raw.exec(`CREATE INDEX _want_name ON _want(name, klass)`);
@@ -732,6 +754,23 @@ const ARITY_OK = `
        AND (w.argc < a.mn OR (a.mx IS NOT NULL AND w.argc > a.mx))
   )`;
 
+/**
+ * A member of no named type is reachable in its own file, and nowhere else.
+ *
+ * The Backbone-era half of WordPress is object literals handed to
+ * `Backbone.View.extend()`, and their members are real declarations that
+ * `this.toggleNav()` two lines below must reach. But they have no type to key
+ * on, so *globally* they are noise: some literal in nav-menu.js declares
+ * `find:`, and `$( x ).find( '.item' )` in another file was reaching it at 0.60
+ * on the strength of being the only `find` in the repository. That is exactly
+ * the false-edge risk the plan predicted for jQuery and Backbone names.
+ *
+ * Proximity is the only evidence such a declaration carries, so it is the only
+ * evidence used. The same-file rungs already restrict by file; this restricts
+ * the global ones and the candidate list.
+ */
+const IN_REACH = `(s.filelocal = 0 OR s.file_id = w.file_id)`;
+
 function resolveByName(raw: Raw, progress: (phase: string) => void): void {
   buildWorklist(raw);
   buildArity(raw);
@@ -757,7 +796,8 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
    */
   const kindSanity = `
     NOT (w.klass = 'method'   AND s.klass = 'function')
-    AND NOT (w.klass = 'function' AND s.klass = 'method')`;
+    AND NOT (w.klass = 'function' AND s.klass = 'method')
+    AND ${IN_REACH}`;
 
   for (const pass of passes) {
     progress(pass.label);
@@ -936,6 +976,63 @@ function markTypedReceiverMisses(raw: Raw): number {
 }
 
 /**
+ * A call on the runtime, or on a library every repository has.
+ *
+ * `Math.round( x * sizer )` in image-edit.js was reaching a `round : function`
+ * written in an object literal 34 lines below it, because that was the only
+ * `round` in the file and the same-file rung asks nothing else. `Math` is not in
+ * the index and never will be, and the packs already say so: this is the same
+ * vocabulary the blind-spot tiers are built from, used one step earlier to stop
+ * a guess instead of to explain one afterwards.
+ *
+ * The *root* of the receiver decides it, so `$( root ).find()` and
+ * `window.mejs.players[p].pause()` are recognised as `$` and `window` rather
+ * than compared whole.
+ *
+ * A receiver with a stated type is left alone: JS_GLOBALS lists conventional
+ * local names like `e` and `res`, and a repository that declares a class and
+ * types a parameter with it has said something the vocabulary has not.
+ */
+function markRuntimeReceivers(
+  raw: Raw,
+  globals: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+): number {
+  if (!globals || globals.size === 0) return 0;
+
+  raw.exec(`DROP TABLE IF EXISTS _global`);
+  raw.exec(`CREATE TEMP TABLE _global (lang TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (lang, name))`);
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _global (lang, name) VALUES (?, ?)`);
+  for (const [lang, names] of globals) for (const name of names) insert.run(lang, name);
+
+  raw.exec(`DROP TABLE IF EXISTS _runtime`);
+  raw.exec(`
+    CREATE TEMP TABLE _runtime AS
+    SELECT r.id AS ref_id, g.name AS global
+      FROM refs r
+      JOIN files f ON f.id = r.file_id
+      JOIN _global g ON g.lang = f.lang
+                    AND g.name = CASE
+                      WHEN instr(r.receiver, '.') > 0 THEN substr(r.receiver, 1, instr(r.receiver, '.') - 1)
+                      WHEN instr(r.receiver, '(') > 0 THEN substr(r.receiver, 1, instr(r.receiver, '(') - 1)
+                      WHEN instr(r.receiver, '[') > 0 THEN substr(r.receiver, 1, instr(r.receiver, '[') - 1)
+                      ELSE r.receiver
+                    END
+     WHERE r.resolved_symbol IS NULL
+       AND r.receiver IS NOT NULL
+       AND r.file_id IN (SELECT file_id FROM _target_files)
+       AND json_extract(r.meta, '$.external') IS NULL
+       AND r.id NOT IN (SELECT ref_id FROM _recv WHERE target_qname IS NOT NULL)
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _runtime_ref ON _runtime(ref_id)`);
+  raw.exec(`
+    UPDATE refs SET meta = json_set(meta, '$.runtime',
+      (SELECT global FROM _runtime WHERE ref_id = refs.id))
+     WHERE id IN (SELECT ref_id FROM _runtime)
+  `);
+  return count(raw, `SELECT count(*) c FROM _runtime`);
+}
+
+/**
  * References to a name nothing in the index declares.
  *
  * There is a real difference between "no file here declares `speak`" and "seven
@@ -984,6 +1081,7 @@ function recordAmbiguous(raw: Raw): number {
            COUNT(*)     OVER (PARTITION BY w.ref_id) AS total
       FROM _want w
       JOIN _sym s ON s.name = w.name AND s.grp = w.grp
+     WHERE ${IN_REACH}
   `);
   raw.exec(`DELETE FROM _cand WHERE rn > ${MAX_AMBIGUOUS_CANDIDATES}`);
 
@@ -1080,7 +1178,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype', '_arity',
+    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

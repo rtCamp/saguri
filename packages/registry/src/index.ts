@@ -84,6 +84,23 @@ export class Registry {
     return [...this.#symbolKinds.values()];
   }
 
+  /**
+   * Per-language global receiver names, for the resolver.
+   *
+   * The same data as `vocabularyByLanguage`, narrowed to what resolution needs:
+   * a call on `Math` or `$` is external, and knowing that one step earlier stops
+   * a guess rather than explaining one afterwards.
+   */
+  runtimeGlobals(): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const pack of this.packs()) {
+      for (const language of pack.languages ?? []) {
+        out.set(language.id, new Set(language.globals ?? []));
+      }
+    }
+    return out;
+  }
+
   /** Per-language builtin and global names, for classifying unresolved refs. */
   vocabularyByLanguage(): Map<string, { builtins: Set<string>; globals: Set<string> }> {
     const out = new Map<string, { builtins: Set<string>; globals: Set<string> }>();

@@ -156,6 +156,9 @@ export async function run(argv: readonly string[]): Promise<number> {
               // Languages a pack ships together may resolve into each other;
               // unrelated languages that share a name may not.
               interop: registry.languageInterop(),
+              // A call on `Math` or `$` is external, and the packs already say
+              // which names those are.
+              globals: registry.runtimeGlobals(),
               ...(report.unchanged > 0 && changed && !flags.get('full')
                 ? { files: report.changedPaths }
                 : {}),

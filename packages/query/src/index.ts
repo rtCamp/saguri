@@ -534,10 +534,16 @@ export function classifyUnresolved(
   externalModule?: string | null,
   /** True when nothing in the index declares this name at all. */
   undeclared?: boolean | null,
+  /** The runtime or library global the resolver matched this receiver's root to. */
+  runtime?: string | null,
 ): RefClass {
   // Evidence beats vocabulary: an import statement naming the module is a fact
   // about this reference, while the builtin lists are a guess about the name.
   if (externalModule) return 'dependency';
+  // The resolver already matched the receiver's root against this vocabulary --
+  // `$( root ).find()` is a call on `$`, which comparing the receiver whole
+  // cannot see.
+  if (runtime) return 'global';
   const vocab = lang ? vocabulary.get(lang) : undefined;
   if (!vocab) return 'unknown';
   // A receiver decides the question on its own: `Math.round` is external
@@ -572,6 +578,7 @@ interface UnresolvedGroup {
   lang: string | null;
   module: string | null;
   undeclared: number | null;
+  runtime: string | null;
   n: number;
   example: string;
 }
@@ -589,10 +596,11 @@ function unresolvedGroups(db: GraphDb): UnresolvedGroup[] {
       `SELECT r.name, r.receiver, f.lang,
               json_extract(r.meta, '$.external') AS module,
               json_extract(r.meta, '$.undeclared') AS undeclared,
+              json_extract(r.meta, '$.runtime') AS runtime,
               count(*) AS n, min(f.path) AS example
          FROM refs r JOIN files f ON f.id = r.file_id
         WHERE r.resolved_symbol IS NULL
-        GROUP BY r.name, r.receiver, f.lang, module, undeclared
+        GROUP BY r.name, r.receiver, f.lang, module, undeclared, runtime
         ORDER BY n DESC, r.name`,
     )
     .all() as UnresolvedGroup[];
@@ -621,7 +629,7 @@ export function unresolvedBreakdown(db: GraphDb, vocabulary: Vocabulary): Unreso
   };
   for (const g of unresolvedGroups(db)) {
     out.total += g.n;
-    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared))] += g.n;
+    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared), g.runtime)] += g.n;
   }
   return out;
 }
@@ -673,7 +681,7 @@ export function blindSpots(
       receiver: g.receiver,
       lang: g.lang,
       module: g.module,
-      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared)),
+      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared), g.runtime),
       count: g.n,
       example: g.example,
     }))

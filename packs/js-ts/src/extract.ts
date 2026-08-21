@@ -116,7 +116,13 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'method_signature':
       return visitCallable(node, ctx, input);
     case 'variable_declarator':
-      visitVariable(node, ctx, input);
+      // Returns: visitVariable descends into the initialiser itself. Falling
+      // through to the generic descent visited it twice, which duplicated every
+      // ref inside `const x = f({ ... })` -- and, once object literals declared
+      // symbols, every symbol too.
+      return visitVariable(node, ctx, input);
+    case 'pair':
+      if (visitObjectMethod(node, ctx, input)) return;
       break;
     case 'public_field_definition':
     case 'property_signature':
@@ -257,6 +263,54 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.closeScope();
 }
 
+/**
+ * `removePlayer: function (t) { ... }` -- a method of an object literal.
+ *
+ * The whole Backbone-era half of WordPress is written this way: an object
+ * literal handed to `Backbone.View.extend()` or `_.extend()`, its members called
+ * as `this.removePlayer()`. Nothing here declared a symbol for them, so
+ * `this.toggleNav()` in media/views/frame/edit-attachments.js had no target 22
+ * lines from the declaration -- an extraction gap that read as a resolution
+ * failure. Three of the labelled sample's misses were this, and they are the
+ * shape of thousands.
+ *
+ * Recorded as a *method*: an object literal's member cannot be called without a
+ * receiver, which is what the kind check on the loose rungs needs to know.
+ *
+ * Returns true when it took ownership of the node, so the caller does not
+ * descend into it twice.
+ */
+function visitObjectMethod(node: Node, ctx: Context, input: ExtractInput): boolean {
+  const key = field(node, 'key');
+  const value = field(node, 'value');
+  if (!key || !value) return false;
+  if (!['arrow_function', 'function_expression', 'function'].includes(value.type)) return false;
+
+  const name = key.type === 'string'
+    ? key.namedChildren.find((c) => c.type === 'string_fragment')?.text
+    : key.text;
+  if (!name) return false;
+
+  const outer = ctx.scope;
+  const opened = ctx.openScope('function', name, value);
+  ctx.symbols.push({
+    scopeLocalId: outer,
+    kind: 'method',
+    name,
+    qname: qualify(ctx.container, name),
+    opensScopeLocalId: opened,
+    ...positionOf(node),
+    ...docOf(node, input),
+    ...inlineOf(value, input),
+    meta: arityOf(value),
+  });
+
+  bindParameters(value, ctx);
+  visitChildren(value, ctx, input);
+  ctx.closeScope();
+  return true;
+}
+
 function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
   // Named by its declarator when there is one: `const handler = () => {}`.
   const parent = node.parent;
@@ -320,7 +374,9 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
     ctx.bindings.push({ scopeLocalId: ctx.scope, localName: name, targetQname: stated, kind: 'assign' });
   }
 
-  if (value) visitChildren(value, ctx, input);
+  // `visit`, not `visitChildren`: the initialiser itself may be the node that
+  // matters -- `new User()` is a reference, and descending past it loses it.
+  if (value) visit(value, ctx, input);
 }
 
 function visitField(node: Node, ctx: Context, input: ExtractInput): void {

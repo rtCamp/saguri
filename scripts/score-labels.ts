@@ -28,8 +28,9 @@ const minConfidence = minAt >= 0 ? Number(args[minAt + 1]) : 0.5;
 const { labels } = (await Bun.file(labelsPath).json()) as { labels: Label[] };
 
 const db = GraphDb.open({ path: ':memory:', root });
-await index({ root, db, registry: buildRegistry() });
-resolve({ db, interop: buildRegistry().languageInterop() });
+const registry = buildRegistry();
+await index({ root, db, registry });
+resolve({ db, interop: registry.languageInterop(), globals: registry.runtimeGlobals() });
 
 const score = scoreResolution(db, labels, { minConfidence });
 const pct = (n: number) => (Number.isNaN(n) ? '   n/a' : `${(n * 100).toFixed(1)}%`);

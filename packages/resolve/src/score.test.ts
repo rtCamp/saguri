@@ -17,7 +17,7 @@ async function scoreFixtures(options: { minConfidence?: number } = {}) {
   const registry = buildRegistry();
   await index({ root: FIXTURES, db, registry });
   // Mirrors what the CLI does, so the score measures the shipped configuration.
-  resolve({ db, interop: registry.languageInterop() });
+  resolve({ db, interop: registry.languageInterop(), globals: registry.runtimeGlobals() });
   const score = scoreResolution(db, labels, options);
   db.close();
   return { score, labels };
