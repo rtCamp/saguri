@@ -266,7 +266,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   // a scope no symbol owns, and the edges vanish.
   pushBaseRefs(node, ctx);
   // Bind `self`/`static` so M2 can resolve them without a special case.
-  bindSelf(ctx, qname);
+  bindSelf(ctx, qname, node);
   visitChildren(node, ctx, input);
   ctx.closeScope();
   ctx.container = previousContainer;
@@ -313,11 +313,28 @@ function pushBaseRefs(node: Node, ctx: Context): void {
   }
 }
 
-function bindSelf(ctx: Context, qname: string): void {
+/**
+ * `self`, `static`, `$this` -- and `parent`, when there is a base class.
+ *
+ * `parent::run()` is as precisely typed as `$this->run()` and was resolving by
+ * bare name, which on WordPress core means the first `run` the ladder finds.
+ */
+function bindSelf(ctx: Context, qname: string, node: Node): void {
   const scope = ctx.scope;
   if (scope === null) return;
   for (const alias of ['self', 'static', '$this']) {
     ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
+  }
+
+  const base = node.namedChildren.find((c) => c.type === 'base_clause');
+  const parent = base?.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
+  if (parent) {
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: 'parent',
+      targetQname: normaliseQualified(parent.text),
+      kind: 'self',
+    });
   }
 }
 
@@ -640,7 +657,7 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
   });
 
   pushBaseRefs(node, ctx);
-  bindSelf(ctx, qname);
+  bindSelf(ctx, qname, node);
   visitChildren(body, ctx, input);
   ctx.closeScope();
   ctx.container = previousContainer;

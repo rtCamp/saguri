@@ -305,3 +305,28 @@ $b = new class {};
     expect(names).toEqual(['test.php:{class#0}', 'test.php:{class#1}', 'test.php:{closure#0}']);
   });
 });
+
+describe('parent', () => {
+  test('`parent` binds to the base class, like self and $this', () => {
+    // `parent::seal()` is as precisely typed as `$this->seal()`. Unbound, it
+    // resolved by bare name -- which in sodium_compat means the wrong one of
+    // two classes that both declare it.
+    const r = run(`<?php
+namespace App;
+class Base {}
+class Child extends Base {
+  public function go() { return parent::go(); }
+}
+`);
+    // Recorded as the source spells it, like a parameter type: `extends Base`
+    // in a namespace may mean App\\Base or whatever a `use` above mapped it to,
+    // and resolving that is the binding pass's job, not the pack's.
+    const parent = r.bindings.find((b) => b.localName === 'parent');
+    expect(parent?.targetQname).toBe('Base');
+
+    // No base class, no binding: `parent::` in a class that extends nothing is
+    // a PHP error, and inventing a target for it would be worse than silence.
+    const orphan = run(`<?php class Lonely { public function go() { return parent::go(); } }`);
+    expect(orphan.bindings.some((b) => b.localName === 'parent')).toBe(false);
+  });
+});

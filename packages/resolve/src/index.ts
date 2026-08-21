@@ -19,6 +19,8 @@ import type { GraphDb } from '@saguri/core';
  *         and would happily return a local class that merely shares it
  *   0.90  a receiver whose type is known
  *   0.88  a member inherited from an ancestor class
+ *   0.87  a receiver that names a class outright (`Crypto32::box_secretkey()`)
+ *   0.86  the same, found on one of that class's ancestors
  *   0.80  declared in the same file, and the right kind of thing
  *   0.70  declared in the same file
  *   0.60  globally unique, and the right kind of thing
@@ -169,6 +171,11 @@ export function resolve(options: ResolveOptions): ResolveReport {
     progress('inherited members');
     buildAncestors(raw);
     resolveInherited(raw);
+
+    // Needs _ancestors, so it runs with the inherited pass rather than with the
+    // typed-receiver pass it belongs to on the ladder.
+    progress('class receivers');
+    resolveStaticReceivers(raw);
 
     // After the rungs that use the receiver's type, before the rungs that match
     // on a bare name and would happily ignore it.
@@ -572,6 +579,85 @@ function resolveInherited(raw: Raw): void {
   `, 0.88);
 }
 
+/**
+ * A receiver that is a class name, not a variable.
+ *
+ * `ParagonIE_Sodium_Crypto32::box_secretkey($keypair)` states its target
+ * exactly, and nothing bound the name `ParagonIE_Sodium_Crypto32` -- so every
+ * pass above skips it and the name rungs see a bare `box_secretkey`, which
+ * `ParagonIE_Sodium_Crypto` also declares. The receiver is the answer, and it is
+ * written at the call site.
+ *
+ * Only a receiver *nothing binds* is read this way: a binding is stronger
+ * evidence and has already been tried. In PHP the two cases cannot even collide
+ * (a variable starts with `$`); in JavaScript and Python a local could shadow a
+ * class name, and if one does, its binding wins here.
+ *
+ * The type must be unambiguous -- declared in this file, or unique in the
+ * interop group. Two classes of that name and this abstains, because picking one
+ * is exactly the guess the ladder below already makes worse.
+ */
+function buildStaticReceivers(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _recvtype`);
+  raw.exec(`
+    CREATE TEMP TABLE _recvtype AS
+    SELECT ref_id, sym FROM (
+      SELECT r.id AS ref_id, MIN(t.id) AS sym, count(DISTINCT t.id) AS n,
+             (SELECT count(DISTINCT t2.id) FROM _sym t2
+               WHERE t2.klass = 'type' AND t2.file_id = r.file_id
+                 AND (t2.name = r.receiver OR t2.qname = ltrim(r.receiver, '\\'))) AS local_n
+        FROM refs r
+        JOIN _target_files tf ON tf.file_id = r.file_id
+        JOIN _filegrp fg ON fg.file_id = r.file_id
+        JOIN _sym t ON t.klass = 'type' AND t.grp = fg.grp
+                   AND (t.name = r.receiver OR t.qname = ltrim(r.receiver, '\\'))
+       WHERE r.resolved_symbol IS NULL
+         AND r.receiver IS NOT NULL
+         AND r.id NOT IN (SELECT ref_id FROM _recv)
+         AND json_extract(r.meta, '$.external') IS NULL
+       GROUP BY r.id
+    ) WHERE n = 1 OR local_n = 1
+  `);
+  // A name declared once in this file wins over the same name elsewhere, which
+  // is what `local_n = 1` above keeps: the group-wide count may be several.
+  raw.exec(`
+    UPDATE _recvtype SET sym = (
+      SELECT MIN(t.id) FROM _sym t JOIN refs r ON r.id = _recvtype.ref_id
+       WHERE t.klass = 'type' AND t.file_id = r.file_id
+         AND (t.name = r.receiver OR t.qname = ltrim(r.receiver, '\\'))
+    )
+    WHERE EXISTS (
+      SELECT 1 FROM _sym t JOIN refs r ON r.id = _recvtype.ref_id
+       WHERE t.klass = 'type' AND t.file_id = r.file_id
+         AND (t.name = r.receiver OR t.qname = ltrim(r.receiver, '\\'))
+    )
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _recvtype_ref ON _recvtype(ref_id)`);
+}
+
+function resolveStaticReceivers(raw: Raw): void {
+  buildStaticReceivers(raw);
+
+  applyPass(raw, `
+    SELECT v.ref_id AS ref_id, MIN(s.id) AS sym
+      FROM _recvtype v
+      JOIN refs r     ON r.id = v.ref_id AND r.resolved_symbol IS NULL
+      JOIN scopes csc ON csc.symbol_id = v.sym
+      JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
+     GROUP BY v.ref_id
+  `, 0.87);
+
+  applyPass(raw, `
+    SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.depth) AS d
+      FROM _recvtype v
+      JOIN refs r       ON r.id = v.ref_id AND r.resolved_symbol IS NULL
+      JOIN _ancestors a ON a.child = v.sym
+      JOIN scopes asc   ON asc.symbol_id = a.ancestor
+      JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name
+     GROUP BY v.ref_id
+  `, 0.86);
+}
+
 /** What each still-unresolved reference is looking for. */
 function buildWorklist(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _want`);
@@ -928,7 +1014,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed',
+    '_recv', '_recv_typed', '_recvtype',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

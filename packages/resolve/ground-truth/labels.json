@@ -148,6 +148,16 @@
       "at": "php/src/Anonymous.php:36:tag",
       "expect": "App\\Base::tag",
       "why": "$this inside `new class extends Base` is the anonymous class, whose parent is Base -- not the enclosing Host, which declares tag() too"
+    },
+    {
+      "at": "php/src/Statics.php:27:seal",
+      "expect": "App\\Crypto::seal",
+      "why": "`parent::` names the base class; the bare name would find Crypto32::seal, the method it is written inside"
+    },
+    {
+      "at": "php/src/Statics.php:36:seal",
+      "expect": "App\\Crypto32::seal",
+      "why": "the receiver is a class name, and two classes declare seal -- exactly the pair the globally-unique rung cannot separate"
     }
   ]
 }
