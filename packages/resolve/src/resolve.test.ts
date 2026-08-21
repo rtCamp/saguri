@@ -382,6 +382,38 @@ class B { public function g(Lib $l) { $l->go(); $y = function() { return 2; }; }
     expect(snapshot()).toBe(full);
   });
 
+  test('re-resolving the same index twice lands in the same place', async () => {
+    // Inference feeds itself, and for one commit it fed the *next run* too: the
+    // types it derived were written into the bindings table, so a second resolve
+    // started from an index a fresh one would never have produced. Five
+    // references changed tier on WordPress core between two identical runs.
+    const { db } = await build({
+      'src/flow.php': `<?php
+class Int32 { /** @return Int32 */ public function shift() { return $this; } }
+class Int64 { /** @return Int64 */ public function shift() { return $this; } }
+class Carry {
+  /** @param Int64 $start */
+  public function twice($start) {
+    $carry = $start->shift();
+    return $carry->shift();
+  }
+}
+`,
+    });
+
+    const snapshot = () =>
+      db.db.query<{ s: string }, []>(
+        `SELECT COALESCE(group_concat(id||':'||COALESCE(resolved_symbol,'-')||':'||confidence),'') s
+           FROM (SELECT id, resolved_symbol, confidence FROM refs ORDER BY id)`,
+      ).get()?.s;
+
+    const first = snapshot();
+    resolve({ db });
+    expect(snapshot()).toBe(first);
+    resolve({ db });
+    expect(snapshot()).toBe(first);
+  });
+
   test('closures in different files are different symbols', async () => {
     const { db } = await build({
       'a.php': `<?php $f = function() { return 1; };`,
@@ -577,5 +609,33 @@ class Counter {
 
     // Recorded as a candidate at 0.25, which is not an answer.
     expect(ref(db, 'count')?.confidence).toBe(0.25);
+  });
+});
+
+describe('an index built by an older build', () => {
+  test('unchanged files are reparsed when the extractors change', async () => {
+    // Every file in a repository is "unchanged" after upgrading saguri, so an
+    // index built by the previous build survives silently and every number it
+    // reports is the old code's. This is what makes that impossible.
+    const root = mkdtempSync(join(tmpdir(), 'sgr-stale-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'a.php'), `<?php function go() { helper(); }`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    const registry = buildRegistry();
+    expect((await index({ root, db, registry })).parsed).toBe(1);
+
+    // Same content, same extractors: nothing to do.
+    const again = await index({ root, db, registry });
+    expect(again.parsed).toBe(0);
+    expect(again.unchanged).toBe(1);
+    expect(again.extractorsChanged).toBe(false);
+
+    // A pack whose extractor differs invalidates every file it claims.
+    db.setMeta('extractor_signature', 'a-previous-build');
+    const upgraded = await index({ root, db, registry });
+    expect(upgraded.extractorsChanged).toBe(true);
+    expect(upgraded.parsed).toBe(1);
+    expect(upgraded.unchanged).toBe(0);
   });
 });

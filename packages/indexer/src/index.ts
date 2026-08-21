@@ -35,6 +35,25 @@ export interface IndexReport {
   truncated: boolean;
   /** Paths reparsed or removed this run -- the input to incremental relink. */
   changedPaths: string[];
+  /** True when everything was reparsed because the extractors changed. */
+  extractorsChanged: boolean;
+}
+
+/**
+ * A signature of the extractors that produced an index.
+ *
+ * Derived from the pack code itself rather than from a version constant, so it
+ * cannot be forgotten: change what a pack extracts and the signature changes
+ * with it. A build that mangles function sources still yields one stable value
+ * per build, which errs toward reparsing -- the safe direction.
+ */
+function extractorSignature(
+  languages: readonly { id: string; extract: unknown }[],
+): string {
+  const parts = languages
+    .map((language) => `${language.id}:${fileContentHash(String(language.extract))}`)
+    .sort();
+  return fileContentHash(parts.join('|'));
 }
 
 /**
@@ -70,12 +89,23 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       .map((r) => [r.path, r.content_hash] as const),
   );
 
+  // An unchanged file skipped by content hash keeps whatever the *previous*
+  // build's extractors produced. Upgrade saguri and every file in the repository
+  // is unchanged, so a stale index survives silently and the numbers it reports
+  // are the old code's. Comparing a signature of the extractors themselves is
+  // what makes that impossible -- and reparsing WordPress core costs 3.5s, which
+  // is not a price worth being wrong for.
+  const signature = extractorSignature(languages);
+  const extractorsChanged = db.getMeta('extractor_signature') !== signature;
+  const full = options.full === true || extractorsChanged;
+
   const report: IndexReport = {
     root,
     discovered: found.paths.length,
     parsed: 0,
     unchanged: 0,
     removed: 0,
+    extractorsChanged,
     auxiliary: 0,
     failed: [],
     withSyntaxErrors: 0,
@@ -116,7 +146,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       }
 
       const hash = fileContentHash(source);
-      if (!options.full && previous.get(path) === hash) {
+      if (!full && previous.get(path) === hash) {
         report.unchanged++;
         continue;
       }
@@ -146,7 +176,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       try {
         const source = readFileSync(join(root, path), 'utf8');
         const hash = fileContentHash(source);
-        if (!options.full && previous.get(path) === hash) continue;
+        if (!full && previous.get(path) === hash) continue;
         const stat = statFile(root, path);
         writer.writeAuxiliary({
           path,
@@ -162,6 +192,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
 
     db.setMeta('indexed_at', String(Date.now()));
     db.setMeta('root', root);
+    db.setMeta('extractor_signature', signature);
   });
 
   report.stats = writer.stats;

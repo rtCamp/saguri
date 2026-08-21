@@ -182,6 +182,18 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('bindings');
     resolveBindings(raw);
+    // Inferred types live here, never in the bindings table: an inference is
+    // this run's derivation, and writing it back would make the next run start
+    // from a different index than a fresh one -- which is exactly the
+    // convergence the incremental design promises.
+    raw.exec(`DROP TABLE IF EXISTS _inferred`);
+    raw.exec(`
+      CREATE TEMP TABLE _inferred (
+        scope_id INTEGER NOT NULL, local_name TEXT NOT NULL,
+        target_qname TEXT, target_symbol TEXT,
+        PRIMARY KEY (scope_id, local_name)
+      )
+    `);
     buildReceivers(raw);
 
     progress('qualified names');
@@ -524,23 +536,37 @@ function resolveBindings(raw: Raw): void {
  */
 function buildReceivers(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _recv`);
+  // Bindings the packs recorded, plus this run's inferences. A type written down
+  // at the site beats an inferred one, and a typed row beats an untyped one.
+  raw.exec(`DROP TABLE IF EXISTS _bind`);
+  raw.exec(`
+    CREATE TEMP TABLE _bind AS
+    SELECT scope_id, local_name, target_qname, target_symbol, 0 AS inferred FROM bindings
+     UNION ALL
+    SELECT scope_id, local_name, target_qname, target_symbol, 1 AS inferred FROM _inferred
+  `);
+  raw.exec(`CREATE INDEX _bind_key ON _bind(scope_id, local_name)`);
+
   raw.exec(`
     CREATE TEMP TABLE _recv AS
     WITH nearest AS (
       SELECT c.ref_id AS ref_id, MIN(c.depth) AS depth
         FROM _chain c
-        JOIN refs r     ON r.id = c.ref_id AND r.receiver IS NOT NULL
-        JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+        JOIN refs r ON r.id = c.ref_id AND r.receiver IS NOT NULL
+        JOIN _bind b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
        GROUP BY c.ref_id
     )
-    SELECT n.ref_id AS ref_id,
-           MIN(b.target_symbol) AS target_symbol,
-           MIN(b.target_qname) AS target_qname
-      FROM nearest n
-      JOIN _chain c   ON c.ref_id = n.ref_id AND c.depth = n.depth
-      JOIN refs r     ON r.id = n.ref_id
-      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
-     GROUP BY n.ref_id
+    SELECT ref_id, target_symbol, target_qname FROM (
+      SELECT n.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname,
+             ROW_NUMBER() OVER (
+               PARTITION BY n.ref_id
+               ORDER BY (b.target_qname IS NULL), b.inferred
+             ) AS rn
+        FROM nearest n
+        JOIN _chain c ON c.ref_id = n.ref_id AND c.depth = n.depth
+        JOIN refs r   ON r.id = n.ref_id
+        JOIN _bind b  ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+    ) WHERE rn = 1
   `);
   raw.exec(`CREATE UNIQUE INDEX _recv_ref ON _recv(ref_id)`);
 }
@@ -910,27 +936,25 @@ function propagateReturnTypes(raw: Raw): number {
   `);
   raw.exec(`CREATE UNIQUE INDEX _flow_key ON _flow(scope_id, local_name)`);
 
-  // Only bindings that state no type of their own: an annotation, a `new`, or a
-  // catch clause is written down at the site and beats an inference.
+  // Written into a temp table, and only where nothing states a type already: an
+  // annotation, a `new` or a catch clause is written down at the site and beats
+  // an inference.
   raw.exec(`
-    UPDATE bindings SET
-      target_qname = (SELECT type_qname FROM _flow f
-                       WHERE f.scope_id = bindings.scope_id AND f.local_name = bindings.local_name),
-      target_symbol = (SELECT type_sym FROM _flow f
-                        WHERE f.scope_id = bindings.scope_id AND f.local_name = bindings.local_name)
-    WHERE target_qname IS NULL
-      AND EXISTS (SELECT 1 FROM _flow f
-                   WHERE f.scope_id = bindings.scope_id AND f.local_name = bindings.local_name)
+    INSERT OR REPLACE INTO _inferred (scope_id, local_name, target_qname, target_symbol)
+    SELECT f.scope_id, f.local_name, f.type_qname, f.type_sym
+      FROM _flow f
+     WHERE NOT EXISTS (
+       SELECT 1 FROM bindings b
+        WHERE b.scope_id = f.scope_id AND b.local_name = f.local_name
+          AND b.target_qname IS NOT NULL
+     )
+       AND NOT EXISTS (
+       SELECT 1 FROM _inferred i
+        WHERE i.scope_id = f.scope_id AND i.local_name = f.local_name
+          AND i.target_qname = f.type_qname
+     )
   `);
-  const typed = raw.query<{ c: number }, []>(`SELECT changes() c`).get()?.c ?? 0;
-
-  // A local the packs recorded no binding for at all -- most locals in PHP,
-  // which has no declaration syntax for them.
-  raw.exec(`
-    INSERT OR IGNORE INTO bindings (scope_id, local_name, target_qname, target_symbol, kind)
-    SELECT scope_id, local_name, type_qname, type_sym, 'assign' FROM _flow
-  `);
-  return typed + (raw.query<{ c: number }, []>(`SELECT changes() c`).get()?.c ?? 0);
+  return raw.query<{ c: number }, []>(`SELECT changes() c`).get()?.c ?? 0;
 }
 
 /** What each still-unresolved reference is looking for. */
@@ -1566,7 +1590,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow',
+    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_inferred', '_bind',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

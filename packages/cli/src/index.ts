@@ -233,6 +233,9 @@ export async function run(argv: readonly string[]): Promise<number> {
                 `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous` +
                   ` (a candidate list, not an answer)\n`,
             );
+            if (report.extractorsChanged && report.parsed > 0) {
+              process.stderr.write('  (reparsed everything: the extractors changed since this index was built)\n');
+            }
             if (unresolved && unresolved.total > 0) {
               process.stdout.write(
                 `  of ${unresolved.total} unresolved refs: ${unresolved.builtin} language builtins,` +
