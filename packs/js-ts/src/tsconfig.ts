@@ -23,11 +23,42 @@ interface TsConfig {
 
 const CANDIDATES = ['tsconfig.json', 'jsconfig.json'] as const;
 
+/** Directories that are never this repository's own configuration. */
+const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.git|\.next|coverage)(\/|$)/;
+
+/**
+ * Every config in the tree, not only the one at the root.
+ *
+ * A monorepo declares its aliases per package: mem0's
+ * `examples/multimodal-demo/tsconfig.json` maps `@/*` to its own `src/`, and
+ * reading only the root config left `import { cn } from '@/libs/utils'`
+ * classified as a dependency with the declaration sitting two directories away.
+ *
+ * A prefix can mean different directories in different subtrees, and all of them
+ * are collected. That is sound for the question this answers -- whether a
+ * specifier is first-party -- and would not be for picking which file it names,
+ * which nothing here does yet.
+ */
+async function configPaths(root: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of CANDIDATES) {
+    const glob = new Bun.Glob(`**/${name}`);
+    // Dot-directories are walked, because the indexer walks them: a config in
+    // one governs files that are in the index.
+    for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
+      if (SKIP.test(path)) continue;
+      found.push(path);
+    }
+  }
+  return found.sort();
+}
+
 export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> {
   const out: ModuleMapping[] = [];
 
-  for (const name of CANDIDATES) {
-    const file = Bun.file(`${root}/${name}`);
+  for (const relative of await configPaths(root)) {
+    const directory = relative.includes('/') ? `${relative.slice(0, relative.lastIndexOf('/'))}/` : '';
+    const file = Bun.file(`${root}/${relative}`);
     if (!(await file.exists())) continue;
 
     let parsed: TsConfig;
@@ -37,7 +68,8 @@ export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> 
       continue;
     }
 
-    const base = normaliseDirectory(parsed.compilerOptions?.baseUrl ?? '');
+    // Everything a config says is relative to the config's own directory.
+    const base = `${directory}${normaliseDirectory(parsed.compilerOptions?.baseUrl ?? '')}`;
     for (const [pattern, targets] of Object.entries(parsed.compilerOptions?.paths ?? {})) {
       // Only the `prefix/*` shape maps a whole subtree; an exact-path alias
       // names one module and tells the resolver nothing about a prefix.

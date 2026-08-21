@@ -185,7 +185,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
     // Must precede binding resolution: it decides which import specifiers may
     // be satisfied by a repository symbol at all.
     buildExternalModules(raw, options.moduleMap);
-    followReexports(raw);
+    const locate = specifierResolver(raw, options.moduleMap);
+    resolveImportedFiles(raw, locate);
+    followReexports(raw, locate);
 
     progress('globals');
     typeGlobals(raw);
@@ -432,6 +434,38 @@ function buildSymbolTable(raw: Raw): void {
 }
 
 /**
+ * The file each import binding's specifier names.
+ *
+ * Recorded before binding resolution, so a name can be looked up *in the module
+ * it was imported from* rather than anywhere in the repository. This is the
+ * difference between import resolution and name matching, and in a monorepo it
+ * is the difference between a right answer and a confident wrong one.
+ */
+function resolveImportedFiles(raw: Raw, locate: SpecifierResolver): void {
+  raw.exec(`DROP TABLE IF EXISTS _modfile`);
+  raw.exec(`CREATE TEMP TABLE _modfile (rid INTEGER PRIMARY KEY, file_id INTEGER NOT NULL)`);
+
+  const rows = raw
+    .prepare(
+      `SELECT b.rowid AS rid, b.source_module AS module, f.path AS path
+         FROM bindings b
+         JOIN scopes sc ON sc.id = b.scope_id
+         JOIN files f   ON f.id = sc.file_id
+        WHERE b.kind IN ('import','use') AND b.source_module IS NOT NULL AND b.target_symbol IS NULL`,
+    )
+    .all() as { rid: number; module: string; path: string }[];
+
+  const fileId = raw.prepare(`SELECT id FROM files WHERE path = ?`);
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _modfile (rid, file_id) VALUES (?, ?)`);
+  for (const row of rows) {
+    const target = locate(row.module, row.path);
+    if (target === null || target === row.path) continue;
+    const id = fileId.get(target) as { id: number } | null;
+    if (id) insert.run(row.rid, id.id);
+  }
+}
+
+/**
  * Resolve what each binding points at.
  *
  * A parameter type is written as the source spells it -- `Service`, not
@@ -451,6 +485,25 @@ const IN_REPO_BINDING = `(
   b.source_module IS NULL
   OR b.source_module NOT IN (SELECT module FROM _extmod)
   OR b.target_qname LIKE '%\\%' OR b.target_qname LIKE '%.%' OR b.target_qname LIKE '%/%'
+)`;
+
+/**
+ * Whether a binding may fall through to matching its name across the repository.
+ *
+ * It may not, once the import says which file to look in. If the named file does
+ * not declare the name -- a barrel that re-exports, a `.json` import, a module
+ * whose file type is not indexed -- then the honest answer is silence, and the
+ * name passes below would answer with a same-named symbol from an unrelated
+ * package. That is how `import { AuthError } from './backend/index.js'` reached
+ * a class in another product's directory.
+ *
+ * The same holds for any relative specifier, resolved or not: `./config.js`
+ * names one file, and if it is not in the index that is a gap to report rather
+ * than a name to guess at.
+ */
+const NAME_FALLBACK_ALLOWED = `(
+  b.source_module IS NULL
+  OR (b.source_module NOT LIKE '.%' AND b.rowid NOT IN (SELECT rid FROM _modfile))
 )`;
 
 /**
@@ -485,6 +538,18 @@ function typeGlobals(raw: Raw): void {
 }
 
 function resolveBindings(raw: Raw): void {
+  // The module the import names, first. A symbol of that name *in that file* is
+  // an answer; the same name anywhere in the repository is a guess.
+  applyBindingPass(raw, `
+    SELECT b.rowid AS rid, MIN(s.id) AS sym
+      FROM bindings b
+      JOIN _modfile m ON m.rid = b.rowid
+      JOIN symbols s  ON s.file_id = m.file_id
+                     AND s.name = COALESCE(b.target_qname, b.local_name)
+     WHERE b.target_symbol IS NULL
+     GROUP BY b.rowid
+  `);
+
   raw.exec(`
     UPDATE bindings SET target_symbol = (
       SELECT s.id FROM symbols s
@@ -496,6 +561,7 @@ function resolveBindings(raw: Raw): void {
     WHERE target_symbol IS NULL AND target_qname IS NOT NULL
       AND scope_id IN (SELECT scope_id FROM _sc)
       AND ${IN_REPO_BINDING.replaceAll('b.', 'bindings.')}
+      AND ${NAME_FALLBACK_ALLOWED.replaceAll('b.', 'bindings.')}
   `);
 
   // A bare type name resolved through a `use` binding in an enclosing scope.
@@ -509,7 +575,7 @@ function resolveBindings(raw: Raw): void {
       JOIN _sym s     ON s.qname = u.target_qname AND s.lang = bf.lang
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
-       AND ${IN_REPO_BINDING}
+       AND ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED}
      GROUP BY b.rowid
   `);
 
@@ -522,7 +588,7 @@ function resolveBindings(raw: Raw): void {
       JOIN _sym s ON s.name = b.target_qname AND s.klass = 'type' AND s.lang = bf.lang
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
-       AND ${IN_REPO_BINDING}
+       AND ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED}
      GROUP BY b.rowid HAVING count(DISTINCT s.id) = 1
   `);
 }
@@ -598,13 +664,29 @@ function resolveQualified(raw: Raw): void {
  * which is why `use` statements never resolve there.
  */
 function resolveViaBindings(raw: Raw): void {
+  // The binding's own target first. It was resolved against the file the import
+  // names, and re-deriving it from the qname here throws that away: with two
+  // packages exporting `cn`, the binding knew which file and this rung answered
+  // with the other one -- at 0.95, in a monorepo, 226 times.
+  applyPass(raw, `
+    SELECT c.ref_id AS ref_id, b.target_symbol AS sym, MIN(c.depth) AS d
+      FROM _chain c
+      JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
+      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.name
+     WHERE b.target_symbol IS NOT NULL
+     GROUP BY c.ref_id
+  `, 0.95);
+
+  // A binding that never resolved to a symbol still names a target: PHP's
+  // `use App\Models\User` carries the qualified name whether or not this index
+  // holds the class.
   applyPass(raw, `
     SELECT c.ref_id AS ref_id, s.id AS sym, MIN(c.depth) AS d
       FROM _chain c
       JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
       JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.name
       JOIN _sym s     ON s.qname = b.target_qname
-     WHERE ${IN_REPO_BINDING}
+     WHERE ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED}
      GROUP BY c.ref_id
   `, 0.95);
 }
@@ -1172,6 +1254,60 @@ function buildExternalModules(
   }
 }
 
+type SpecifierResolver = (module: string, from: string) => string | null;
+
+/**
+ * Which file a specifier names, if the index holds it.
+ *
+ * `../config.js` from `cli/node/src/backend/base.ts` is `cli/node/src/config.ts`
+ * -- a fact, and until this existed the resolver answered that import by looking
+ * for *any* symbol called `Mem0Config`, which in a monorepo found one in an
+ * unrelated package. 226 of 1,927 resolved import bindings in one repository
+ * pointed at the wrong file, at confidence 0.95.
+ *
+ * Three shapes: relative (`./x`, `..x`), aliased through the repository's own
+ * config (`@/libs/utils`), and first-party absolute (`app.client`). Only exact
+ * hits against indexed paths count, so a candidate that guesses wrong matches
+ * nothing rather than answering wrongly. An extension this does not know costs a
+ * missed link, never a false one.
+ */
+function specifierResolver(
+  raw: Raw,
+  moduleMap: readonly { readonly prefix: string; readonly directory: string }[] | undefined,
+): SpecifierResolver {
+  const paths = new Set<string>();
+  for (const row of raw.prepare(`SELECT path FROM files`).all() as { path: string }[]) paths.add(row.path);
+
+  const EXTENSIONS = ['.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.php'];
+  const hit = (base: string): string | null => {
+    const stem = base.replace(/\.[a-z]+$/i, '');
+    const candidates = [
+      base,
+      ...EXTENSIONS.flatMap((e) => [`${stem}${e}`, `${stem}/__init__${e}`, `${stem}/index${e}`]),
+    ];
+    for (const candidate of candidates) if (paths.has(candidate)) return candidate;
+    return null;
+  };
+
+  return (module: string, from: string): string | null => {
+    if (module.startsWith('.')) {
+      const base = resolveRelative(from, module);
+      return base === null ? null : hit(base);
+    }
+
+    // An alias the repository declared. A prefix can mean different directories
+    // in different subtrees, so every mapping is tried and the first that names
+    // an indexed file wins.
+    for (const entry of moduleMap ?? []) {
+      if (!entry.prefix || !module.startsWith(entry.prefix)) continue;
+      const found = hit(`${entry.directory}${module.slice(entry.prefix.length)}`);
+      if (found) return found;
+    }
+
+    return hit(module.replace(/\./g, '/').replace(/\\/g, '/'));
+  };
+}
+
 /**
  * An import of a first-party module that re-exports from a dependency.
  *
@@ -1186,31 +1322,14 @@ function buildExternalModules(
  * that guesses wrong simply matches nothing. Deeper chains stay unresolved
  * rather than being followed on thinner evidence.
  */
-function followReexports(raw: Raw): void {
+function followReexports(raw: Raw, locate: SpecifierResolver): void {
   raw.exec(`DROP TABLE IF EXISTS _reexport`);
   raw.exec(`
     CREATE TEMP TABLE _reexport (scope_id INTEGER NOT NULL, local_name TEXT NOT NULL, module TEXT NOT NULL,
       PRIMARY KEY (scope_id, local_name))
   `);
 
-  const paths = new Set<string>();
-  for (const row of raw.prepare(`SELECT path FROM files`).all() as { path: string }[]) paths.add(row.path);
-
-  // Candidate files for a specifier. Only exact hits against the index count,
-  // so an extension this list does not know about costs a missed hop, never a
-  // wrong one.
-  const EXTENSIONS = ['.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.php'];
-  const fileFor = (module: string, from: string): string | null => {
-    const base = module.startsWith('.')
-      ? resolveRelative(from, module)
-      : module.replace(/\./g, '/').replace(/\\/g, '/');
-    if (base === null) return null;
-
-    const stem = base.replace(/\.[a-z]+$/i, '');
-    const candidates = [base, ...EXTENSIONS.flatMap((e) => [`${stem}${e}`, `${stem}/__init__${e}`, `${stem}/index${e}`])];
-    for (const candidate of candidates) if (paths.has(candidate)) return candidate;
-    return null;
-  };
+  const fileFor = locate;
 
   const rows = raw
     .prepare(
@@ -1623,7 +1742,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_inferred', '_bind', '_builtin',
+    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

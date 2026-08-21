@@ -737,3 +737,53 @@ describe('machine-generated files', () => {
     expect(db.db.query<{ c: number }, []>(`SELECT count(*) c FROM symbols WHERE name = 'patterns'`).get()?.c).toBe(1);
   });
 });
+
+describe('an import names a file, not just a name', () => {
+  test('two packages exporting one name resolve to the one that was imported', async () => {
+    // The monorepo case, and the worst failure found in validation: 226 of 1,927
+    // resolved import bindings in one repository pointed at the wrong file, at
+    // confidence 0.95, because the binding was satisfied by any symbol of that
+    // name anywhere in the tree.
+    const { db } = await build({
+      'packages/a/utils.ts': `export function cn(x: string) { return 'a' + x; }`,
+      'packages/b/utils.ts': `export function cn(x: string) { return 'b' + x; }`,
+      'packages/b/view.ts': `import { cn } from './utils';\nexport function render() { return cn('x'); }`,
+    });
+
+    const target = db.db
+      .query<{ path: string; confidence: number }, []>(
+        `SELECT f.path, r.confidence FROM refs r
+           JOIN symbols s ON s.id = r.resolved_symbol
+           JOIN files f   ON f.id = s.file_id
+          WHERE r.name = 'cn' AND r.role = 'call'`,
+      )
+      .get();
+    expect(target?.path).toBe('packages/b/utils.ts');
+    expect(target?.confidence).toBe(0.95);
+  });
+
+  test('a barrel that re-exports abstains rather than guessing', async () => {
+    // `import { AuthError } from './backend/index.js'` where index.ts only
+    // re-exports: the name is not declared in the file the import names, so the
+    // repository-wide name passes would answer with an unrelated package's
+    // class. `export *` is not modelled, so the honest answer is silence.
+    const { db } = await build({
+      'src/backend/base.ts': `export class AuthError extends Error {}`,
+      'src/backend/index.ts': `export * from './base';`,
+      'src/other/AuthError.ts': `export class AuthError extends Error {}`,
+      'src/app.ts': `import { AuthError } from './backend/index';\nexport function boom() { throw new AuthError(); }`,
+    });
+
+    const call = db.db
+      .query<{ path: string | null; confidence: number }, []>(
+        `SELECT f.path, r.confidence FROM refs r
+           LEFT JOIN symbols s ON s.id = r.resolved_symbol
+           LEFT JOIN files f   ON f.id = s.file_id
+          WHERE r.name = 'AuthError' AND r.role = 'new'`,
+      )
+      .get();
+    // Not src/other/AuthError.ts, which is what matching the bare name found.
+    expect(call?.path).not.toBe('src/other/AuthError.ts');
+    expect(call?.confidence).toBeLessThan(0.5);
+  });
+});

@@ -8,9 +8,9 @@
  * unlike a directory the prefix looks -- and every rung below the import test
  * matches on a bare name, so getting that wrong is expensive.
  *
- * Only the root composer.json and any in a workspace-shaped subdirectory are
- * read; `vendor/` is not walked, because a dependency's own autoload map does
- * not make its namespaces first-party to this repository.
+ * Every composer.json in the tree is read, because a monorepo declares its
+ * autoload map per package. `vendor/` is not walked: a dependency's own autoload
+ * map does not make its namespaces first-party to this repository.
  */
 import type { ModuleMapping } from '@saguri/registry';
 
@@ -24,32 +24,45 @@ interface ComposerJson {
   'autoload-dev'?: ComposerAutoload;
 }
 
-export async function composerModuleMap(root: string): Promise<ModuleMapping[]> {
-  const file = Bun.file(`${root}/composer.json`);
-  if (!(await file.exists())) return [];
+/** Directories that are never this repository's own configuration. */
+const SKIP = /(^|\/)(vendor|node_modules|dist|build|\.git)(\/|$)/;
 
-  let parsed: ComposerJson;
-  try {
-    parsed = (await file.json()) as ComposerJson;
-  } catch {
-    // A composer.json that does not parse is the repository's problem, not a
-    // reason to fail the index.
-    return [];
+export async function composerModuleMap(root: string): Promise<ModuleMapping[]> {
+  const out: ModuleMapping[] = [];
+
+  const glob = new Bun.Glob('**/composer.json');
+  const paths: string[] = [];
+  for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
+    if (!SKIP.test(path)) paths.push(path);
   }
 
-  const out: ModuleMapping[] = [];
-  for (const block of [parsed.autoload, parsed['autoload-dev']]) {
-    for (const scheme of ['psr-4', 'psr-0'] as const) {
-      for (const [prefix, target] of Object.entries(block?.[scheme] ?? {})) {
-        // An empty prefix maps every namespace into a directory, which tells the
-        // resolver nothing it can act on.
-        if (!prefix) continue;
-        for (const directory of Array.isArray(target) ? target : [target]) {
-          out.push({ prefix, directory: normalise(directory) });
+  for (const relative of paths.sort()) {
+    // Everything an autoload map says is relative to the config's own directory.
+    const base = relative.includes('/') ? `${relative.slice(0, relative.lastIndexOf('/'))}/` : '';
+
+    let parsed: ComposerJson;
+    try {
+      parsed = (await Bun.file(`${root}/${relative}`).json()) as ComposerJson;
+    } catch {
+      // A composer.json that does not parse is the repository's problem, not a
+      // reason to fail the index.
+      continue;
+    }
+
+    for (const block of [parsed.autoload, parsed['autoload-dev']]) {
+      for (const scheme of ['psr-4', 'psr-0'] as const) {
+        for (const [prefix, target] of Object.entries(block?.[scheme] ?? {})) {
+          // An empty prefix maps every namespace into a directory, which tells
+          // the resolver nothing it can act on.
+          if (!prefix) continue;
+          for (const directory of Array.isArray(target) ? target : [target]) {
+            out.push({ prefix, directory: `${base}${normalise(directory)}` });
+          }
         }
       }
     }
   }
+
   return out;
 }
 
