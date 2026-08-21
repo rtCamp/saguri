@@ -189,6 +189,14 @@ export interface Relation {
   line: number;
   type: string;
   confidence: number;
+  /**
+   * Whose code this is: `first_party`, `third_party`, `platform`, `generated`.
+   *
+   * Answered on every relation because "who calls this" means something
+   * different four levels into the framework than it does inside your own code,
+   * and an agent that cannot tell them apart reads the wrong file confidently.
+   */
+  provenance: string;
   /** Exact locations, so the caller need never open the file. */
   callSites: { path: string; line: number; col: number }[];
 }
@@ -199,6 +207,15 @@ export interface RelationOptions {
    *  ambiguous tier -- an agent asking "who calls this" wants edges it can act on. */
   minConfidence?: number;
   types?: readonly string[];
+  /**
+   * Restrict the answer to code of these provenances.
+   *
+   * Nothing is dropped by default: a boundary is a *lens*, and one imposed
+   * silently is the kind of truncation this project reports rather than performs.
+   * `['first_party']` is what an agent working on a plugin wants; omitting it is
+   * what an agent debugging into WordPress wants.
+   */
+  provenance?: readonly string[];
 }
 
 function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: RelationOptions): Bounded<Relation> {
@@ -206,16 +223,20 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
   const minConfidence = options.minConfidence ?? 0.5;
   const types = options.types ?? ['calls', 'constructs'];
   const typeList = types.map((t) => `'${t.replace(/'/g, "")}'`).join(',');
+  const wanted = options.provenance;
+  const provenanceFilter = wanted && wanted.length > 0
+    ? `AND f.provenance IN (${wanted.map((p) => `'${p.replace(/[^a-z_]/g, '')}'`).join(',')})`
+    : '';
 
   const [self, other] = direction === 'in' ? ['dst', 'src'] : ['src', 'dst'];
   const rows = db.db
     .prepare(
       `SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line,
-              e.type, e.confidence, e.meta
+              e.type, e.confidence, f.provenance, e.meta
          FROM edges e
          JOIN symbols s ON s.id = e.${other}
          JOIN files f   ON f.id = s.file_id
-        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList})
+        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter}
         ORDER BY e.confidence DESC, e.weight DESC
         LIMIT ?`,
     )
@@ -223,7 +244,10 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
 
   const total = db.db
     .prepare(
-      `SELECT count(*) c FROM edges e WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList})`,
+      `SELECT count(*) c FROM edges e
+         JOIN symbols s ON s.id = e.${other}
+         JOIN files f   ON f.id = s.file_id
+        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter}`,
     )
     .get(id, minConfidence) as { c: number };
 

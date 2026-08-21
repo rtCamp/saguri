@@ -6,9 +6,11 @@ import { FileParser } from '@saguri/parse';
 import type { Registry } from '@saguri/registry';
 
 import { discover, statFile } from './discovery.ts';
+import { provenanceClassifier, type Provenance } from './provenance.ts';
 import { Writer, type WriteStats } from './writer.ts';
 
 export { discover, statFile } from './discovery.ts';
+export { provenanceClassifier } from './provenance.ts';
 export { Writer, type WriteStats } from './writer.ts';
 
 export interface IndexOptions {
@@ -30,6 +32,8 @@ export interface IndexReport {
   auxiliary: number;
   /** Machine-generated files recorded but not parsed, with their paths. */
   generated: string[];
+  /** How many files of each provenance the tree holds. */
+  provenance: Record<Provenance, number>;
   failed: { path: string; error: string }[];
   withSyntaxErrors: number;
   stats: WriteStats;
@@ -134,6 +138,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   // are the old code's. Comparing a signature of the extractors themselves is
   // what makes that impossible -- and reparsing WordPress core costs 3.5s, which
   // is not a price worth being wrong for.
+  const classify = provenanceClassifier(registry.provenanceRules());
   const signature = extractorSignature(languages);
   const stamped = db.getMeta('extractor_signature');
   // A fresh index has nothing to invalidate, and saying "reparsed everything" on
@@ -148,6 +153,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     unchanged: 0,
     removed: 0,
     generated: [],
+    provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0 },
     extractorsChanged,
     auxiliary: 0,
     failed: [],
@@ -202,14 +208,17 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       if (isGenerated(path, source)) {
         writer.writeAuxiliary({
           path, contentHash: hash, size: stat?.size ?? source.length, mtime: stat?.mtime ?? null,
+          provenance: 'generated',
         });
         report.generated.push(path);
+        report.provenance.generated++;
         continue;
       }
 
       try {
         const outcome = parser.parse({ path, source, languageId: language.id });
         if (outcome.hasErrors) report.withSyntaxErrors++;
+        const provenance = classify(path);
         writer.write({
           path,
           lang: language.id,
@@ -217,7 +226,9 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
           size: stat?.size ?? source.length,
           mtime: stat?.mtime ?? null,
           result: outcome.result,
+          provenance,
         });
+        report.provenance[provenance]++;
         report.changedPaths.push(path);
         report.parsed++;
       } catch (error) {
@@ -239,6 +250,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
           contentHash: hash,
           size: stat?.size ?? source.length,
           mtime: stat?.mtime ?? null,
+          provenance: classify(path),
         });
         report.auxiliary++;
       } catch (error) {

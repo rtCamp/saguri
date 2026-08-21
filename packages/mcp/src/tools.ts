@@ -26,6 +26,14 @@ export interface ToolDef {
 
 const str = (description: string) => ({ type: 'string', description });
 const num = (description: string) => ({ type: 'number', description });
+const strs = (description: string) => ({ type: 'array', items: { type: 'string' }, description });
+
+/** Comma-separated or a real array, because agents send both. */
+const asStrings = (value: unknown): string[] | undefined => {
+  if (Array.isArray(value)) return value.map(String).filter(Boolean);
+  if (typeof value === 'string' && value.trim()) return value.split(',').map((v) => v.trim()).filter(Boolean);
+  return undefined;
+};
 
 function schema(
   properties: Record<string, unknown>,
@@ -146,12 +154,15 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'callers',
     description:
-      'Who calls this symbol, with exact file:line call sites so you never need to open a file to find them. Low-confidence (ambiguous) edges are excluded by default.',
+      "Who calls this symbol, with exact file:line call sites so you never need to open a file to find them. Every answer says whose code it is -- first_party, platform, third_party, generated -- and `provenance` filters to the side of that boundary you care about. Low-confidence (ambiguous) edges are excluded by default.",
     inputSchema: schema(
       {
         symbol: str('Symbol name, qualified name, or id.'),
         limit: num('Default 25.'),
         min_confidence: num('0-1. Default 0.5, which excludes ambiguous matches.'),
+        provenance: strs(
+          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated. Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
+        ),
       },
       ['symbol'],
     ),
@@ -159,16 +170,21 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
       q.callers(db, mustLookup(db, a.symbol, 'symbol'), {
         ...(asNumber(a.limit) !== undefined ? { limit: asNumber(a.limit)! } : {}),
         ...(asNumber(a.min_confidence) !== undefined ? { minConfidence: asNumber(a.min_confidence)! } : {}),
+        ...(asStrings(a.provenance) ? { provenance: asStrings(a.provenance)! } : {}),
       }),
   },
   {
     name: 'callees',
-    description: 'What this symbol calls, with exact call sites.',
+    description:
+      "What this symbol calls, with exact call sites. Every answer says whose code it is, so a call that leaves your project for the framework is visible as such rather than looking like one more of your own functions.",
     inputSchema: schema(
       {
         symbol: str('Symbol name, qualified name, or id.'),
         limit: num('Default 25.'),
         min_confidence: num('0-1. Default 0.5.'),
+        provenance: strs(
+          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated. Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
+        ),
       },
       ['symbol'],
     ),
@@ -176,6 +192,7 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
       q.callees(db, mustLookup(db, a.symbol, 'symbol'), {
         ...(asNumber(a.limit) !== undefined ? { limit: asNumber(a.limit)! } : {}),
         ...(asNumber(a.min_confidence) !== undefined ? { minConfidence: asNumber(a.min_confidence)! } : {}),
+        ...(asStrings(a.provenance) ? { provenance: asStrings(a.provenance)! } : {}),
       }),
   },
   {

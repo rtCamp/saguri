@@ -240,6 +240,25 @@ CREATE INDEX idx_bind_target    ON bindings(target_symbol);
 CREATE INDEX idx_sym_scope      ON symbols(scope_id);
 `,
   },
+  {
+    version: 6,
+    name: 'file-provenance',
+    sql: `
+-- Where a file's code comes from, relative to the repository being indexed.
+--
+-- A property of the location, not of the name: \`wp_insert_post\` is platform code
+-- when you index a plugin and first-party code when you index WordPress itself.
+-- Symbols and edges inherit it by join, which is why this is one column here
+-- rather than a field on every symbol.
+--
+-- first_party  written by whoever owns this repository
+-- third_party  vendored: node_modules, vendor/, a library committed into the tree
+-- platform     the framework this repository runs on, when it is in the tree
+-- generated    machine-produced: a bundle, a compiled asset
+ALTER TABLE files ADD COLUMN provenance TEXT NOT NULL DEFAULT 'first_party';
+CREATE INDEX idx_files_provenance ON files(provenance);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

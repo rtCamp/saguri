@@ -89,6 +89,29 @@ export interface FileReaderPack {
 }
 
 /**
+ * Where a file's code comes from, relative to the repository being indexed.
+ *
+ * Not a property of a name: `wp_insert_post` is platform code when you index a
+ * plugin and first-party code when you index WordPress itself. The same reasoning
+ * that made the dependency tier work -- a bare `fastapi.testclient` import inside
+ * fastapi is first-party -- applies here, so this is computed per index from the
+ * file tree, never baked into a symbol list.
+ *
+ * What it buys is a boundary. "Who calls this" is a different question inside
+ * your own code than it is four levels into the framework, and an agent that
+ * cannot tell them apart reads the wrong code with confidence.
+ */
+export type Provenance = 'first_party' | 'third_party' | 'platform' | 'generated';
+
+export interface ProvenanceRule {
+  /** Glob-ish, matched against repo-relative paths: `*` within a segment, `**` across. */
+  readonly pattern: string;
+  readonly provenance: Provenance;
+  /** Why, for the `sgr doctor` output and for anyone reading the rule later. */
+  readonly why?: string;
+}
+
+/**
  * Graph-to-graph analyzer, run after resolution.
  *
  * A pass reads and writes the database and never touches an AST, so it pays
@@ -148,6 +171,15 @@ export interface Pack {
   readonly languages?: readonly LanguagePack[];
   readonly resolvers?: readonly ResolverPack[];
   readonly fileReaders?: readonly FileReaderPack[];
+  /**
+   * Path rules saying which code in the tree is not this repository's own.
+   *
+   * Framework knowledge, so a pack owns it: only the WordPress pack knows that
+   * `wp-includes/SimplePie` is a vendored library and `wp-includes/blocks` is
+   * not. Later rules override earlier ones, so a pack states the broad rule
+   * first and its exceptions after.
+   */
+  readonly provenance?: readonly ProvenanceRule[];
   readonly passes?: readonly PassPack[];
   readonly symbolKinds?: readonly SymbolKind[];
   readonly edgeKinds?: readonly EdgeKind[];

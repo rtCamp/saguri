@@ -234,6 +234,13 @@ export async function run(argv: readonly string[]): Promise<number> {
                 `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous` +
                   ` (a candidate list, not an answer)\n`,
             );
+            const prov = report.provenance;
+            if (prov.third_party + prov.platform + prov.generated > 0) {
+              process.stderr.write(
+                `  ${prov.first_party} files are this repository's own; ` +
+                  `${prov.platform} platform, ${prov.third_party} vendored, ${prov.generated} generated\n`,
+              );
+            }
             if (report.generated.length > 0) {
               process.stderr.write(
                 `  ${report.generated.length} machine-generated files recorded but not parsed` +

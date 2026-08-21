@@ -24,6 +24,65 @@ export default definePack({
       'WordPress actions and filters resolve to their handlers by priority, across plugin, theme and core boundaries.',
   },
 
+  /**
+   * What is WordPress, what WordPress vendors, and what is yours.
+   *
+   * Only this pack can know the difference. `wp-includes/blocks` is WordPress's
+   * own code and `wp-includes/Requests` is a library it ships; both sit in the
+   * same directory. A third of the hard cases in the labelled sample turned out
+   * to live in bundled dependencies -- SimplePie, sodium_compat, PHPMailer,
+   * php-ai-client -- and an agent asking "who calls this" cannot tell them from
+   * first-party code without being told.
+   *
+   * Broad rules first, exceptions after: later rules win.
+   */
+  provenance: [
+    { pattern: 'wp-admin/**', provenance: 'platform' },
+    { pattern: 'wp-includes/**', provenance: 'platform' },
+    { pattern: 'wp-*.php', provenance: 'platform', why: 'wp-load.php, wp-settings.php and friends' },
+    { pattern: 'index.php', provenance: 'platform' },
+    { pattern: 'xmlrpc.php', provenance: 'platform' },
+
+    // Libraries WordPress ships inside itself.
+    { pattern: 'wp-includes/ID3/**', provenance: 'third_party', why: 'getID3' },
+    { pattern: 'wp-includes/IXR/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/PHPMailer/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/Requests/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/SimplePie/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/Text/**', provenance: 'third_party', why: 'Text_Diff' },
+    { pattern: 'wp-includes/sodium_compat/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/random_compat/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/php-ai-client/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/certificates/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/codemirror/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/crop/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/imgareaselect/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/jcrop/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/jquery/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/mediaelement/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/plupload/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/swfupload/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/thickbox/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/tinymce/**', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/zxcvbn*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/backbone*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/underscore*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/clipboard*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/colorpicker*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/hoverIntent*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/json2*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/swfobject*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/tw-sack*', provenance: 'third_party' },
+    { pattern: 'wp-includes/js/twemoji*', provenance: 'third_party' },
+    { pattern: 'wp-includes/blocks/**', provenance: 'platform', why: "WordPress's own, despite the neighbours" },
+
+    // A site's own code. `wp-content/*/vendor` and `node_modules` are already
+    // third-party by the generic rules.
+    { pattern: 'wp-content/plugins/**', provenance: 'first_party' },
+    { pattern: 'wp-content/themes/**', provenance: 'first_party' },
+    { pattern: 'wp-content/mu-plugins/**', provenance: 'first_party' },
+  ],
+
   edgeKinds: [
     { id: 'wp:fires', label: 'fires', weight: 7, control: true, color: '#e11d48',
       description: 'Fires an action or filter.' },

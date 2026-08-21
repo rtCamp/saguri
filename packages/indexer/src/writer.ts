@@ -10,6 +10,8 @@ export interface FileWriteInput {
   size: number;
   mtime: number | null;
   result: ExtractResult;
+  /** Where this file's code comes from. Defaults to the repository's own. */
+  provenance?: string;
 }
 
 export interface WriteStats {
@@ -54,11 +56,12 @@ export class Writer {
     const raw = db.db;
 
     this.#insertFile = raw.prepare(
-      `INSERT INTO files (path, lang, content_hash, size, mtime, indexed_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO files (path, lang, content_hash, size, mtime, indexed_at, provenance)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(path) DO UPDATE SET
          lang = excluded.lang, content_hash = excluded.content_hash,
-         size = excluded.size, mtime = excluded.mtime, indexed_at = excluded.indexed_at
+         size = excluded.size, mtime = excluded.mtime, indexed_at = excluded.indexed_at,
+         provenance = excluded.provenance
        RETURNING id`,
     );
     this.#deleteFile = raw.prepare(`DELETE FROM files WHERE path = ?`);
@@ -123,6 +126,7 @@ export class Writer {
   write(input: FileWriteInput): number {
     const row = this.#insertFile.get(
       input.path, input.lang, input.contentHash, input.size, input.mtime, Date.now(),
+      input.provenance ?? 'first_party',
     ) as { id: number } | null;
     if (!row) throw new Error(`failed to insert file row for ${input.path}`);
     const fileId = row.id;
@@ -214,8 +218,13 @@ export class Writer {
   }
 
   /** Record a non-source file so a pack can find and read it. Never parsed. */
-  writeAuxiliary(input: { path: string; contentHash: string; size: number; mtime: number | null }): void {
-    this.#insertFile.get(input.path, null, input.contentHash, input.size, input.mtime, Date.now());
+  writeAuxiliary(
+    input: { path: string; contentHash: string; size: number; mtime: number | null; provenance?: string },
+  ): void {
+    this.#insertFile.get(
+      input.path, null, input.contentHash, input.size, input.mtime, Date.now(),
+      input.provenance ?? 'first_party',
+    );
   }
 
   removeFile(path: string): void {

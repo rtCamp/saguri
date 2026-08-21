@@ -1,11 +1,12 @@
 import { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS, type EdgeKind, type SymbolKind } from './kinds.ts';
-import type { LanguagePack, ModuleMapping, Pack } from './pack.ts';
+import type { LanguagePack, ModuleMapping, Pack, ProvenanceRule } from './pack.ts';
 
 export { definePack } from './pack.ts';
 export { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS } from './kinds.ts';
 export type { EdgeKind, SymbolKind } from './kinds.ts';
 export type {
   Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack, PackVocabulary, PassResult, ModuleMapping,
+  Provenance, ProvenanceRule,
 } from './pack.ts';
 
 /**
@@ -84,6 +85,16 @@ export class Registry {
 
   symbolKinds(): readonly SymbolKind[] {
     return [...this.#symbolKinds.values()];
+  }
+
+  /**
+   * Path rules for which code in the tree is not this repository's own.
+   *
+   * In pack registration order, and a later rule overrides an earlier one -- so a
+   * pack states its broad rule first and its exceptions after it.
+   */
+  provenanceRules(): ProvenanceRule[] {
+    return this.packs().flatMap((pack) => pack.provenance ?? []);
   }
 
   /**
