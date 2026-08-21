@@ -441,27 +441,30 @@ function resolveBindings(raw: Raw): void {
  * does not have `tag`. Shadowing is the normal case in every language here, so
  * the nearest binding is the only one that can be right.
  *
- * A name bound twice in one scope prefers the binding that carries a type: a
- * parameter with no type hint and a later `$x = new Foo` are both bindings of
- * `$x`, and the one that knows the type is the useful one.
+ * One row per (scope, name) is the storage contract, and a name bound twice in
+ * one scope is reconciled on the way in: two different stated types collapse to
+ * no type rather than to whichever was written first. See the binding insert in
+ * the indexer's writer.
  */
 function buildReceivers(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _recv`);
   raw.exec(`
     CREATE TEMP TABLE _recv AS
-    SELECT ref_id, target_symbol, target_qname FROM (
-      SELECT c.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname,
-             ROW_NUMBER() OVER (
-               PARTITION BY c.ref_id
-               ORDER BY c.depth,
-                        (b.target_symbol IS NULL),
-                        (b.target_qname IS NULL),
-                        b.rowid
-             ) AS rn
+    WITH nearest AS (
+      SELECT c.ref_id AS ref_id, MIN(c.depth) AS depth
         FROM _chain c
         JOIN refs r     ON r.id = c.ref_id AND r.receiver IS NOT NULL
         JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
-    ) WHERE rn = 1
+       GROUP BY c.ref_id
+    )
+    SELECT n.ref_id AS ref_id,
+           MIN(b.target_symbol) AS target_symbol,
+           MIN(b.target_qname) AS target_qname
+      FROM nearest n
+      JOIN _chain c   ON c.ref_id = n.ref_id AND c.depth = n.depth
+      JOIN refs r     ON r.id = n.ref_id
+      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+     GROUP BY n.ref_id
   `);
   raw.exec(`CREATE UNIQUE INDEX _recv_ref ON _recv(ref_id)`);
 }

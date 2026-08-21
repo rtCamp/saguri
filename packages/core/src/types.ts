@@ -54,7 +54,19 @@ export interface SymbolRow extends Range {
   meta: Record<string, unknown>;
 }
 
-export type BindingKind = 'import' | 'use' | 'alias' | 'param' | 'self' | 'catch';
+export type BindingKind =
+  | 'import'
+  | 'use'
+  | 'alias'
+  | 'param'
+  | 'self'
+  | 'catch'
+  /** A local whose type an assignment states: `$errors = new WP_Error()`. */
+  | 'assign'
+  /** A field whose type a declaration, a docblock, or an assignment states. */
+  | 'field'
+  /** A name declared in an enclosing global scope: PHP's `global $wpdb`. */
+  | 'global';
 
 export interface BindingRow {
   scopeId: ScopeId;

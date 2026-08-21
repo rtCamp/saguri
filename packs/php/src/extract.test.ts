@@ -364,3 +364,96 @@ spread(...$args);
     expect(r.refs.find((x) => x.name === 'spread')?.meta?.argc).toBeUndefined();
   });
 });
+
+describe('types stated outside a signature', () => {
+  test('an assignment of `new` types the local it assigns', () => {
+    const r = run(`<?php
+function edit() {
+  $errors = new WP_Error();
+  $errors->add('pass', 'nope');
+  $dynamic = make_something();
+  $dynamic->go();
+}
+`);
+    const bound = (name: string) => r.bindings.find((b) => b.localName === name);
+    expect(bound('$errors')?.targetQname).toBe('WP_Error');
+    expect(bound('$errors')?.kind).toBe('assign');
+    // Anything other than a `new` names no class, so nothing is recorded: a
+    // guessed type is worse than an unknown one.
+    expect(bound('$dynamic')).toBeUndefined();
+  });
+
+  test('a property type is a field binding on the class scope', () => {
+    const r = run(`<?php
+class Store {
+  /** @var Reader */
+  private $legacy;
+  private Writer $typed;
+  private string $name = '';
+  /** @var Reader|Writer */
+  private $either;
+  public function __construct(private Logger $log) {}
+}
+`);
+    const classScope = r.scopes.find((s) => s.kind === 'class')!.localId;
+    const field = (name: string) =>
+      r.bindings.find((b) => b.localName === name && b.scopeLocalId === classScope);
+
+    // The docblock is often the only place the type appears in PHP this old.
+    expect(field('$this->legacy')?.targetQname).toBe('Reader');
+    expect(field('$this->typed')?.targetQname).toBe('Writer');
+    // A promoted constructor parameter declares a property too.
+    expect(field('$this->log')?.targetQname).toBe('Logger');
+    // `string` names no declaration, and a union names two: neither is a type
+    // the resolver can look a member up on.
+    expect(field('$this->name')).toBeUndefined();
+    expect(field('$this->either')).toBeUndefined();
+  });
+
+  test('`$this->prop = new Foo()` types the property, not just the method', () => {
+    const r = run(`<?php
+class Store {
+  public function boot() { $this->cache = new Cache(); }
+  public function use() { return $this->cache->get('k'); }
+}
+`);
+    const classScope = r.scopes.find((s) => s.kind === 'class')!.localId;
+    const binding = r.bindings.find((b) => b.localName === '$this->cache');
+    // On the class scope: `$this->cache` means the same thing in every method.
+    expect(binding?.scopeLocalId).toBe(classScope);
+    expect(binding?.targetQname).toBe('Cache');
+    expect(binding?.kind).toBe('field');
+  });
+
+  test('`instanceof` types the guarded block, and only the guarded block', () => {
+    const r = run(`<?php
+class File {
+  public $headers;
+  public function go($res) {
+    $this->headers = wp_remote_retrieve_headers($res);
+    if ($this->headers instanceof \\WpOrg\\Requests\\Utility\\CaseInsensitiveDictionary) {
+      $this->headers = $this->headers->getAll();
+    }
+    return $this->headers;
+  }
+}
+`);
+    const block = r.scopes.find((s) => s.kind === 'block');
+    expect(block).toBeDefined();
+    const narrowed = r.bindings.find((b) => b.scopeLocalId === block!.localId);
+    expect(narrowed?.localName).toBe('$this->headers');
+    expect(narrowed?.targetQname).toBe('WpOrg\\Requests\\Utility\\CaseInsensitiveDictionary');
+
+    // The call inside the guard is attributed to the block, so the narrowed
+    // type is the nearest binding for it and the property's own type is not
+    // overwritten anywhere else.
+    const call = r.refs.find((x) => x.name === 'getAll');
+    expect(call?.scopeLocalId).toBe(block!.localId);
+  });
+
+  test('an if with no instanceof test opens no scope', () => {
+    const r = run(`<?php function f($flag) { if ($flag) { go(); } }`);
+    expect(r.scopes.some((s) => s.kind === 'block')).toBe(false);
+    expect(r.refs.some((x) => x.name === 'go')).toBe(true);
+  });
+});

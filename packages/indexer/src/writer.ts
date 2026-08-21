@@ -81,8 +81,30 @@ export class Writer {
        ON CONFLICT(id) DO NOTHING`,
     );
     this.#insertBinding = raw.prepare(
+      /*
+       * One row per (scope, name), and a name bound twice has to be reconciled
+       * rather than raced.
+       *
+       * `DO NOTHING` kept whichever the pack emitted first, which for
+       * `$tool = new Reader(); if (...) { $tool = new Writer(); }` means the
+       * resolver reads a type that holds on one path out of two -- a guess
+       * wearing a type's clothes, and worse than not knowing. Two *different*
+       * stated types collapse to no type: the name is a local, and which class
+       * it holds is not knowable from the scope. One stated type and one silence
+       * keep the type, which is what an untyped parameter later assigned a
+       * `new Foo` should mean.
+       *
+       * This is scope-wide, not flow-sensitive: the type holds for the whole
+       * scope including lines above the assignment. `instanceof` narrowing is
+       * the one place a pack opens a block scope to say otherwise.
+       */
       `INSERT INTO bindings (scope_id, local_name, target_qname, target_symbol, kind, source_module)
-       VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(scope_id, local_name) DO NOTHING`,
+       VALUES (?, ?, ?, NULL, ?, ?)
+       ON CONFLICT(scope_id, local_name) DO UPDATE SET target_qname = CASE
+         WHEN bindings.target_qname IS NULL              THEN excluded.target_qname
+         WHEN excluded.target_qname IS NULL              THEN bindings.target_qname
+         WHEN bindings.target_qname = excluded.target_qname THEN bindings.target_qname
+       END`,
     );
     this.#ownerOf = raw.prepare(`SELECT file_id FROM symbols WHERE id = ?`);
     this.#linkScope = raw.prepare(`UPDATE scopes SET symbol_id = ? WHERE id = ?`);

@@ -178,6 +178,36 @@
       "at": "js/widgets.js:11:render",
       "expect": null,
       "why": "lib/measure.js declares no parameters but reads `arguments`, which in JavaScript means any number, so both candidates accept two and nothing separates them"
+    },
+    {
+      "at": "php/src/Fields.php:48:read",
+      "expect": "App\\Fields\\Writer::read",
+      "why": "`$tool = new Writer()` states the type"
+    },
+    {
+      "at": "php/src/Fields.php:53:read",
+      "expect": "App\\Fields\\Reader::read",
+      "why": "the property's only stated type is its `@var Reader` docblock"
+    },
+    {
+      "at": "php/src/Fields.php:58:read",
+      "expect": "App\\Fields\\Writer::read",
+      "why": "a declared property type is as good as a parameter type hint"
+    },
+    {
+      "at": "php/src/Fields.php:63:read",
+      "expect": "App\\Fields\\Reader::read",
+      "why": "a promoted constructor parameter declares a property too"
+    },
+    {
+      "at": "php/src/Fields.php:76:read",
+      "expect": null,
+      "why": "assigned Reader on one path and Writer on another in the same scope: a local of no knowable class"
+    },
+    {
+      "at": "php/src/Fields.php:83:read",
+      "expect": "App\\Fields\\Writer::read",
+      "why": "`instanceof` makes the type certain inside the guard, and the parameter has no type at all"
     }
   ]
 }

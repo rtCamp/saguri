@@ -402,3 +402,61 @@ describe('determinism', () => {
     expect(snapshot()).toBe(before);
   });
 });
+
+describe('a name bound twice in one scope', () => {
+  test('two stated types collapse to no type, rather than to the first one', async () => {
+    // `DO NOTHING` on the binding insert kept whichever the pack emitted first,
+    // so the resolver read a type that holds on one path out of two. One row per
+    // (scope, name) is the storage contract; reconciling them is not optional.
+    const { db } = await build({
+      'src/two.php': `<?php
+class Reader { public function read() {} }
+class Writer { public function read() {} }
+function pick($flag) {
+  $tool = new Reader();
+  if ($flag) { $tool = new Writer(); }
+  return $tool->read();
+}
+`,
+    });
+
+    const binding = db.db
+      .query<{ target_qname: string | null }, []>(
+        `SELECT target_qname FROM bindings WHERE local_name = '$tool'`,
+      )
+      .all();
+    expect(binding).toHaveLength(1);
+    expect(binding[0]?.target_qname).toBeNull();
+
+    // With no knowable type it falls to the name rungs, where two classes
+    // declare `read` -- a candidate list, not an answer.
+    const call = ref(db, 'read');
+    expect(call?.confidence).toBe(0.25);
+  });
+
+  test('one stated type and one silence keeps the type', async () => {
+    // An untyped parameter later assigned a `new Foo` knows something, and
+    // dropping it would throw away the only type in the function.
+    const { db } = await build({
+      'src/one.php': `<?php
+class Reader { public function read() {} }
+class Writer { public function read() {} }
+function pick($tool) {
+  $tool = new Writer();
+  return $tool->read();
+}
+`,
+    });
+
+    expect(
+      db.db
+        .query<{ target_qname: string | null }, []>(
+          `SELECT target_qname FROM bindings WHERE local_name = '$tool'`,
+        )
+        .get()?.target_qname,
+    ).toBe('Writer');
+
+    const call = ref(db, 'read');
+    expect(call?.confidence).toBe(0.9);
+  });
+});

@@ -44,6 +44,9 @@ class Context {
   namespace = '';
   /** Qualified name of the enclosing class-like declaration, if any. */
   container: string | null = null;
+  /** Scope of that declaration: where a field's type belongs, since
+   *  `$this->headers` means the same thing in every method of the class. */
+  containerScope: number | null = null;
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
   anonymousCount = 0;
@@ -184,6 +187,11 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'catch_clause':
       bindCatch(node, ctx);
       break;
+    case 'assignment_expression':
+      bindAssignment(node, ctx);
+      break;
+    case 'if_statement':
+      return visitIf(node, ctx, input);
     case 'require_expression':
     case 'require_once_expression':
     case 'include_expression':
@@ -248,8 +256,10 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   const outer = ctx.scope;
 
   const previousContainer = ctx.container;
+  const previousContainerScope = ctx.containerScope;
   ctx.container = qname;
   const opened = ctx.openScope('class', name, node);
+  ctx.containerScope = opened;
   ctx.addSymbol({
     scopeLocalId: outer,
     kind,
@@ -270,6 +280,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   visitChildren(node, ctx, input);
   ctx.closeScope();
   ctx.container = previousContainer;
+  ctx.containerScope = previousContainerScope;
 }
 
 function visitTraitUse(node: Node, ctx: Context): void {
@@ -466,12 +477,24 @@ function bindParameters(node: Node, ctx: Context): void {
     if (!nameNode) continue;
     const typeNode = field(param, 'type');
     const typeName = typeNode ? normaliseQualified(stripNullable(typeNode.text)) : null;
+    const nominal = typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null;
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: nameNode.text,
-      targetQname: typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null,
+      targetQname: nominal,
       kind: 'param',
     });
+
+    // `public function __construct(private Logger $log)` declares a property as
+    // well as a parameter, and `$this->log` is how the rest of the class says it.
+    if (param.type === 'property_promotion_parameter' && nominal && ctx.containerScope !== null) {
+      ctx.bindings.push({
+        scopeLocalId: ctx.containerScope,
+        localName: `$this->${nameNode.text.replace(/^\$/, '')}`,
+        targetQname: nominal,
+        kind: 'field',
+      });
+    }
   }
 }
 
@@ -505,6 +528,154 @@ function bindCatch(node: Node, ctx: Context): void {
     targetQname: single,
     kind: 'catch',
   });
+}
+
+/**
+ * `$errors = new WP_Error()` types `$errors`.
+ *
+ * The most common way a type is stated in PHP outside a signature, and until now
+ * the resolver saw only a bare `add` at `$errors->add(...)` -- one of nine
+ * classes in WordPress core that declare it. A `new` is the only right-hand side
+ * read: it names its class outright, and anything else is a guess.
+ *
+ * `$this->headers = new Foo()` is recorded against the *class* scope, not the
+ * method it was written in, because `$this->headers` means the same thing in
+ * every method of the class. The receiver is stored as written -- the ladder
+ * matches receivers textually, so `$this->headers->getAll()` finds it.
+ *
+ * A name assigned two different types in one scope is left untyped by the
+ * resolver rather than resolved to whichever came first.
+ */
+function bindAssignment(node: Node, ctx: Context): void {
+  const left = field(node, 'left');
+  const right = field(node, 'right');
+  if (!left || !right) return;
+
+  const type = newlyCreatedType(right);
+  if (!type) return;
+
+  if (left.type === 'variable_name') {
+    if (ctx.scope === null) return;
+    ctx.bindings.push({ scopeLocalId: ctx.scope, localName: left.text, targetQname: type, kind: 'assign' });
+    return;
+  }
+
+  // `$this->prop = new Foo()`, in whatever method it is written in.
+  if (left.type === 'member_access_expression' && ctx.containerScope !== null) {
+    const object = field(left, 'object');
+    const name = field(left, 'name');
+    if (object?.text === '$this' && name) {
+      ctx.bindings.push({
+        scopeLocalId: ctx.containerScope,
+        localName: `$this->${name.text}`,
+        targetQname: type,
+        kind: 'field',
+      });
+    }
+  }
+}
+
+/**
+ * `if ( $x instanceof Foo ) { ... }` types `$x` inside the body.
+ *
+ * The one flow-sensitive rule here, and it is worth the exception because the
+ * body of the guard is the only place the type is *certain*. WordPress's
+ * WP_SimplePie_File holds a `$headers` that is a string, an array, or a
+ * `WpOrg\Requests\Utility\CaseInsensitiveDictionary` depending on where you
+ * look -- and it calls `$this->headers->getAll()` inside exactly this guard.
+ * Typing the property class-wide from that line would be false everywhere else
+ * in the class; typing it for the block is simply what the source says.
+ *
+ * The narrowed binding lives in a block scope over the body, so the nearest
+ * binding wins inside it and the property's own type wins outside.
+ */
+function visitIf(node: Node, ctx: Context, input: ExtractInput): void {
+  const body = field(node, 'body');
+  const narrowing = instanceofNarrowing(field(node, 'condition'));
+
+  for (const child of node.namedChildren) {
+    // By position: web-tree-sitter hands out a fresh wrapper per access, so the
+    // body node and the same child are never the same object.
+    const isBody = body !== null && child.startIndex === body.startIndex;
+    if (isBody && narrowing && ctx.scope !== null) {
+      ctx.openScope('block', null, child);
+      ctx.bindings.push({
+        scopeLocalId: ctx.scope!,
+        localName: narrowing.name,
+        targetQname: narrowing.type,
+        kind: 'assign',
+      });
+      visitChildren(child, ctx, input);
+      ctx.closeScope();
+      continue;
+    }
+    visit(child, ctx, input);
+  }
+}
+
+/** The `$x instanceof Foo` a condition asserts, if that is all it asserts. */
+function instanceofNarrowing(condition: Node | null): { name: string; type: string } | null {
+  let node = condition;
+  while (node && node.type === 'parenthesized_expression') node = node.namedChildren[0] ?? null;
+  if (!node || node.type !== 'binary_expression') return null;
+
+  const left = field(node, 'left');
+  const right = field(node, 'right');
+  if (!left || !right) return null;
+  if (field(node, 'operator')?.text !== 'instanceof') return null;
+  if (right.type !== 'name' && right.type !== 'qualified_name') return null;
+
+  const name = receiverName(left);
+  return name ? { name, type: normaliseQualified(right.text) } : null;
+}
+
+/** `$x` or `$this->prop`, written the way a receiver is written. */
+function receiverName(node: Node): string | null {
+  if (node.type === 'variable_name') return node.text;
+  if (node.type === 'member_access_expression') {
+    const object = field(node, 'object');
+    const name = field(node, 'name');
+    if (object?.text === '$this' && name) return `$this->${name.text}`;
+  }
+  return null;
+}
+
+/** The class a `new` expression names, or null for anything less certain. */
+function newlyCreatedType(node: Node): string | null {
+  if (node.type !== 'object_creation_expression') return null;
+  const target = node.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
+  return target ? normaliseQualified(target.text) : null;
+}
+
+/**
+ * A property's declared type, and its `@var` docblock.
+ *
+ * `private WP_Styles $styles;` is as good as a parameter type hint. WordPress is
+ * mostly older than typed properties, so the docblock matters as much: the
+ * `@var` line is how `$this->headers` says it holds a
+ * `WpOrg\Requests\Utility\CaseInsensitiveDictionary`.
+ *
+ * A union or a nullable-with-more-than-one-arm is left untyped: picking an arm
+ * is the guessing this is meant to replace.
+ */
+function propertyType(node: Node, doc: string | undefined): string | null {
+  const declared = field(node, 'type') ?? node.namedChildren.find(
+    (c) => ['named_type', 'primitive_type', 'optional_type', 'union_type'].includes(c.type),
+  );
+  if (declared) {
+    const text = stripNullable(declared.text);
+    if (!text.includes('|') && !NON_NOMINAL_TYPES.has(text.toLowerCase())) return normaliseQualified(text);
+  }
+
+  if (!doc) return null;
+  const match = /@var\s+([^\s*]+)/.exec(doc);
+  if (!match) return null;
+  const written = match[1]!.replace(/\[\]$/, '');
+  const arms = written.split('|').filter((a) => a.toLowerCase() !== 'null');
+  if (arms.length !== 1) return null;
+  const type = stripNullable(arms[0]!);
+  if (!type || NON_NOMINAL_TYPES.has(type.toLowerCase()) || !/^[\\\w]+$/.test(type)) return null;
+  return normaliseQualified(type);
 }
 
 function stripNullable(text: string): string {
@@ -543,10 +714,22 @@ function pushReturnTypeRef(ctx: Context, node: Node): void {
 }
 
 function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
+  const doc = docOf(node, input).doc;
+  const type = propertyType(node, doc);
+
   for (const element of node.namedChildren) {
     if (element.type !== 'property_element') continue;
     const variable = element.namedChildren.find((c) => c.type === 'variable_name');
     if (!variable) continue;
+
+    if (type && ctx.containerScope !== null) {
+      ctx.bindings.push({
+        scopeLocalId: ctx.containerScope,
+        localName: `$this->${variable.text.replace(/^\$/, '')}`,
+        targetQname: type,
+        kind: 'field',
+      });
+    }
 
     const bare = variable.text.replace(/^\$/, '');
     const qname = ctx.container ? `${ctx.container}::$${bare}` : qualify(ctx.namespace, `$${bare}`);
@@ -687,8 +870,10 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
 
   const outer = ctx.scope;
   const previousContainer = ctx.container;
+  const previousContainerScope = ctx.containerScope;
   ctx.container = qname;
   const opened = ctx.openScope('class', null, node);
+  ctx.containerScope = opened;
   ctx.addSymbol({
     scopeLocalId: outer,
     kind: 'class',
@@ -706,6 +891,7 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
   visitChildren(body, ctx, input);
   ctx.closeScope();
   ctx.container = previousContainer;
+  ctx.containerScope = previousContainerScope;
 }
 
 function visitInclude(node: Node, ctx: Context): void {
