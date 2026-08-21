@@ -17,6 +17,7 @@ import type { GraphDb } from '@saguri/core';
  *   ----  an import naming another package: recorded as external and taken off
  *         the ladder entirely, because every rung below matches on a bare name
  *         and would happily return a local class that merely shares it
+ *   0.92  a declaration in the enclosing scope chain (a local, a nested class)
  *   0.90  a receiver whose type is known
  *   0.88  a member inherited from an ancestor class
  *   0.87  a receiver that names a class outright (`Crypto32::box_secretkey()`)
@@ -181,6 +182,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
     // reference, and every later rung is a guess next to it.
     progress('imports');
     report.external = markExternal(raw);
+
+    progress('enclosing scopes');
+    resolveInScope(raw);
 
     progress('typed receivers');
     resolveTypedReceivers(raw);
@@ -525,6 +529,39 @@ function resolveViaBindings(raw: Raw): void {
      WHERE ${IN_REPO_BINDING}
      GROUP BY c.ref_id
   `, 0.95);
+}
+
+/**
+ * A declaration in the reference's own scope chain.
+ *
+ * `widgetModel = new ModelConstructor( modelAttributes )` in widgets/media.js
+ * names a `var` declared 44 lines above it, in the same function body. Nothing
+ * bound it -- it is a declaration, not an import -- so the ladder fell through
+ * to the file-wide rungs, where three functions in that file declare a
+ * `ModelConstructor` and the answer became a candidate list.
+ *
+ * Lexical scope is the whole point of the scope tables, and this is the rung
+ * that uses them for declarations rather than for bindings: nearest enclosing
+ * scope wins, and a name declared in an inner scope shadows the same name
+ * outside it exactly as the language says.
+ *
+ * Only for references with no receiver: a member call is about the receiver's
+ * type, not about what happens to be in scope.
+ */
+function resolveInScope(raw: Raw): void {
+  applyPass(raw, `
+    SELECT ref_id, sym FROM (
+      SELECT c.ref_id AS ref_id, MIN(s.id) AS sym, MIN(c.depth) AS depth,
+             count(DISTINCT s.id) AS n
+        FROM _chain c
+        JOIN refs r ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
+        JOIN _sym s ON s.scope_id = c.scope_id AND s.name = r.name
+       WHERE json_extract(r.meta, '$.external') IS NULL
+         AND NOT (s.klass = 'method' AND r.role = 'call')
+       GROUP BY c.ref_id, c.depth
+    ) WHERE n = 1
+    GROUP BY ref_id HAVING depth = MIN(depth)
+  `, 0.92);
 }
 
 /** `$this->run()`, `self::make()`, and any parameter with a type hint. */

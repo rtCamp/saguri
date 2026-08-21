@@ -529,3 +529,53 @@ describe("what the repository says about its own layout", () => {
     expect(JSON.parse(ref(db, 'Session')!.meta).external).toBe('requests');
   });
 });
+
+describe('declarations in the enclosing scope', () => {
+  test('a local shadows the same name declared elsewhere in the file', async () => {
+    // widgets/media.js declares `ModelConstructor` as a `var` in three separate
+    // functions, and `new ModelConstructor( attrs )` sits 44 lines below one of
+    // them. Nothing binds it -- it is a declaration, not an import -- so the
+    // ladder fell through to the file-wide rungs and three candidates became a
+    // candidate list.
+    const { db } = await build({
+      'src/widgets.js': `export function addWidget(attrs) {
+  var ModelConstructor = pickModel(attrs);
+  return new ModelConstructor(attrs);
+}
+
+export function addControl(attrs) {
+  var ModelConstructor = pickControl(attrs);
+  return ModelConstructor;
+}
+`,
+    });
+
+    const call = db.db
+      .query<{ confidence: number; line: number }, []>(
+        `SELECT r.confidence, s.line_start AS line
+           FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+          WHERE r.name = 'ModelConstructor' AND r.role = 'new'`,
+      )
+      .get();
+    expect(call?.confidence).toBe(0.92);
+    // The one in its own function, not the one six lines further down.
+    expect(call?.line).toBe(2);
+  });
+
+  test('a method is never what a bare call in scope means', async () => {
+    // The scope chain of a method body includes its class, so without this the
+    // rung would answer `count($items)` with the enclosing class's own method --
+    // which is not what PHP does with a bare call.
+    const { db } = await build({
+      'src/counter.php': `<?php
+class Counter {
+  public function count() { return 0; }
+  public function total($items) { return count($items); }
+}
+`,
+    });
+
+    // Recorded as a candidate at 0.25, which is not an answer.
+    expect(ref(db, 'count')?.confidence).toBe(0.25);
+  });
+});
