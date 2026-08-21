@@ -15,9 +15,10 @@ Resolution is measured rather than asserted. Against 200 hand-labelled reference
 sites in WordPress core, scored at the confidence an agent would act on:
 **precision 100%, recall 99.2%, abstention 100%** — of the answers it gives,
 every one is right; of the answers it owed, it gives all but one; and it declines
-every time it should. 58.2% of all 155,532 references resolve confidently, the
-rest being language builtins, calls into dependencies, and a candidate list where
-the source genuinely does not say. `scripts/score-labels.ts` reproduces it.
+every time it should. Of the references whose target is actually in the
+repository, **82% resolve to an answer an agent can act on**; the other 29% of
+all references name a language builtin or a dependency and have nothing in the
+index to reach. `scripts/score-labels.ts` reproduces it.
 
 ## Install
 

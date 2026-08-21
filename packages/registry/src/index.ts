@@ -122,6 +122,23 @@ export class Registry {
     return out;
   }
 
+  /**
+   * Per-language builtin *and* global names, for the resolver's candidate rung.
+   *
+   * Both lists answer the same question there: is this name the language's own?
+   * A bare `substr` is PHP's and a bare `$` is jQuery's, and neither should be
+   * handed a candidate list because some class in the repository declares one.
+   */
+  languageVocabulary(): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const pack of this.packs()) {
+      for (const language of pack.languages ?? []) {
+        out.set(language.id, new Set([...(language.builtins ?? []), ...(language.globals ?? [])]));
+      }
+    }
+    return out;
+  }
+
   /** Per-language builtin and global names, for classifying unresolved refs. */
   vocabularyByLanguage(): Map<string, { builtins: Set<string>; globals: Set<string> }> {
     const out = new Map<string, { builtins: Set<string>; globals: Set<string> }>();

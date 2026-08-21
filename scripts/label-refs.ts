@@ -36,7 +36,12 @@ const onlyUnresolved = args.includes('--unresolved');
 const registry = buildRegistry();
 const db = GraphDb.open({ path: ':memory:', root });
 await index({ root, db, registry });
-resolve({ db, interop: registry.languageInterop(), globals: registry.runtimeGlobals() });
+resolve({
+  db,
+  interop: registry.languageInterop(),
+  globals: registry.runtimeGlobals(),
+  builtins: registry.languageVocabulary(),
+});
 
 const rows = db.db
   .prepare(

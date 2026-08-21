@@ -34,6 +34,7 @@ resolve({
   db,
   interop: registry.languageInterop(),
   globals: registry.runtimeGlobals(),
+  builtins: registry.languageVocabulary(),
   moduleMap: await registry.moduleMap(root),
 });
 

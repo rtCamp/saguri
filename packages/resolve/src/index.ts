@@ -71,6 +71,16 @@ export interface ResolveOptions {
    */
   globals?: ReadonlyMap<string, ReadonlySet<string>>;
   /**
+   * Language id -> names the language itself defines, from
+   * `Registry.vocabularyByLanguage()`.
+   *
+   * Used for one thing: a bare call to `substr` is PHP's `substr`, and must not
+   * be handed a candidate list because sodium_compat happens to declare a
+   * `Util::substr`. The confident rungs are unaffected -- a repository that
+   * really does declare one function of that name still resolves to it.
+   */
+  builtins?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
    * First-party module prefixes, from `Registry.moduleMap(root)`: composer.json's
    * psr-4 map, tsconfig's path aliases.
    *
@@ -236,7 +246,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
     inferTypes(raw, progress, false);
 
     progress('ambiguous candidates');
-    report.ambiguous = recordAmbiguous(raw);
+    report.ambiguous = recordAmbiguous(raw, options.builtins);
 
     progress('undeclared names');
     markUndeclared(raw);
@@ -1472,7 +1482,30 @@ function markUndeclared(raw: Raw): void {
  * inflating the graph with one edge per candidate, which would cost an agent
  * far more tokens than the extra recall is worth.
  */
-function recordAmbiguous(raw: Raw): number {
+function recordAmbiguous(raw: Raw, builtins: ReadonlyMap<string, ReadonlySet<string>> | undefined): number {
+  // A name the language defines is not resolved by guessing between several
+  // local declarations. `substr($s, 0, 3)` is PHP's substr, and the candidate
+  // rung was answering it with `ParagonIE_Sodium_Core_Util::substr` -- 2,340
+  // times on WordPress core, the single largest group in this tier, alongside
+  // `count`, `strlen`, `file_exists`, `header`, `parse_url` and `fread`. Only
+  // the candidate rung is refused: a bare call is still resolved confidently to
+  // a repository declaration when there is exactly one, which is what a real
+  // polyfill of a builtin looks like.
+  raw.exec(`DROP TABLE IF EXISTS _builtin`);
+  raw.exec(`CREATE TEMP TABLE _builtin (lang TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (lang, name))`);
+  if (builtins) {
+    const insert = raw.prepare(`INSERT OR IGNORE INTO _builtin (lang, name) VALUES (?, ?)`);
+    for (const [lang, names] of builtins) for (const name of names) insert.run(lang, name);
+  }
+  raw.exec(`
+    DELETE FROM _want WHERE ref_id IN (
+      SELECT w.ref_id FROM _want w
+        JOIN refs r  ON r.id = w.ref_id AND r.receiver IS NULL
+        JOIN files f ON f.id = r.file_id
+        JOIN _builtin b ON b.lang = f.lang AND b.name = r.name
+    )
+  `);
+
   // The worklist was built before the last inference round, which resolved some
   // of it. Recording a candidate list over a real answer would be a regression
   // wearing a candidate list's clothes.
@@ -1590,7 +1623,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_inferred', '_bind',
+    '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_inferred', '_bind', '_builtin',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

@@ -21,6 +21,7 @@ async function scoreFixtures(options: { minConfidence?: number } = {}) {
     db,
     interop: registry.languageInterop(),
     globals: registry.runtimeGlobals(),
+    builtins: registry.languageVocabulary(),
     moduleMap: await registry.moduleMap(FIXTURES),
   });
   const score = scoreResolution(db, labels, options);

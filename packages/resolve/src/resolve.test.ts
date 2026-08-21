@@ -639,3 +639,58 @@ describe('an index built by an older build', () => {
     expect(upgraded.unchanged).toBe(0);
   });
 });
+
+describe('names the language defines', () => {
+  test('a builtin is not answered with a candidate list', async () => {
+    // The largest single group in the ambiguous tier on WordPress core:
+    // `substr($s, 0, 3)` was being answered with sodium_compat's
+    // `ParagonIE_Sodium_Core_Util::substr`, 2,340 times. The packs had always
+    // declared substr a builtin; the resolver consulted that list only to
+    // classify what it had already failed to resolve.
+    const files = {
+      'src/util.php': `<?php
+class Util { public static function substr($s, $o, $l) { return $s; } }
+class Other { public static function substr($s, $o, $l) { return $s; } }
+function chop($s) { return substr($s, 0, 3); }
+`,
+    };
+
+    const registry = buildRegistry();
+    const root = mkdtempSync(join(tmpdir(), 'sgr-builtin-'));
+    dirs.push(root);
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src/util.php'), files['src/util.php']);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    await index({ root, db, registry });
+
+    // Without the vocabulary: a candidate list pointing at one of two classes.
+    resolve({ db });
+    expect(ref(db, 'substr')?.confidence).toBe(0.25);
+
+    // With it: unresolved, and classified as the builtin it is.
+    resolve({ db, builtins: registry.languageVocabulary() });
+    const call = ref(db, 'substr');
+    expect(call?.resolved_symbol).toBeNull();
+    expect(call?.confidence).toBe(0);
+  });
+
+  test('a real polyfill of a builtin still resolves', async () => {
+    // Only the candidate rung is refused. One declaration of that name in the
+    // repository is not a guess, and refusing it would be the overreach this
+    // rule exists to prevent.
+    const registry = buildRegistry();
+    const root = mkdtempSync(join(tmpdir(), 'sgr-polyfill-'));
+    dirs.push(root);
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src/poly.js'), `export function fetch(url) { return url; }
+export function load(u) { return fetch(u); }
+`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    await index({ root, db, registry });
+    resolve({ db, builtins: registry.languageVocabulary() });
+
+    expect(ref(db, 'fetch')?.confidence).toBeGreaterThanOrEqual(0.5);
+  });
+});

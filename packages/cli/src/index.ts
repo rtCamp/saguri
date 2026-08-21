@@ -159,6 +159,7 @@ export async function run(argv: readonly string[]): Promise<number> {
               // A call on `Math` or `$` is external, and the packs already say
               // which names those are.
               globals: registry.runtimeGlobals(),
+              builtins: registry.languageVocabulary(),
               // composer.json's psr-4 map and tsconfig's path aliases: what the
               // repository has already written down about its own layout.
               moduleMap: await registry.moduleMap(root),
