@@ -694,3 +694,46 @@ export function load(u) { return fetch(u); }
     expect(ref(db, 'fetch')?.confidence).toBeGreaterThanOrEqual(0.5);
   });
 });
+
+describe('machine-generated files', () => {
+  test('a minified bundle is recorded but not parsed', async () => {
+    // One WordPress plugin's `assets/src/libs/d3.js` contributes 6,412 symbols
+    // named `Zn`, `a` and `Ru`, and 38% of that repository's references live in
+    // six vendored bundles. Every one of those names joins the candidate set for
+    // every other file in the repository.
+    const root = mkdtempSync(join(tmpdir(), 'sgr-gen-'));
+    dirs.push(root);
+    mkdirSync(join(root, 'libs'), { recursive: true });
+    writeFileSync(join(root, 'app.js'), `import { thing } from './libs/lib.min.js';\nexport function go() { return thing(); }\n`);
+    writeFileSync(join(root, 'libs/lib.min.js'), `function a(b){return b}${'/*'.padEnd(6000, 'x')}*/export{a as thing};\n`);
+    // A bundle without a telling name: long lines throughout is the signal.
+    writeFileSync(join(root, 'libs/bundle.js'), `var Zn=1;${'x'.repeat(6000)}\nvar Ru=2;${'y'.repeat(6000)}\n`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    const report = await index({ root, db, registry: buildRegistry() });
+    expect(report.generated.sort()).toEqual(['libs/bundle.js', 'libs/lib.min.js']);
+
+    // Recorded, so it is visible and nothing pretends it is absent.
+    const files = db.db.query<{ path: string; lang: string | null }, []>(`SELECT path, lang FROM files ORDER BY path`).all();
+    expect(files.map((f) => f.path)).toEqual(['app.js', 'libs/bundle.js', 'libs/lib.min.js']);
+    expect(files.find((f) => f.path === 'libs/bundle.js')?.lang).toBeNull();
+    expect(db.db.query<{ c: number }, []>(`SELECT count(*) c FROM symbols WHERE name = 'Zn'`).get()?.c).toBe(0);
+  });
+
+  test('one long line does not make a file generated', async () => {
+    // WordPress's twentytwentyone/block-patterns.php has a 6,808-character line
+    // of pattern markup and SimplePie's Parser.php a 6,618-character regex.
+    // Both are source, and skipping either drops real declarations silently.
+    const root = mkdtempSync(join(tmpdir(), 'sgr-long-'));
+    dirs.push(root);
+    writeFileSync(
+      join(root, 'patterns.php'),
+      `<?php\nfunction patterns() {\n  $markup = '${'<!-- wp:paragraph --><p>x</p>'.repeat(300)}';\n  return $markup;\n}\n`,
+    );
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    const report = await index({ root, db, registry: buildRegistry() });
+    expect(report.generated).toEqual([]);
+    expect(db.db.query<{ c: number }, []>(`SELECT count(*) c FROM symbols WHERE name = 'patterns'`).get()?.c).toBe(1);
+  });
+});

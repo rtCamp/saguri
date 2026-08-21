@@ -234,6 +234,12 @@ export async function run(argv: readonly string[]): Promise<number> {
                 `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous` +
                   ` (a candidate list, not an answer)\n`,
             );
+            if (report.generated.length > 0) {
+              process.stderr.write(
+                `  ${report.generated.length} machine-generated files recorded but not parsed` +
+                  ` (${report.generated.slice(0, 3).join(', ')}${report.generated.length > 3 ? ', …' : ''})\n`,
+              );
+            }
             if (report.extractorsChanged && report.parsed > 0) {
               process.stderr.write('  (reparsed everything: the extractors changed since this index was built)\n');
             }
