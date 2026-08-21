@@ -47,6 +47,9 @@ class Context {
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
   anonymousCount = 0;
+  /** The same, for `new class {}`. Separate so adding a closure does not
+   *  renumber every anonymous class in the file, and vice versa. */
+  anonymousClassCount = 0;
 
   #nextScopeId = 0;
 
@@ -173,6 +176,9 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       visitMethodCall(node, ctx);
       break;
     case 'object_creation_expression':
+      // An anonymous class owns its body: it opens a scope, and returns rather
+      // than falling through to the generic descent below.
+      if (anonymousClassBody(node)) return visitAnonymousClass(node, ctx, input);
       visitObjectCreation(node, ctx);
       break;
     case 'catch_clause':
@@ -258,25 +264,9 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   // extends / implements are emitted inside the class scope so they attribute
   // to the class symbol. Emitting them in the enclosing scope attaches them to
   // a scope no symbol owns, and the edges vanish.
-  for (const child of node.namedChildren) {
-    if (child.type === 'base_clause') {
-      for (const base of child.namedChildren) {
-        if (base.type !== 'name' && base.type !== 'qualified_name') continue;
-        pushTypeRef(ctx, base, 'extends');
-      }
-    }
-    if (child.type === 'class_interface_clause') {
-      for (const iface of child.namedChildren) {
-        if (iface.type !== 'name' && iface.type !== 'qualified_name') continue;
-        pushTypeRef(ctx, iface, 'implements');
-      }
-    }
-  }
+  pushBaseRefs(node, ctx);
   // Bind `self`/`static` so M2 can resolve them without a special case.
-  const scope = ctx.scope!;
-  for (const alias of ['self', 'static', '$this']) {
-    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
-  }
+  bindSelf(ctx, qname);
   visitChildren(node, ctx, input);
   ctx.closeScope();
   ctx.container = previousContainer;
@@ -302,6 +292,33 @@ function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): 
     off: pos.offStart,
     ...(text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
   });
+}
+
+/** `extends` / `implements` / `use Trait` of a class-like declaration.
+ *  Emitted inside the class scope so they attribute to the class symbol. */
+function pushBaseRefs(node: Node, ctx: Context): void {
+  for (const child of node.namedChildren) {
+    if (child.type === 'base_clause') {
+      for (const base of child.namedChildren) {
+        if (base.type !== 'name' && base.type !== 'qualified_name') continue;
+        pushTypeRef(ctx, base, 'extends');
+      }
+    }
+    if (child.type === 'class_interface_clause') {
+      for (const iface of child.namedChildren) {
+        if (iface.type !== 'name' && iface.type !== 'qualified_name') continue;
+        pushTypeRef(ctx, iface, 'implements');
+      }
+    }
+  }
+}
+
+function bindSelf(ctx: Context, qname: string): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  for (const alias of ['self', 'static', '$this']) {
+    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
+  }
 }
 
 function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
@@ -571,6 +588,62 @@ function visitObjectCreation(node: Node, ctx: Context): void {
     off: pos.offStart,
     ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
   });
+}
+
+/** The body of `new class(...) { ... }`, or null for `new Foo(...)`. */
+function anonymousClassBody(node: Node): Node | null {
+  return node.namedChildren.find((c) => c.type === 'declaration_list') ?? null;
+}
+
+/**
+ * `new class extends WP_HTML_Processor { ... }` -- a class with no name.
+ *
+ * Without a scope of its own, its body is visited in the *enclosing* class's
+ * scope: its methods take that class's qname, and `$this` inside them binds to
+ * the enclosing class. `$this->get_tag()` inside the anonymous processor in
+ * `class-wp-block.php` was looked up on `WP_Block`, which does not have it --
+ * and once the receiver-typing rule stopped guessing past a known type, ten
+ * references in WordPress core abstained on a binding that was simply wrong.
+ * Seven files in `wp-includes` use `new class`.
+ *
+ * The name is an ordinal within the file, like a closure's: stable under edits
+ * to the rest of the file, which is what the symbol id contract requires.
+ */
+function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): void {
+  const body = anonymousClassBody(node);
+  if (!body) return;
+
+  // Constructor arguments are evaluated where the expression is written, not
+  // inside the new class -- so they are visited before the scope opens.
+  const args = node.namedChildren.find((c) => c.type === 'arguments');
+  if (args) visitChildren(args, ctx, input);
+
+  const ordinal = ctx.anonymousClassCount++;
+  const base = ctx.container ?? qualify(ctx.namespace, '');
+  const qname = `${input.path}:${base}{class#${ordinal}}`;
+  const pos = positionOf(node);
+
+  const outer = ctx.scope;
+  const previousContainer = ctx.container;
+  ctx.container = qname;
+  const opened = ctx.openScope('class', null, node);
+  ctx.addSymbol({
+    scopeLocalId: outer,
+    kind: 'class',
+    name: 'class@anonymous',
+    qname,
+    discriminator: String(ordinal),
+    opensScopeLocalId: opened,
+    ...pos,
+    ...signatureOf(node, input, 'class@anonymous'),
+    meta: { anonymous: true },
+  });
+
+  pushBaseRefs(node, ctx);
+  bindSelf(ctx, qname);
+  visitChildren(body, ctx, input);
+  ctx.closeScope();
+  ctx.container = previousContainer;
 }
 
 function visitInclude(node: Node, ctx: Context): void {

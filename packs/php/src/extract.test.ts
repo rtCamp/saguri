@@ -256,3 +256,52 @@ describe('resilience', () => {
     expect(symbols[0]).toMatchObject({ kind: 'file', qname: 'test.php' });
   });
 });
+
+describe('anonymous classes', () => {
+  test('an anonymous class owns its body, so $this is not the enclosing class', () => {
+    // `new class extends X {}` has no class_declaration node. Visited without a
+    // scope of its own, its methods take the enclosing class's qname and their
+    // `$this` binds to it -- which is how `$this->get_tag()` inside the
+    // anonymous processor in WordPress's class-wp-block.php was looked up on
+    // WP_Block. Seven files in wp-includes use `new class`.
+    const r = run(`<?php
+class WP_Block {
+  private function processor() {
+    return new class('', WP_HTML_Processor::UNLOCK) extends WP_HTML_Processor {
+      public function replace_text($text) { return $this->get_tag(); }
+    };
+  }
+}
+`);
+    const anon = r.symbols.find((s) => s.name === 'class@anonymous');
+    expect(anon?.qname).toBe('test.php:WP_Block{class#0}');
+    expect(anon?.kind).toBe('class');
+    expect(anon?.meta?.anonymous).toBe(true);
+
+    // The method belongs to the anonymous class, not to WP_Block.
+    expect(sym(r, 'test.php:WP_Block{class#0}::replace_text')?.kind).toBe('method');
+    expect(sym(r, 'WP_Block::replace_text')).toBeUndefined();
+
+    // And `$this` inside it points at the anonymous class.
+    const methodScope = r.symbols.find((s) => s.qname === 'test.php:WP_Block{class#0}::replace_text');
+    const self = r.bindings.find(
+      (b) => b.localName === '$this' && b.targetQname === 'test.php:WP_Block{class#0}',
+    );
+    expect(self).toBeDefined();
+    expect(methodScope).toBeDefined();
+
+    // The base class is still an extends reference, and the constructor
+    // argument is still a reference in the enclosing method.
+    expect(r.refs.some((x) => x.role === 'extends' && x.name === 'WP_HTML_Processor')).toBe(true);
+  });
+
+  test('ordinals number classes and closures separately', () => {
+    const r = run(`<?php
+$f = function () {};
+$a = new class {};
+$b = new class {};
+`);
+    const names = r.symbols.filter((s) => s.meta?.anonymous).map((s) => s.qname).sort();
+    expect(names).toEqual(['test.php:{class#0}', 'test.php:{class#1}', 'test.php:{closure#0}']);
+  });
+});

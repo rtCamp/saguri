@@ -143,6 +143,11 @@
       "at": "php/src/Kinds.php:64:explode",
       "expect": null,
       "why": "catch (Boom $b) states the receiver's type and Boom is not in this tree, so the member has no target here -- not even Detonator::explode, the only explode in the tree and exactly what the globally-unique rung would offer"
+    },
+    {
+      "at": "php/src/Anonymous.php:36:tag",
+      "expect": "App\\Base::tag",
+      "why": "$this inside `new class extends Base` is the anonymous class, whose parent is Base -- not the enclosing Host, which declares tag() too"
     }
   ]
 }

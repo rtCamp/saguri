@@ -145,6 +145,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('bindings');
     resolveBindings(raw);
+    buildReceivers(raw);
 
     progress('qualified names');
     resolveQualified(raw);
@@ -421,6 +422,43 @@ function resolveBindings(raw: Raw): void {
   `);
 }
 
+/**
+ * The binding each member reference's receiver actually refers to.
+ *
+ * *Nearest* binding, and only that one. The passes below used to join the whole
+ * scope chain and take `MIN(depth)` over the rows that matched, which is not the
+ * same thing: a scope that does not declare the member produces no row, so the
+ * search walked straight past the nearest `$this` to an outer one. Inside
+ * `new class extends Base { ... }` written in a method of `Host`, `$this->tag()`
+ * found `Host::tag` -- the anonymous class binds `$this` two scopes closer, and
+ * does not have `tag`. Shadowing is the normal case in every language here, so
+ * the nearest binding is the only one that can be right.
+ *
+ * A name bound twice in one scope prefers the binding that carries a type: a
+ * parameter with no type hint and a later `$x = new Foo` are both bindings of
+ * `$x`, and the one that knows the type is the useful one.
+ */
+function buildReceivers(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _recv`);
+  raw.exec(`
+    CREATE TEMP TABLE _recv AS
+    SELECT ref_id, target_symbol, target_qname FROM (
+      SELECT c.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname,
+             ROW_NUMBER() OVER (
+               PARTITION BY c.ref_id
+               ORDER BY c.depth,
+                        (b.target_symbol IS NULL),
+                        (b.target_qname IS NULL),
+                        b.rowid
+             ) AS rn
+        FROM _chain c
+        JOIN refs r     ON r.id = c.ref_id AND r.receiver IS NOT NULL
+        JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+    ) WHERE rn = 1
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _recv_ref ON _recv(ref_id)`);
+}
+
 function resolveQualified(raw: Raw): void {
   applyPass(raw, `
     SELECT r.id AS ref_id, MIN(s.id) AS sym
@@ -452,14 +490,13 @@ function resolveViaBindings(raw: Raw): void {
 /** `$this->run()`, `self::make()`, and any parameter with a type hint. */
 function resolveTypedReceivers(raw: Raw): void {
   applyPass(raw, `
-    SELECT c.ref_id AS ref_id, s.id AS sym, MIN(c.depth) AS d
-      FROM _chain c
-      JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
-      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
-      JOIN _sym bt    ON bt.id = b.target_symbol
+    SELECT v.ref_id AS ref_id, MIN(s.id) AS sym
+      FROM _recv v
+      JOIN refs r     ON r.id = v.ref_id AND r.resolved_symbol IS NULL
+      JOIN _sym bt    ON bt.id = v.target_symbol
       JOIN scopes csc ON csc.symbol_id = bt.id
       JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
-     GROUP BY c.ref_id
+     GROUP BY v.ref_id
   `, 0.90);
 }
 
@@ -524,15 +561,14 @@ function buildAncestors(raw: Raw): void {
 /** A member missing from the receiver's own class, found on an ancestor. */
 function resolveInherited(raw: Raw): void {
   applyPass(raw, `
-    SELECT c.ref_id AS ref_id, s.id AS sym, MIN(a.depth) AS d
-      FROM _chain c
-      JOIN refs r       ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
-      JOIN bindings b   ON b.scope_id = c.scope_id AND b.local_name = r.receiver
-      JOIN _sym bt      ON bt.id = b.target_symbol
+    SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.depth) AS d
+      FROM _recv v
+      JOIN refs r       ON r.id = v.ref_id AND r.resolved_symbol IS NULL
+      JOIN _sym bt      ON bt.id = v.target_symbol
       JOIN _ancestors a ON a.child = bt.id
       JOIN scopes asc   ON asc.symbol_id = a.ancestor
       JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name
-     GROUP BY c.ref_id
+     GROUP BY v.ref_id
   `, 0.88);
 }
 
@@ -714,13 +750,12 @@ function markTypedReceiverMisses(raw: Raw): number {
   raw.exec(`DROP TABLE IF EXISTS _recv_typed`);
   raw.exec(`
     CREATE TEMP TABLE _recv_typed AS
-    SELECT r.id AS ref_id, b.target_qname AS type_name
+    SELECT r.id AS ref_id, v.target_qname AS type_name
       FROM refs r
-      JOIN _chain c   ON c.ref_id = r.id
-      JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+      JOIN _recv v ON v.ref_id = r.id
      WHERE r.resolved_symbol IS NULL
        AND r.receiver IS NOT NULL
-       AND b.target_qname IS NOT NULL
+       AND v.target_qname IS NOT NULL
        AND json_extract(r.meta, '$.external') IS NULL
        AND r.file_id IN (SELECT file_id FROM _target_files)
        -- Unless a class that DESCENDS from the receiver's type declares it.
@@ -738,7 +773,7 @@ function markTypedReceiverMisses(raw: Raw): number {
            JOIN scopes msc   ON msc.symbol_id = a.child
            JOIN _sym m       ON m.scope_id = msc.id AND m.name = r.name
           WHERE t.klass = 'type'
-            AND (t.id = b.target_symbol OR t.qname = b.target_qname OR t.name = b.target_qname)
+            AND (t.id = v.target_symbol OR t.qname = v.target_qname OR t.name = v.target_qname)
        )
      GROUP BY r.id
   `);
@@ -893,6 +928,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
+    '_recv', '_recv_typed',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }
