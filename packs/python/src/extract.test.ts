@@ -129,3 +129,50 @@ register(f"user_{id}")
     expect((calls[1]!.meta?.args as { kind: string }[])[0]!.kind).toBe('pattern');
   });
 });
+
+describe('arity', () => {
+  test('both bounds are real in Python, and `self` is not counted', () => {
+    const r = run(`
+def plain(a, b=1):
+    pass
+
+def splat(a, *rest, **kw):
+    pass
+
+class Doc:
+    def save(self, force=False):
+        pass
+
+    @staticmethod
+    def build(a, b):
+        pass
+
+    @classmethod
+    def load(cls, path):
+        pass
+`);
+    expect(sym(r, 'plain')?.meta?.arity).toEqual({ min: 1, max: 2 });
+    expect(sym(r, 'splat')?.meta?.arity).toEqual({ min: 1, max: null });
+    // `doc.save()` passes no arguments, and the receiver supplies `self`:
+    // counting it would make every method look like it needs one more.
+    expect(sym(r, 'Doc.save')?.meta?.arity).toEqual({ min: 0, max: 1 });
+    // A staticmethod has no implicit receiver, so both parameters count.
+    expect(sym(r, 'Doc.build')?.meta?.arity).toEqual({ min: 2, max: 2 });
+    // `cls` is implicit exactly like `self`.
+    expect(sym(r, 'Doc.load')?.meta?.arity).toEqual({ min: 1, max: 1 });
+  });
+
+  test('a call records its argument count, unless it splats', () => {
+    const r = run(`
+f(1, 2)
+g()
+h(*xs)
+i(**kw)
+`);
+    const argc = (name: string) => r.refs.find((x) => x.name === name)?.meta?.argc;
+    expect(argc('f')).toBe(2);
+    expect(argc('g')).toBe(0);
+    expect(argc('h')).toBeUndefined();
+    expect(argc('i')).toBeUndefined();
+  });
+});

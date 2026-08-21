@@ -330,3 +330,37 @@ class Child extends Base {
     expect(orphan.bindings.some((b) => b.localName === 'parent')).toBe(false);
   });
 });
+
+describe('arity', () => {
+  test('a declaration records the argument counts it accepts', () => {
+    const r = run(`<?php
+function stub() {}
+function real($text, $domain = 'default') {}
+function variadic($first, ...$rest) {}
+function args() { return func_get_args(); }
+class C { public function m(private int $x, ?string $y = null) {} }
+`);
+    expect(sym(r, 'stub')?.meta?.arity).toEqual({ min: 0, max: 0 });
+    expect(sym(r, 'real')?.meta?.arity).toEqual({ min: 1, max: 2 });
+    expect(sym(r, 'variadic')?.meta?.arity).toEqual({ min: 1, max: null });
+    // Declares nothing and accepts anything: PHP tolerates extra arguments, so
+    // a body reading func_get_args() has no upper bound. 17 files in WordPress
+    // core do this, and treating them as zero-argument would be a false answer.
+    expect(sym(r, 'args')?.meta?.arity).toEqual({ min: 0, max: null });
+    // A promoted constructor property is still a parameter.
+    expect(sym(r, 'C::m')?.meta?.arity).toEqual({ min: 1, max: 2 });
+  });
+
+  test('a call records how many arguments it passes, unless it spreads', () => {
+    const r = run(`<?php
+label('Save');
+nothing();
+spread(...$args);
+`);
+    expect(r.refs.find((x) => x.name === 'label')?.meta?.argc).toBe(1);
+    expect(r.refs.find((x) => x.name === 'nothing')?.meta?.argc).toBe(0);
+    // Unknown, and an unknown count must rule nothing out -- so it is absent
+    // rather than wrong.
+    expect(r.refs.find((x) => x.name === 'spread')?.meta?.argc).toBeUndefined();
+  });
+});

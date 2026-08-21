@@ -359,6 +359,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input, name),
     ...inlineOf(node, input),
+    ...arityOf(node),
   });
 
   // Declared return type, inside the function scope so it attributes here.
@@ -389,7 +390,7 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
     opensScopeLocalId: opened,
     ...pos,
     ...inlineOf(node, input),
-    meta: { anonymous: true },
+    meta: { anonymous: true, ...(arityOf(node).meta ?? {}) },
   });
   bindParameters(node, ctx);
   visitChildren(node, ctx, input);
@@ -409,6 +410,50 @@ const NON_NOMINAL_TYPES = new Set([
   'string', 'int', 'float', 'bool', 'array', 'object', 'mixed', 'callable',
   'iterable', 'void', 'null', 'false', 'true', 'never',
 ]);
+
+/**
+ * How many arguments this declaration can be called with.
+ *
+ * A tie-breaker for the name rungs, and the one piece of evidence that
+ * separates WordPress's `wp-admin/includes/noop.php` stubs from the real
+ * functions. `function __() {}` and `function __( $text, $domain = 'default' )`
+ * are two declarations of one name, and `__( 'Save' )` can only mean the
+ * second: the eight stubs in that file were making the most-called functions in
+ * WordPress ambiguous, and the ladder picked between them by symbol id.
+ *
+ * `max: null` means unbounded. PHP tolerates extra arguments to a user-defined
+ * function, so a body that reads `func_get_args()` accepts any number however
+ * few parameters it declares -- 17 files in WordPress core do this, and
+ * excluding them on a declared count would have been a false answer rather than
+ * a missing one.
+ */
+function arityOf(node: Node): { meta: { arity: { min: number; max: number | null } } } | Record<string, never> {
+  const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
+  if (!params) return {};
+
+  let min = 0;
+  let max: number | null = 0;
+  for (const param of params.namedChildren) {
+    if (param.type === 'variadic_parameter') {
+      max = null;
+      continue;
+    }
+    if (param.type !== 'simple_parameter' && param.type !== 'property_promotion_parameter') continue;
+    if (max !== null) max += 1;
+    if (!hasDefault(param)) min += 1;
+  }
+
+  const body = node.namedChildren.find((c) => c.type === 'compound_statement');
+  if (body && /\bfunc_(get_args|num_args)\b/.test(body.text)) max = null;
+
+  return { meta: { arity: { min, max } } };
+}
+
+/** A parameter with a default value: anything written after the variable name. */
+function hasDefault(param: Node): boolean {
+  const at = param.namedChildren.findIndex((c) => c.type === 'variable_name');
+  return at >= 0 && at < param.namedChildren.length - 1;
+}
 
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
@@ -712,7 +757,15 @@ function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<st
       return { kind: 'expr', value: inner.text.slice(0, 120) };
     });
 
-  return values.length > 0 ? { meta: { args: values } } : {};
+  // The count matters even when no argument is a literal: it is what tells the
+  // real `__( $text, $domain )` from the no-argument stub of the same name. A
+  // spread makes the count unknown, and an unknown count must not filter
+  // anything -- so it is simply not recorded.
+  const spread = args.namedChildren.some((a) => a.type === 'variadic_placeholder'
+    || (a.type === 'argument' && a.text.startsWith('...')));
+  const argc = spread ? {} : { argc: args.namedChildren.filter((a) => a.type === 'argument').length };
+
+  return values.length > 0 || !spread ? { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } } : {};
 }
 
 const LITERAL_PARTS = ['string_content', 'escape_sequence'];

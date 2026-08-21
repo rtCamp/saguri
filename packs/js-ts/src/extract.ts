@@ -238,6 +238,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input),
     ...inlineOf(node, input),
+    meta: arityOf(node),
   });
 
   bindParameters(node, ctx);
@@ -267,7 +268,7 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
     opensScopeLocalId: opened,
     ...positionOf(node),
     ...inlineOf(node, input),
-    meta: { anonymous: true },
+    meta: { anonymous: true, ...arityOf(node) },
   });
 
   bindParameters(node, ctx);
@@ -290,6 +291,7 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
       scopeLocalId: outer, kind: 'function', name, qname: qualify(ctx.container, name),
       opensScopeLocalId: opened, ...pos,
       ...docOf(node.parent ?? node, input), ...inlineOf(node, input),
+      meta: arityOf(value),
     });
     bindParameters(value, ctx);
     visitChildren(value, ctx, input);
@@ -332,6 +334,40 @@ const NON_NOMINAL_TYPES = new Set([
   'any', 'unknown', 'never', 'void', 'undefined', 'null',
   'string', 'number', 'boolean', 'bigint', 'symbol', 'object', 'this',
 ]);
+
+/**
+ * How many arguments this declaration can be called with.
+ *
+ * `min` is 0 for every JavaScript function, and that is the language, not
+ * laziness: a parameter left off is `undefined`, never an error, so "too few
+ * arguments" says nothing about whether this is the function being called. Only
+ * the upper bound is evidence -- and a rest parameter, or a body that reads
+ * `arguments`, removes it.
+ */
+function arityOf(node: Node): { arity: { min: number; max: number | null } } | Record<string, never> {
+  const params = field(node, 'parameters')
+    ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
+  // `x => x` has a single bare identifier where the parameter list would be.
+  if (!params) {
+    const bare = field(node, 'parameter');
+    return bare ? { arity: { min: 0, max: 1 } } : {};
+  }
+
+  let max: number | null = 0;
+  for (const param of params.namedChildren) {
+    if (param.type === 'comment') continue;
+    if (param.type === 'rest_pattern' || param.namedChildren.some((c) => c.type === 'rest_pattern')) {
+      max = null;
+      continue;
+    }
+    if (max !== null) max += 1;
+  }
+
+  const body = field(node, 'body');
+  if (body && /\barguments\b/.test(body.text)) max = null;
+
+  return { arity: { min: 0, max } };
+}
 
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
@@ -399,6 +435,13 @@ function argumentMeta(call: Node | null): { meta: Record<string, unknown> } | Re
   const args = call.namedChildren.find((c) => c.type === 'arguments');
   if (!args) return {};
 
+  // The count is evidence even when no argument is a literal. A spread makes it
+  // unknown, and an unknown count must filter nothing, so it goes unrecorded.
+  const spread = args.namedChildren.some((a) => a.type === 'spread_element');
+  const argc = spread
+    ? {}
+    : { argc: args.namedChildren.filter((a) => a.type !== 'comment').length };
+
   const values = args.namedChildren.map((a) => {
     if (a.type === 'string') {
       const parts = a.namedChildren;
@@ -420,7 +463,7 @@ function argumentMeta(call: Node | null): { meta: Record<string, unknown> } | Re
     return { kind: 'expr', value: a.text.slice(0, 120) };
   });
 
-  return values.length > 0 ? { meta: { args: values } } : {};
+  return { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } };
 }
 
 /**

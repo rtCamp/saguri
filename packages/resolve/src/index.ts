@@ -664,6 +664,7 @@ function buildWorklist(raw: Raw): void {
   raw.exec(`
     CREATE TEMP TABLE _want AS
     SELECT r.id AS ref_id, r.file_id AS file_id, r.name AS name, fg.grp AS grp,
+           CASE WHEN r.role = 'call' THEN json_extract(r.meta, '$.argc') END AS argc,
            CASE
              WHEN r.role IN ('new','extends','implements','return-type') THEN 'type'
              WHEN r.receiver IS NOT NULL THEN 'method'
@@ -682,8 +683,55 @@ function buildWorklist(raw: Raw): void {
   raw.exec(`CREATE INDEX _want_file ON _want(file_id, name)`);
 }
 
+/**
+ * How many arguments each declaration accepts, from what the packs measured.
+ *
+ * Kept as a table rather than read out of symbol meta in the join: SQLite
+ * re-parses the JSON per candidate row otherwise, which on WordPress core is
+ * millions of parses for a tie-breaker.
+ */
+function buildArity(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _arity`);
+  raw.exec(`
+    CREATE TEMP TABLE _arity AS
+    SELECT id AS sym,
+           json_extract(meta, '$.arity.min') AS mn,
+           json_extract(meta, '$.arity.max') AS mx
+      FROM symbols
+     WHERE json_extract(meta, '$.arity') IS NOT NULL
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _arity_sym ON _arity(sym)`);
+}
+
+/**
+ * Candidates the call site cannot be calling, by argument count.
+ *
+ * `wp-admin/includes/noop.php` declares `__()`, `_x()`, `esc_attr()`,
+ * `add_filter()`, `apply_filters()`, `get_option()` and `get_bloginfo()` as
+ * empty no-argument stubs, for the requests that load none of WordPress. Every
+ * one of them makes the real function -- the most-called functions in the
+ * project -- an ambiguous name, and the ladder was choosing between the two by
+ * symbol id. `__( 'Save' )` passes one argument, and the stub takes none.
+ *
+ * Written as a filter that can only *break a tie*: each rung is tried first
+ * without it, exactly as before, and only a rung that came back ambiguous is
+ * retried with the incompatible candidates removed. So this can turn no answer
+ * into an answer, and can never change an answer the resolver already had --
+ * which matters because code does sometimes call a function with the wrong
+ * number of arguments, and being wrong about that should cost nothing.
+ *
+ * A candidate whose arity nobody measured is compatible with everything.
+ */
+const ARITY_OK = `
+  w.argc IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM _arity a
+     WHERE a.sym = s.id
+       AND (w.argc < a.mn OR (a.mx IS NOT NULL AND w.argc > a.mx))
+  )`;
+
 function resolveByName(raw: Raw, progress: (phase: string) => void): void {
   buildWorklist(raw);
+  buildArity(raw);
 
   const passes = [
     { label: 'same file', confidence: 0.80, where: `s.file_id = w.file_id AND s.klass = w.klass` },
@@ -715,6 +763,18 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
         FROM _want w
         JOIN _sym s ON s.name = w.name AND s.grp = w.grp AND (${pass.where})
        WHERE ${kindSanity}
+       GROUP BY w.ref_id
+      HAVING count(DISTINCT s.id) = 1
+    `, pass.confidence);
+
+    // Same rung, same confidence, for the refs it left ambiguous: the call
+    // site's argument count as a tie-breaker.
+    applyPass(raw, `
+      SELECT w.ref_id AS ref_id, MIN(s.id) AS sym
+        FROM _want w
+        JOIN refs r ON r.id = w.ref_id AND r.resolved_symbol IS NULL
+        JOIN _sym s ON s.name = w.name AND s.grp = w.grp AND (${pass.where})
+       WHERE ${kindSanity} AND ${ARITY_OK}
        GROUP BY w.ref_id
       HAVING count(DISTINCT s.id) = 1
     `, pass.confidence);
@@ -914,7 +974,10 @@ function recordAmbiguous(raw: Raw): number {
   raw.exec(`
     CREATE TEMP TABLE _cand AS
     SELECT w.ref_id AS ref_id, s.id AS sym,
-           ROW_NUMBER() OVER (PARTITION BY w.ref_id ORDER BY (s.klass = w.klass) DESC, s.id) AS rn,
+           ROW_NUMBER() OVER (
+             PARTITION BY w.ref_id
+             ORDER BY (s.klass = w.klass) DESC, (${ARITY_OK}) DESC, s.id
+           ) AS rn,
            COUNT(*)     OVER (PARTITION BY w.ref_id) AS total
       FROM _want w
       JOIN _sym s ON s.name = w.name AND s.grp = w.grp
@@ -1014,7 +1077,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_recvtype',
+    '_recv', '_recv_typed', '_recvtype', '_arity',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

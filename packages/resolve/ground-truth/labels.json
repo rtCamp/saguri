@@ -158,6 +158,26 @@
       "at": "php/src/Statics.php:36:seal",
       "expect": "App\\Crypto32::seal",
       "why": "the receiver is a class name, and two classes declare seal -- exactly the pair the globally-unique rung cannot separate"
+    },
+    {
+      "at": "php/src/Caller.php:9:label",
+      "expect": "App\\Real\\label",
+      "why": "two declarations of `label`; the no-argument stub cannot be what `label('Save')` calls"
+    },
+    {
+      "at": "php/src/Caller.php:15:collect",
+      "expect": null,
+      "why": "both declarations accept two arguments -- the stub declares none but reads func_get_args(), which PHP lets take any number -- so the count separates nothing and picking one would be a guess"
+    },
+    {
+      "at": "js/widgets.js:6:measure",
+      "expect": "measure",
+      "why": "two declarations; lib/legacy.js takes one parameter and does not read `arguments`, so it cannot be a three-argument call. Both share the bare qname, and lib/measure.js is the one this reaches"
+    },
+    {
+      "at": "js/widgets.js:11:render",
+      "expect": null,
+      "why": "lib/measure.js declares no parameters but reads `arguments`, which in JavaScript means any number, so both candidates accept two and nothing separates them"
     }
   ]
 }

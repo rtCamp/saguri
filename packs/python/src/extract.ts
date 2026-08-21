@@ -206,11 +206,60 @@ function visitFunction(node: Node, ctx: Context, input: ExtractInput): void {
     name, qname,
     opensScopeLocalId: opened, ...pos,
     ...docstringOf(node), ...signatureOf(node, input), ...inlineOf(node, input),
+    meta: arityOf(node, isMethod),
   });
 
   bindParameters(node, ctx);
   visitChildren(node, ctx, input);
   ctx.closeScope();
+}
+
+/**
+ * How many arguments this declaration can be called with.
+ *
+ * Python is the strict case: too few or too many is a TypeError, so both bounds
+ * are real evidence. `*args` or `**kwargs` removes the upper one.
+ *
+ * `self` is not counted for a method. The receiver supplies it at the call site
+ * -- `doc.save()` passes no arguments and `Document.save(self)` declares one --
+ * and counting it would make every method look like it needs one more argument
+ * than it does. A `staticmethod` has no implicit receiver and is left alone.
+ */
+function arityOf(node: Node, isMethod: boolean): { arity: { min: number; max: number | null } } | Record<string, never> {
+  const params = field(node, 'parameters');
+  if (!params) return {};
+
+  let min = 0;
+  let max: number | null = 0;
+  let first = true;
+  for (const param of params.namedChildren) {
+    if (param.type === 'comment') continue;
+
+    if (param.type === 'list_splat_pattern' || param.type === 'dictionary_splat_pattern') {
+      max = null;
+      first = false;
+      continue;
+    }
+    // A bare `*` separates keyword-only parameters; it is not one itself.
+    if (param.type === 'keyword_separator' || param.text === '*' || param.text === '/') continue;
+
+    const implicitReceiver = first && isMethod && !isStaticMethod(node)
+      && (param.type === 'identifier' || param.type === 'typed_parameter');
+    first = false;
+    if (implicitReceiver) continue;
+
+    if (max !== null) max += 1;
+    if (param.type === 'identifier' || param.type === 'typed_parameter') min += 1;
+  }
+
+  return { arity: { min, max } };
+}
+
+/** `@staticmethod` -- the one method kind with no implicit first parameter. */
+function isStaticMethod(node: Node): boolean {
+  const decorated = node.parent;
+  if (decorated?.type !== 'decorated_definition') return false;
+  return decorated.namedChildren.some((c) => c.type === 'decorator' && /\bstaticmethod\b/.test(c.text));
 }
 
 function visitLambda(node: Node, ctx: Context, input: ExtractInput): void {
@@ -305,6 +354,13 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
   const args = call.namedChildren.find((c) => c.type === 'argument_list');
   if (!args) return {};
 
+  // The count is evidence even when no argument is a literal. A splat makes it
+  // unknown, and an unknown count must filter nothing, so it goes unrecorded.
+  const splat = args.namedChildren.some((a) => a.type === 'list_splat' || a.type === 'dictionary_splat');
+  const argc = splat
+    ? {}
+    : { argc: args.namedChildren.filter((a) => a.type !== 'comment').length };
+
   const values = args.namedChildren.map((a) => {
     if (a.type === 'string') {
       const interpolated = a.namedChildren.some((p) => p.type === 'interpolation');
@@ -324,7 +380,7 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
     return { kind: 'expr', value: a.text.slice(0, 120) };
   });
 
-  return values.length > 0 ? { meta: { args: values } } : {};
+  return { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } };
 }
 
 /** The first string statement of a body, which is Python's docstring. */

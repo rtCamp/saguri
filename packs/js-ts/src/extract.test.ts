@@ -128,3 +128,26 @@ function f(repo: Repo) {
     expect(args[0]?.kind).toBe('pattern');
   });
 });
+
+describe('arity', () => {
+  test('min is always 0, because a missing argument is undefined and not an error', () => {
+    const r = js(`
+function two(a, b) {}
+function rest(a, ...more) {}
+function loose() { return arguments.length; }
+`);
+    const arity = (name: string) => r.symbols.find((s) => s.name === name)?.meta?.arity;
+    expect(arity('two')).toEqual({ min: 0, max: 2 });
+    expect(arity('rest')).toEqual({ min: 0, max: null });
+    // Reads `arguments`: takes any number however few it declares.
+    expect(arity('loose')).toEqual({ min: 0, max: null });
+  });
+
+  test('a call records its argument count, unless it spreads', () => {
+    const r = js(`f(1, 2); g(); h(...xs);`);
+    const ref = (name: string) => r.refs.find((x) => x.name === name)?.meta?.argc;
+    expect(ref('f')).toBe(2);
+    expect(ref('g')).toBe(0);
+    expect(ref('h')).toBeUndefined();
+  });
+});
