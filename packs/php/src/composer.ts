@@ -56,7 +56,7 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
           // the resolver nothing it can act on.
           if (!prefix) continue;
           for (const directory of Array.isArray(target) ? target : [target]) {
-            out.push({ prefix, directory: `${base}${normalise(directory)}` });
+            out.push({ prefix, directory: `${base}${normalise(directory)}`, sourceRoot: base });
           }
         }
       }

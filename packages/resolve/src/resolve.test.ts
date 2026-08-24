@@ -7,7 +7,7 @@ import { GraphDb } from '@saguri/core';
 import { index } from '@saguri/indexer';
 import { buildRegistry } from '@saguri/registry/packs';
 
-import { resolve } from './index.ts';
+import { resolve, type ResolveReport } from './index.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -161,6 +161,16 @@ describe('honesty about uncertainty', () => {
     expect(r?.confidence).toBeLessThanOrEqual(0.25);
     expect(JSON.parse(r!.meta).ambiguous).toBeGreaterThan(1);
     expect(JSON.parse(r!.meta).candidates.length).toBeGreaterThan(1);
+    expect(JSON.parse(r!.meta).candidateKind).toBe('untyped-receiver');
+  });
+
+  test('duplicate declarations are distinguished from an untyped receiver', async () => {
+    const { db } = await build({
+      'a.php': `<?php function helper() {}`,
+      'b.php': `<?php function helper() {}`,
+      'c.php': `<?php function go() { helper(); }`,
+    });
+    expect(JSON.parse(ref(db, 'helper')!.meta).candidateKind).toBe('duplicate-declaration');
   });
 
   test('an unresolvable reference is kept, not deleted', async () => {
@@ -429,15 +439,190 @@ class Carry {
 });
 
 describe('determinism', () => {
-  test('resolving twice yields identical edges', async () => {
-    const { db } = await build({
-      'a.php': `<?php namespace App; class C { function a() { $this->b(); } function b() {} }`,
-    });
-    const snapshot = () =>
-      db.db.query<{ s: string }, []>(`SELECT group_concat(src||'>'||dst||':'||type) s FROM (SELECT * FROM edges ORDER BY src,dst,type)`).get()?.s;
-    const before = snapshot();
-    resolve({ db });
-    expect(snapshot()).toBe(before);
+  /**
+   * A tree that touches every pass whose output can feed the next run: a
+   * docblock return type carried across two calls, a property type, a `catch`
+   * clause, a psr-4 prefix and a tsconfig alias, a barrel, an import of a real
+   * dependency, a call on a runtime global, an object literal's method, an
+   * `isinstance` guard, a builtin, arity stubs, a name two files declare, and a
+   * stated receiver type that does not have the member. Each of the five tiers
+   * ends up non-empty, which is what the assertions below check first -- a
+   * determinism test over an empty graph passes for the wrong reason.
+   */
+  const TREE: Record<string, string> = {
+    'composer.json': JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'src/' } } }),
+    'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['web/*'] } } }),
+    'src/Mailer.php': `<?php
+namespace App;
+class Mailer {
+  /** @var Queue */
+  public $queue;
+  /** @return Mailer */
+  public function retry() { return $this; }
+  public function send($to) { return strlen($to); }
+}
+`,
+    'src/Queue.php': `<?php
+namespace App;
+class Queue { /** @return Queue */ public function push($job) { return $this; } }
+`,
+    'src/Job.php': `<?php
+namespace App;
+use App\\Mailer;
+class Job {
+  public function run(Mailer $m) {
+    $again = $m->retry();
+    $again->send('a@b.c');
+    $m->queue->push('x')->push('y');
+    try { $m->send('z'); } catch (Queue $e) { $e->push('q'); }
+    $m->nowhere();
+    helper(1);
+    return __( 'Save' );
+  }
+}
+`,
+    'src/noop.php': `<?php function __() {}`,
+    'src/h1.php': `<?php function helper($a) { return $a; }`,
+    'src/h2.php': `<?php function helper($a) { return $a; }`,
+    'web/lib.ts': `export class Widget { render() { return 1; } }`,
+    'web/mid.ts': `export { Widget } from './lib';`,
+    'web/index.ts': `export { Widget } from './mid';`,
+    'web/app.ts': `import { Widget } from '@/index';
+import { orderBy } from 'lodash';
+const w = new Widget();
+w.render();
+orderBy([1]);
+Math.round(1.4);
+export const view = { round: function () { return 2; }, go: function () { return this.round(); } };
+`,
+    'py/model.py': `class Node:
+    def walk(self): return self
+
+class Leaf:
+    def walk(self): return self
+
+def visit(n):
+    if isinstance(n, Node):
+        n.walk()
+    return len([])
+`,
+  };
+
+  /** Everything the CLI passes, because a pass only reachable there still runs twice. */
+  async function fresh() {
+    const root = mkdtempSync(join(tmpdir(), 'sgr-det-'));
+    dirs.push(root);
+    for (const [path, content] of Object.entries(TREE)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), content);
+    }
+    const registry = buildRegistry();
+    const db = GraphDb.open({ path: ':memory:', root });
+    await index({ root, db, registry });
+    const options = {
+      db,
+      interop: registry.languageInterop(),
+      globals: registry.runtimeGlobals(),
+      builtins: registry.languageVocabulary(),
+      moduleMap: await registry.moduleMap(root),
+    };
+    return { db, options, run: () => resolve(options) };
+  }
+
+  const one = (db: GraphDb, sql: string) =>
+    db.db.query<{ s: string | null }, []>(sql).get()?.s ?? '';
+
+  /**
+   * Keyed by source coordinates rather than rowids, so the same snapshot
+   * compares two runs over one index *and* one index against a fresh one.
+   * Confidence and meta are in it deliberately: an answer that survives at a
+   * lower confidence, or loses the evidence that explains it, is a changed
+   * answer as far as an agent reading the graph is concerned.
+   */
+  const stateOf = (db: GraphDb) => ({
+    refs: one(
+      db,
+      `SELECT group_concat(x, char(10)) s FROM (
+         SELECT f.path||':'||r.line||':'||r.col||' '||r.role||' '||r.name
+                ||' -> '||COALESCE(s.qname, '-')||' @'||r.confidence||' '||r.meta AS x
+           FROM refs r JOIN files f ON f.id = r.file_id
+           LEFT JOIN symbols s ON s.id = r.resolved_symbol
+          ORDER BY f.path, r.line, r.col, r.role, r.name)`,
+    ),
+    edges: one(
+      db,
+      `SELECT group_concat(x, char(10)) s FROM (
+         SELECT COALESCE(a.qname, e.src)||' -'||e.type||'-> '||COALESCE(b.qname, e.dst)
+                ||' @'||e.confidence||' w'||e.weight||' '||e.meta AS x
+           FROM edges e
+           LEFT JOIN symbols a ON a.id = e.src
+           LEFT JOIN symbols b ON b.id = e.dst
+          ORDER BY x)`,
+    ),
+    // The table the bug wrote into: an inferred type stored here would make the
+    // next run start from an index a fresh one would never have produced.
+    bindings: one(
+      db,
+      `SELECT group_concat(x, char(10)) s FROM (
+         SELECT f.path||':'||sc.line_start||' '||b.local_name||' '||b.kind
+                ||' -> '||COALESCE(b.target_qname, '-')||'/'||COALESCE(t.qname, '-') AS x
+           FROM bindings b
+           JOIN scopes sc ON sc.id = b.scope_id
+           JOIN files f ON f.id = sc.file_id
+           LEFT JOIN symbols t ON t.id = b.target_symbol
+          ORDER BY x)`,
+    ),
+  });
+
+  const tiers = (r: ResolveReport) => ({ ...r, seconds: 0 });
+
+  test('every reference keeps its answer, its confidence and its evidence', async () => {
+    // Inference feeds itself, and for one commit it fed the *next run* too --
+    // five references on WordPress core changed tier between two identical
+    // runs. Nothing the resolver derives may outlive the run that derived it.
+    const { db, run } = await fresh();
+    const first = run();
+
+    // Non-vacuity: the snapshot below only means something if the fixture
+    // actually reached every pass that writes derived state.
+    expect(first.resolved).toBeGreaterThan(10);
+    expect(first.external).toBeGreaterThan(0);
+    expect(first.receiverExternal).toBeGreaterThan(0);
+    expect(first.runtimeReceiver).toBeGreaterThan(0);
+    expect(first.ambiguous).toBeGreaterThan(0);
+    expect(first.edges).toBeGreaterThan(0);
+    expect(one(db, `SELECT count(*) s FROM bindings WHERE target_symbol IS NOT NULL`)).not.toBe('0');
+
+    const state = stateOf(db);
+    expect(state.refs).not.toBe('');
+    expect(state.edges).not.toBe('');
+
+    const second = run();
+    expect(stateOf(db)).toEqual(state);
+    const third = run();
+    expect(stateOf(db)).toEqual(state);
+
+    // The report is part of the answer: it is what `sgr index` prints and what
+    // the blind-spot tools count, and a resolve that leaves the graph alone
+    // while reporting a different breakdown of it is still non-deterministic.
+    expect(tiers(second)).toEqual(tiers(first));
+    expect(tiers(third)).toEqual(tiers(first));
+  });
+
+  test('a re-resolve lands where a fresh index does', async () => {
+    // The stronger reading of the same property, and the one the bug actually
+    // broke: not that run two matches run one, but that run two matches what a
+    // clean checkout would have produced. A derived value written back into the
+    // index passes the first test and fails this one.
+    const reused = await fresh();
+    reused.run();
+    const reusedAgain = reused.run();
+
+    const clean = await fresh();
+    const cleanFirst = clean.run();
+
+    expect(stateOf(reused.db)).toEqual(stateOf(clean.db));
+    expect(tiers(reusedAgain)).toEqual(tiers(cleanFirst));
   });
 });
 
@@ -526,6 +711,28 @@ describe("what the repository says about its own layout", () => {
     expect(edge(db, 'run', 'slugify')).toBeDefined();
   });
 
+  test('the nearest package config owns a repeated monorepo alias', async () => {
+    const { db } = await build({
+      'packages/a/tsconfig.json': `{"compilerOptions":{"paths":{"@/*":["src/*"]}}}`,
+      'packages/a/src/util.ts': `export function pick() { return 'a'; }`,
+      'packages/a/src/app.ts': `import { pick } from '@/util'; export function a() { return pick(); }`,
+      'packages/b/tsconfig.json': `{"compilerOptions":{"paths":{"@/*":["src/*"]}}}`,
+      'packages/b/src/util.ts': `export function pick() { return 'b'; }`,
+      'packages/b/src/app.ts': `import { pick } from '@/util'; export function b() { return pick(); }`,
+    }, { configured: true });
+
+    const targets = db.db.query<{ owner: string; target: string }, []>(`
+      SELECT owner.qname owner, f.path target FROM edges e
+      JOIN symbols owner ON owner.id = e.src
+      JOIN symbols callee ON callee.id = e.dst
+      JOIN files f ON f.id = callee.file_id
+      WHERE e.type = 'calls' AND callee.name = 'pick' ORDER BY owner.qname`).all();
+    expect(targets).toEqual([
+      { owner: 'a', target: 'packages/a/src/util.ts' },
+      { owner: 'b', target: 'packages/b/src/util.ts' },
+    ]);
+  });
+
   test('a psr-4 namespace is first-party even though it names no directory', async () => {
     const { db } = await build({
       'composer.json': `{"autoload": {"psr-4": {"App\\\\": "src/"}}}`,
@@ -609,6 +816,90 @@ class Counter {
 
     // Recorded as a candidate at 0.25, which is not an answer.
     expect(ref(db, 'count')?.confidence).toBe(0.25);
+  });
+});
+
+describe('namespace objects', () => {
+  test('an assigned object literal method resolves through its full path across files', async () => {
+    const { db } = await build({
+      'media.js': `wp.media.view = { frame: { open: function () { return 1; } } };`,
+      'app.js': `export function show() { return wp.media.view.frame.open(); }`,
+      'noise.js': `const other = { open: function () {} };`,
+    });
+
+    const call = ref(db, 'open');
+    expect(call?.confidence).toBe(0.91);
+    expect(edge(db, 'show', 'open')).toBeDefined();
+  });
+});
+
+describe('container element types', () => {
+  test('a constructed element types only that exact index', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+class Int64 { function toInt64() {} }
+class Int32 { function toInt64() {} }
+function convert() { $f[0] = new Int64(); $f[0]->toInt64(); }
+`,
+    });
+    expect(ref(db, 'toInt64')?.confidence).toBe(0.9);
+    expect(edge(db, 'convert', 'Int64::toInt64')).toBeDefined();
+  });
+
+  test('one constructed element does not type a heterogeneous sibling', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+class A { function run() {} }
+class B { function run() {} }
+function mixed() { $args['left'] = new A(); $args['right']->run(); }
+`,
+    });
+    expect(ref(db, 'run')?.confidence).toBe(0.25);
+    expect(JSON.parse(ref(db, 'run')!.meta).candidateKind).toBe('untyped-receiver');
+  });
+
+  test('a docblock element type resolves the labelled Curve25519 shape', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+class Int64 { function toInt64() {} }
+class Int32 { function toInt64() {} }
+/** @var Int64[] $f */
+function convert() { $f[2]->toInt64(); }
+`,
+    });
+    expect(ref(db, 'toInt64')?.confidence).toBe(0.9);
+    expect(edge(db, 'convert', 'Int64::toInt64')).toBeDefined();
+  });
+
+  test('ArrayAccess offsetGet types an indexed receiver from its class', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+class Int64 { function toInt64() {} }
+class Int32 { function toInt64() {} }
+class Fe {
+  /** @return Int64 */
+  function offsetGet($i) {}
+}
+function convert(Fe $f) { $f[2]->toInt64(); }
+`,
+    });
+    expect(ref(db, 'toInt64')?.confidence).toBe(0.9);
+    expect(edge(db, 'convert', 'Int64::toInt64')).toBeDefined();
+  });
+});
+
+describe('propagated types outrank weak name guesses', () => {
+  test('a call return type upgrades an earlier ambiguous member answer', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+class A { function go() {} }
+class B { function go() {} }
+function make(): A { return new A(); }
+function run() { $x = make(); $x->go(); }
+`,
+    });
+    expect(ref(db, 'go')?.confidence).toBe(0.9);
+    expect(edge(db, 'run', 'A::go')).toBeDefined();
   });
 });
 
@@ -786,11 +1077,12 @@ describe('an import names a file, not just a name', () => {
     expect(call?.confidence).toBe(0.95);
   });
 
-  test('a named re-export is followed, and a nested barrel is followed twice', async () => {
+  test('a named re-export is followed through an arbitrarily deep barrel chain', async () => {
     const { db } = await build({
       'src/core/error.ts': `export class AuthError extends Error {}`,
       'src/core/index.ts': `export { AuthError } from './error';`,
-      'src/index.ts': `export * from './core';`,
+      'src/middle/index.ts': `export * from '../../src/core';`,
+      'src/index.ts': `export * from './middle';`,
       'src/other/AuthError.ts': `export class AuthError extends Error {}`,
       'app.ts': `import { AuthError } from './src';\nexport function boom() { throw new AuthError(); }`,
     });

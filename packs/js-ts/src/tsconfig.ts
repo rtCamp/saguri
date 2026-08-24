@@ -78,7 +78,11 @@ export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> 
       if (!prefix) continue;
       for (const target of targets) {
         if (!target.endsWith('*')) continue;
-        out.push({ prefix, directory: `${base}${normaliseDirectory(target.slice(0, -1))}` });
+        out.push({
+          prefix,
+          directory: `${base}${normaliseDirectory(target.slice(0, -1))}`,
+          sourceRoot: directory,
+        });
       }
     }
   }

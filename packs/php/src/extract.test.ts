@@ -366,6 +366,20 @@ spread(...$args);
 });
 
 describe('types stated outside a signature', () => {
+  test('an element assignment types only that exact element', () => {
+    const r = run(`<?php function go() { $f[0] = new Int64(); $f[0]->toInt64(); $f[2]->other(); }`);
+    expect(r.bindings.find((b) => b.localName === '$f[0]')?.targetQname).toBe('Int64');
+    expect(r.refs.find((x) => x.name === 'toInt64')?.receiver).toBe('$f[0]');
+    expect(r.refs.find((x) => x.name === 'other')?.receiver).toBe('$f[2]');
+  });
+
+  test('an @var array element type binds indexed receivers', () => {
+    const r = run(`<?php
+/** @var Int64[] $f */
+function go() { $f[2]->toInt64(); }
+`);
+    expect(r.bindings.find((b) => b.localName === '$f[]')?.targetQname).toBe('Int64');
+  });
   test('an assignment of `new` types the local it assigns', () => {
     const r = run(`<?php
 function edit() {

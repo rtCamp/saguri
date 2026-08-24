@@ -119,6 +119,9 @@ function receiverText(node: Node | null): string | null {
   return node.text;
 }
 
+const elementKey = (text: string) => text.replace(/\[[^\]]*\]/g, '[]');
+const containerKey = (text: string) => text.replace(/\[[^\]]*\]$/, '');
+
 export function extractPhp(input: ExtractInput): ExtractResult {
   const ctx = new Context(input.source);
   const fileScope = ctx.openScope('file', input.path, input.root);
@@ -393,8 +396,28 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   if (returnType) pushReturnTypeRef(ctx, returnType);
   else pushDocReturnTypeRef(ctx, doc, node);
   bindParameters(node, ctx, doc);
+  bindDocVariables(ctx, doc);
   visitChildren(node, ctx, input);
   ctx.closeScope();
+}
+
+/** Local and container-element types stated in a callable's docblock. */
+function bindDocVariables(ctx: Context, doc: string | undefined): void {
+  const scope = ctx.scope;
+  if (scope === null || !doc) return;
+  const re = /@var\s+([A-Za-z_\\][A-Za-z0-9_\\]*)(\[\])?\s+(\$[A-Za-z_][A-Za-z0-9_]*)/g;
+  for (const match of doc.matchAll(re)) {
+    const [, rawType, array, name] = match;
+    if (!rawType || !name) continue;
+    const type = normaliseQualified(rawType);
+    if (NON_NOMINAL_TYPES.has(type.toLowerCase())) continue;
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: `${name}${array ? '[]' : ''}`,
+      targetQname: type,
+      kind: 'assign',
+    });
+  }
 }
 
 function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
@@ -581,6 +604,17 @@ function bindAssignment(node: Node, ctx: Context): void {
 
   const type = newlyCreatedType(right);
   if (!type) return;
+
+  if (left.text.includes('[') && ctx.scope !== null) {
+    const element = receiverText(left);
+    if (element) {
+      // An assignment states the type of this element, not every element in a
+      // heterogeneous PHP array. Only an explicit `@var T[]` gets the generic
+      // `[]` key.
+      ctx.bindings.push({ scopeLocalId: ctx.scope, localName: element, targetQname: type, kind: 'assign' });
+      return;
+    }
+  }
 
   if (left.type === 'variable_name') {
     const scope = scopeForAssignment(ctx, left.text);
@@ -928,15 +962,25 @@ function visitMethodCall(node: Node, ctx: Context): void {
     ? field(receiverNode, 'name')
     : null;
 
+  const writtenReceiver = receiverText(receiverNode);
+  const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
+  const statedGeneric = genericReceiver !== writtenReceiver && ctx.stack.some((scope) =>
+    ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === genericReceiver),
+  );
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: nameNode.text,
-    receiver: receiverText(receiverNode),
+    receiver: statedGeneric ? genericReceiver : writtenReceiver,
     role: 'call',
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...callMeta(node, ctx, inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
+    ...callMeta(node, ctx, {
+      ...(inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
+      ...(writtenReceiver?.includes('[') && !statedGeneric
+        ? { containerReceiver: containerKey(writtenReceiver) }
+        : {}),
+    }),
   });
 }
 

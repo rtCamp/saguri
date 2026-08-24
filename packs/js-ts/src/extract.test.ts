@@ -57,6 +57,11 @@ export abstract class Base implements Runner {
     const r = ts(`/** Does the thing. */\nexport function go() {}`);
     expect(sym(r, 'go')?.doc).toBe('Does the thing.');
   });
+
+  test('an assigned object literal keeps its cross-file namespace path', () => {
+    const r = js(`wp.media.view = { frame: { open: function () {} } };`);
+    expect(r.symbols.find((s) => s.name === 'open')?.meta?.namespaceObject).toBe('wp.media.view.frame');
+  });
 });
 
 describe('imports and bindings', () => {

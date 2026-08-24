@@ -57,6 +57,8 @@ export interface ModuleMapping {
   readonly prefix: string;
   /** Repo-relative directory it names, e.g. `src/`. */
   readonly directory: string;
+  /** Repo-relative subtree whose configuration declared this mapping. */
+  readonly sourceRoot?: string;
 }
 
 /**

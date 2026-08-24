@@ -88,7 +88,7 @@ export interface ResolveOptions {
    * index and read as dependencies -- which takes real first-party references
    * off the ladder.
    */
-  moduleMap?: readonly { readonly prefix: string; readonly directory: string }[];
+  moduleMap?: readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[];
   onProgress?: (phase: string) => void;
 }
 
@@ -189,11 +189,11 @@ export function resolve(options: ResolveOptions): ResolveReport {
     resolveImportedFiles(raw, locate);
     followReexports(raw, locate);
 
-    progress('globals');
-    typeGlobals(raw);
-
     progress('bindings');
     resolveBindings(raw);
+
+    progress('globals');
+    typeGlobals(raw);
     // Inferred types live here, never in the bindings table: an inference is
     // this run's derivation, and writing it back would make the next run start
     // from a different index than a fresh one -- which is exactly the
@@ -237,6 +237,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('runtime receivers');
     report.runtimeReceiver = markRuntimeReceivers(raw, options.globals);
+
+    progress('namespace objects');
+    resolveNamespaceObjects(raw);
 
     resolveByName(raw, progress);
 
@@ -303,11 +306,30 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined): void {
     raw.exec(`INSERT INTO _target_files (file_id) SELECT id FROM files`);
   }
 
+  // The answer *and* the evidence for it. Every key below is this resolver's own
+  // derivation; the rest of meta -- argument counts, literal arguments, arity,
+  // the qualified name -- came out of the parse and belongs to the index.
+  // Leaving a derived key in place let the previous run gate this one: the
+  // typed-receiver pass writes `$.external`, and three passes here skip a ref
+  // that already has it, so a second resolve over one index read its
+  // predecessor's conclusions as if they were facts about the source.
   raw.exec(`
-    UPDATE refs SET resolved_symbol = NULL, confidence = 0.0
+    UPDATE refs SET
+      resolved_symbol = NULL,
+      confidence = 0.0,
+      meta = json_remove(meta, '$.external', '$.runtime', '$.undeclared', '$.candidates', '$.ambiguous', '$.candidateKind')
     WHERE file_id IN (SELECT file_id FROM _target_files)
   `);
   raw.exec(`DELETE FROM deps WHERE file_id IN (SELECT file_id FROM _target_files)`);
+  // Binding targets are resolver output too. Reset the bindings owned by this
+  // relink batch so a reused index starts from the same parse facts as a fresh
+  // one; resolveBindings reaches its own fixpoint below.
+  raw.exec(`
+    UPDATE bindings SET target_symbol = NULL
+     WHERE scope_id IN (
+       SELECT sc.id FROM scopes sc JOIN _target_files t ON t.file_id = sc.file_id
+     )
+  `);
   raw.exec(`
     DELETE FROM edges WHERE type != 'contains' AND src IN (
       SELECT s.id FROM symbols s JOIN _target_files t ON s.file_id = t.file_id
@@ -407,7 +429,7 @@ function buildSymbolTable(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _sym`);
   raw.exec(`
     CREATE TEMP TABLE _sym AS
-    SELECT symbols.id, symbols.file_id, symbols.name, symbols.qname, symbols.lang,
+    SELECT symbols.id, symbols.file_id, symbols.name, symbols.qname, symbols.lang, symbols.meta,
            symbols.scope_id, fg.grp AS grp,
            CASE symbols.kind
              WHEN 'function'  THEN 'function'
@@ -433,6 +455,23 @@ function buildSymbolTable(raw: Raw): void {
 
 }
 
+/** A literal assigned to a stable dotted object path, used across files. */
+function resolveNamespaceObjects(raw: Raw): void {
+  applyPass(raw, `
+    SELECT r.id AS ref_id, MIN(s.id) AS sym
+      FROM refs r
+      JOIN _target_files tf ON tf.file_id = r.file_id
+      JOIN _filegrp fg ON fg.file_id = r.file_id
+      JOIN _sym s ON s.grp = fg.grp AND s.name = r.name
+                 AND json_extract(s.meta, '$.namespaceObject') = r.receiver
+     WHERE r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
+       AND json_extract(r.meta, '$.external') IS NULL
+       AND json_extract(r.meta, '$.runtime') IS NULL
+     GROUP BY r.id
+    HAVING count(DISTINCT s.id) = 1
+  `, 0.91);
+}
+
 /**
  * An import of a barrel: a file that declares nothing and re-exports everything.
  *
@@ -443,16 +482,48 @@ function buildSymbolTable(raw: Raw): void {
  * to be unique, and confidently wrong when it did not. 151 references in one
  * repository were resolving that way.
  *
- * Two hops, because barrels nest: a package's `src/index.ts` re-exports
- * `./backend`, whose own `index.ts` re-exports `./base`. Bounded rather than
- * followed to exhaustion.
+ * Barrel chains are followed to convergence, with the ordinary chain-depth
+ * guard protecting malformed cycles.
  *
  * Both shapes: a named re-export is a binding of that name in the barrel, and a
  * star re-export names a module to look in. Python's `__init__.py` produces the
  * first shape already, which is why that case worked before this existed.
  */
 function followBarrels(raw: Raw): void {
-  for (let hop = 0; hop < 2; hop++) {
+  // Follow star barrels as a graph, then resolve either a declaration in the
+  // reached file or a named re-export whose own binding already has a target.
+  applyBindingPass(raw, `
+    WITH RECURSIVE reachable(rid, file_id, depth) AS (
+      SELECT b.rowid, m.file_id, 0
+        FROM bindings b JOIN _modfile m ON m.rid = b.rowid
+       WHERE b.target_symbol IS NULL
+      UNION
+      SELECT r.rid, sm.file_id, r.depth + 1
+        FROM reachable r
+        JOIN scopes sc ON sc.file_id = r.file_id AND sc.kind = 'file'
+        JOIN bindings star ON star.scope_id = sc.id AND star.local_name LIKE '*%'
+        JOIN _modfile sm ON sm.rid = star.rowid
+       WHERE r.depth < ${MAX_CHAIN_DEPTH}
+    ), answers AS (
+      SELECT b.rowid AS rid, s.id AS sym
+        FROM bindings b JOIN reachable r ON r.rid = b.rowid
+        JOIN symbols s ON s.file_id = r.file_id
+                      AND s.name = COALESCE(b.target_qname, b.local_name)
+      UNION ALL
+      SELECT b.rowid AS rid, named.target_symbol AS sym
+        FROM bindings b JOIN reachable r ON r.rid = b.rowid
+        JOIN scopes sc ON sc.file_id = r.file_id AND sc.kind = 'file'
+        JOIN bindings named ON named.scope_id = sc.id
+                           AND named.local_name = COALESCE(b.target_qname, b.local_name)
+                           AND named.target_symbol IS NOT NULL
+    )
+    SELECT rid, MIN(sym) AS sym FROM answers GROUP BY rid HAVING count(DISTINCT sym) = 1
+  `);
+
+  // Each round can resolve one more barrel in a chain. Stop at convergence;
+  // the hard bound is only a cycle/pathology guard, not a semantic depth limit.
+  for (let hop = 0; hop < MAX_CHAIN_DEPTH; hop++) {
+    const before = count(raw, `SELECT count(*) c FROM bindings WHERE target_symbol IS NOT NULL`);
     // `export { AuthError } from './base'` -- the barrel binds the name itself.
     applyBindingPass(raw, `
       SELECT b.rowid AS rid, MIN(re.target_symbol) AS sym
@@ -481,9 +552,8 @@ function followBarrels(raw: Raw): void {
        GROUP BY b.rowid
     `);
 
-    // A star pointing at another barrel: `src/index.ts` re-exports `./core`,
-    // whose own index re-exports `./error`. Two levels of indirection is the
-    // ordinary shape of a package, not an edge case.
+    // A star pointing at another barrel. The recursive pass above handles deep
+    // chains; this remains as the cheap common-case propagation step.
     applyBindingPass(raw, `
       SELECT b.rowid AS rid, MIN(re.target_symbol) AS sym
         FROM bindings b
@@ -498,6 +568,8 @@ function followBarrels(raw: Raw): void {
        WHERE b.target_symbol IS NULL
        GROUP BY b.rowid
     `);
+    const after = count(raw, `SELECT count(*) c FROM bindings WHERE target_symbol IS NOT NULL`);
+    if (after === before) break;
   }
 }
 
@@ -590,22 +662,25 @@ function typeGlobals(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _globaltype`);
   raw.exec(`
     CREATE TEMP TABLE _globaltype AS
-    SELECT local_name AS name, MIN(target_qname) AS type
-      FROM bindings
-     WHERE kind = 'global' AND target_qname IS NOT NULL
-     GROUP BY local_name
-    HAVING count(DISTINCT target_qname) = 1
+    SELECT b.local_name AS name, MIN(b.target_qname) AS type, MIN(b.target_symbol) AS sym
+      FROM bindings b
+     WHERE b.kind = 'global' AND b.target_qname IS NOT NULL AND b.target_symbol IS NOT NULL
+     GROUP BY b.local_name
+    HAVING count(DISTINCT b.target_qname) = 1 AND count(DISTINCT b.target_symbol) = 1
   `);
   raw.exec(`CREATE UNIQUE INDEX _globaltype_name ON _globaltype(name)`);
-  raw.exec(`
-    UPDATE bindings
-       SET target_qname = (SELECT type FROM _globaltype WHERE name = bindings.local_name)
-     WHERE kind = 'global' AND target_qname IS NULL
-       AND local_name IN (SELECT name FROM _globaltype)
-  `);
 }
 
 function resolveBindings(raw: Raw): void {
+  for (let round = 0; round < MAX_CHAIN_DEPTH; round++) {
+    const before = count(raw, `SELECT count(*) c FROM bindings WHERE target_symbol IS NOT NULL`);
+    resolveBindingRound(raw);
+    const after = count(raw, `SELECT count(*) c FROM bindings WHERE target_symbol IS NOT NULL`);
+    if (after === before) break;
+  }
+}
+
+function resolveBindingRound(raw: Raw): void {
   // The module the import names, first. A symbol of that name *in that file* is
   // an answer; the same name anywhere in the repository is a guess.
   applyBindingPass(raw, `
@@ -689,6 +764,10 @@ function buildReceivers(raw: Raw): void {
     CREATE TEMP TABLE _bind AS
     SELECT scope_id, local_name, target_qname, target_symbol, 0 AS inferred FROM bindings
      UNION ALL
+    SELECT b.scope_id, b.local_name, g.type, g.sym, 0
+      FROM bindings b JOIN _globaltype g ON g.name = b.local_name
+     WHERE b.kind = 'global' AND b.target_qname IS NULL
+     UNION ALL
     SELECT scope_id, local_name, target_qname, target_symbol, 1 AS inferred FROM _inferred
   `);
   raw.exec(`CREATE INDEX _bind_key ON _bind(scope_id, local_name)`);
@@ -699,19 +778,21 @@ function buildReceivers(raw: Raw): void {
       SELECT c.ref_id AS ref_id, MIN(c.depth) AS depth
         FROM _chain c
         JOIN refs r ON r.id = c.ref_id AND r.receiver IS NOT NULL
-        JOIN _bind b ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+        JOIN _bind b ON b.scope_id = c.scope_id
+                    AND b.local_name IN (r.receiver, json_extract(r.meta, '$.containerReceiver'))
        GROUP BY c.ref_id
     )
     SELECT ref_id, target_symbol, target_qname FROM (
       SELECT n.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname,
              ROW_NUMBER() OVER (
                PARTITION BY n.ref_id
-               ORDER BY (b.target_qname IS NULL), b.inferred
+               ORDER BY (b.local_name != r.receiver), (b.target_qname IS NULL), b.inferred
              ) AS rn
         FROM nearest n
         JOIN _chain c ON c.ref_id = n.ref_id AND c.depth = n.depth
         JOIN refs r   ON r.id = n.ref_id
-        JOIN _bind b  ON b.scope_id = c.scope_id AND b.local_name = r.receiver
+        JOIN _bind b  ON b.scope_id = c.scope_id
+                     AND b.local_name IN (r.receiver, json_extract(r.meta, '$.containerReceiver'))
     ) WHERE rn = 1
   `);
   raw.exec(`CREATE UNIQUE INDEX _recv_ref ON _recv(ref_id)`);
@@ -795,14 +876,37 @@ function resolveInScope(raw: Raw): void {
 }
 
 /** `$this->run()`, `self::make()`, and any parameter with a type hint. */
-function resolveTypedReceivers(raw: Raw): void {
+function resolveTypedReceivers(raw: Raw, revisitWeak = false): void {
   applyPass(raw, `
     SELECT v.ref_id AS ref_id, MIN(s.id) AS sym
       FROM _recv v
-      JOIN refs r     ON r.id = v.ref_id AND r.resolved_symbol IS NULL
+      JOIN refs r     ON r.id = v.ref_id
+                     AND (r.resolved_symbol IS NULL${revisitWeak ? ` OR r.confidence < 0.90` : ``})
       JOIN _sym bt    ON bt.id = v.target_symbol
       JOIN scopes csc ON csc.symbol_id = bt.id
       JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
+     GROUP BY v.ref_id
+  `, 0.90);
+}
+
+/**
+ * An indexed access on a typed PHP ArrayAccess object returns what its
+ * `offsetGet` declaration says. This models the container class, not a blanket
+ * assumption that every native PHP array is homogeneous.
+ */
+function resolveElementReceivers(raw: Raw, revisitWeak = false): void {
+  applyPass(raw, `
+    SELECT v.ref_id AS ref_id, MIN(member.id) AS sym
+      FROM _recv v
+      JOIN refs r ON r.id = v.ref_id
+                 AND json_extract(r.meta, '$.containerReceiver') IS NOT NULL
+                 AND (r.resolved_symbol IS NULL${revisitWeak ? ` OR r.confidence < 0.90` : ``})
+      JOIN _sym container ON container.id = v.target_symbol
+      JOIN scopes csc ON csc.symbol_id = container.id
+      JOIN _sym getter ON getter.scope_id = csc.id AND getter.name = 'offsetGet'
+      JOIN _rettype rt ON rt.sym = getter.id
+      JOIN scopes esc ON esc.symbol_id = rt.type_sym
+      JOIN _sym member ON member.scope_id = esc.id AND member.name = r.name
      GROUP BY v.ref_id
   `, 0.90);
 }
@@ -866,11 +970,12 @@ function buildAncestors(raw: Raw): void {
 }
 
 /** A member missing from the receiver's own class, found on an ancestor. */
-function resolveInherited(raw: Raw): void {
+function resolveInherited(raw: Raw, revisitWeak = false): void {
   applyPass(raw, `
     SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.depth) AS d
       FROM _recv v
-      JOIN refs r       ON r.id = v.ref_id AND r.resolved_symbol IS NULL
+      JOIN refs r       ON r.id = v.ref_id
+                       AND (r.resolved_symbol IS NULL${revisitWeak ? ` OR r.confidence < 0.88` : ``})
       JOIN _sym bt      ON bt.id = v.target_symbol
       JOIN _ancestors a ON a.child = bt.id
       JOIN scopes asc   ON asc.symbol_id = a.ancestor
@@ -889,8 +994,11 @@ function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean)
   for (let round = 0; round < MAX_INFERENCE_ROUNDS; round++) {
     buildReturnTypes(raw);
 
+    progress('container element receivers');
+    resolveElementReceivers(raw, !first);
+
     progress('typed receivers');
-    resolveTypedReceivers(raw);
+    resolveTypedReceivers(raw, !first);
 
     if (first && round === 0) {
       // Type references must resolve before the hierarchy is built from them.
@@ -900,7 +1008,7 @@ function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean)
       progress('inherited members');
       buildAncestors(raw);
     }
-    resolveInherited(raw);
+    resolveInherited(raw, !first);
 
     // Needs _ancestors, so it runs with the inherited pass rather than with the
     // typed-receiver pass it belongs to on the ladder.
@@ -1284,7 +1392,7 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
  */
 function buildExternalModules(
   raw: Raw,
-  moduleMap: readonly { readonly prefix: string; readonly directory: string }[] | undefined,
+  moduleMap: readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[] | undefined,
 ): void {
   const head = (module: string) => module.split(/[./\\]/)[0] ?? module;
 
@@ -1343,7 +1451,7 @@ type SpecifierResolver = (module: string, from: string) => string | null;
  */
 function specifierResolver(
   raw: Raw,
-  moduleMap: readonly { readonly prefix: string; readonly directory: string }[] | undefined,
+  moduleMap: readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[] | undefined,
 ): SpecifierResolver {
   const paths = new Set<string>();
   for (const row of raw.prepare(`SELECT path FROM files`).all() as { path: string }[]) paths.add(row.path);
@@ -1365,11 +1473,13 @@ function specifierResolver(
       return base === null ? null : hit(base);
     }
 
-    // An alias the repository declared. A prefix can mean different directories
-    // in different subtrees, so every mapping is tried and the first that names
-    // an indexed file wins.
-    for (const entry of moduleMap ?? []) {
-      if (!entry.prefix || !module.startsWith(entry.prefix)) continue;
+    // An alias the repository declared. Prefer the deepest configuration root
+    // containing the importing file, so repeated monorepo aliases stay local.
+    const applicable = (moduleMap ?? [])
+      .filter((entry) => entry.prefix && module.startsWith(entry.prefix))
+      .filter((entry) => !entry.sourceRoot || from.startsWith(entry.sourceRoot))
+      .sort((a, b) => (b.sourceRoot?.length ?? 0) - (a.sourceRoot?.length ?? 0));
+    for (const entry of applicable) {
       const found = hit(`${entry.directory}${module.slice(entry.prefix.length)}`);
       if (found) return found;
     }
@@ -1509,7 +1619,16 @@ function markExternal(raw: Raw): number {
                             WHERE x.scope_id = b.scope_id AND x.local_name = b.local_name))
       )
   `);
-  return count(raw, `SELECT count(*) c FROM refs WHERE json_extract(meta, '$.external') IS NOT NULL`);
+  // What this pass marked, not what carries the key: every sibling pass counts
+  // its own temp table, and counting the column instead made the number both
+  // repository-wide under a scoped relink and inclusive of the typed-receiver
+  // pass's marks from an earlier run.
+  return count(
+    raw,
+    `SELECT count(*) c FROM refs
+      WHERE json_extract(meta, '$.external') IS NOT NULL
+        AND file_id IN (SELECT file_id FROM _target_files)`,
+  );
 }
 
 /**
@@ -1735,8 +1854,11 @@ function recordAmbiguous(raw: Raw, builtins: ReadonlyMap<string, ReadonlySet<str
       resolved_symbol = (SELECT sym FROM _ambiguous a WHERE a.ref_id = refs.id),
       confidence = 0.25,
       meta = json_set(
-               json_set(meta, '$.ambiguous', (SELECT total FROM _ambiguous a WHERE a.ref_id = refs.id)),
-               '$.candidates', json((SELECT candidates FROM _ambiguous a WHERE a.ref_id = refs.id)))
+               json_set(
+                 json_set(meta, '$.ambiguous', (SELECT total FROM _ambiguous a WHERE a.ref_id = refs.id)),
+                 '$.candidates', json((SELECT candidates FROM _ambiguous a WHERE a.ref_id = refs.id))),
+               '$.candidateKind', CASE WHEN receiver IS NULL
+                 THEN 'duplicate-declaration' ELSE 'untyped-receiver' END)
     WHERE id IN (SELECT ref_id FROM _ambiguous)
   `);
 

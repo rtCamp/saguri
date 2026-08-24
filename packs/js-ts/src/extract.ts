@@ -356,13 +356,55 @@ function visitObjectMethod(node: Node, ctx: Context, input: ExtractInput): boole
     ...positionOf(node),
     ...docOf(node, input),
     ...inlineOf(value, input),
-    meta: arityOf(value),
+    meta: { ...arityOf(value), ...(namespaceObjectOf(node) ? { namespaceObject: namespaceObjectOf(node) } : {}) },
   });
 
   bindParameters(value, ctx);
   visitChildren(value, ctx, input);
   ctx.closeScope();
   return true;
+}
+
+/**
+ * The stable object path owning a literal method.
+ *
+ * `wp.media.view = { frame: { open() {} } }` declares a method on the
+ * cross-file namespace object `wp.media.view.frame`. The old extractor kept
+ * only `open`, throwing away the one piece of evidence a caller writes too.
+ */
+function namespaceObjectOf(pair: Node): string | null {
+  const parts: string[] = [];
+  let object = pair.parent;
+  if (!object || object.type !== 'object') return null;
+
+  while (true) {
+    const parent: Node | null = object.parent;
+    if (!parent) return null;
+
+    if (parent.type === 'pair' && field(parent, 'value')?.startIndex === object.startIndex) {
+      const key = field(parent, 'key');
+      if (!key || !/^[A-Za-z_$][\w$]*$/.test(key.text)) return null;
+      parts.unshift(key.text);
+      object = parent.parent;
+      if (!object || object.type !== 'object') return null;
+      continue;
+    }
+
+    if (parent.type === 'variable_declarator' && field(parent, 'value')?.startIndex === object.startIndex) {
+      const name = field(parent, 'name');
+      if (name?.type !== 'identifier') return null;
+      return [name.text, ...parts].join('.');
+    }
+
+    if (parent.type === 'assignment_expression' && field(parent, 'right')?.startIndex === object.startIndex) {
+      const left = field(parent, 'left');
+      if (!left || !/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(left.text)) return null;
+      return [left.text, ...parts].join('.');
+    }
+
+    // A literal used only as an argument has no durable cross-file name.
+    return null;
+  }
 }
 
 function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
