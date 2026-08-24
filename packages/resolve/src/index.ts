@@ -168,6 +168,10 @@ export function resolve(options: ResolveOptions): ResolveReport {
   };
 
   db.transaction(() => {
+    // Before scoping: deciding which files this batch must revisit uses the same
+    // interop-group rule the resolution rungs use.
+    buildLanguageGroups(raw, options.interop);
+
     scopeToFiles(raw, options.files);
     report.filesResolved = count(raw, `SELECT count(*) c FROM _target_files`);
     report.refsConsidered = count(
@@ -176,8 +180,6 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('scope chains');
     buildScopeTables(raw);
-
-    buildLanguageGroups(raw, options.interop);
 
     progress('symbol table');
     buildSymbolTable(raw);
@@ -301,6 +303,34 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined): void {
     raw.exec(`
       INSERT OR IGNORE INTO _target_files (file_id)
       SELECT d.file_id FROM deps d JOIN _target_files t ON d.depends_on = t.file_id
+    `);
+    // `deps` records where an answer was found, so it cannot describe a file
+    // that had no answer. A declaration appearing for the first time -- a new
+    // file, or a rename that introduces a name -- is invisible to every
+    // reference that was blind to it, and those references stay unresolved until
+    // something else forces a full resolve.
+    //
+    // The references that a *new* name can newly explain are exactly the ones
+    // the last run marked `$.undeclared`: nothing in the index declared that
+    // name at all. A reference whose name was already declared has already been
+    // weighed by every rung, and another declaration of it can only move it
+    // within the ambiguous tier, which is a candidate list either way. Matching
+    // the unresolved population as a whole was measured and rejected: one JS
+    // file in WordPress core declares enough common method names to drag 919 of
+    // 2,099 files into the batch, at 9.6s against a 14.3s full resolve, which
+    // gives up incrementality to fix a corner of it. The interop group is part
+    // of the condition for the same reason it is part of every rung: a PHP
+    // reference is not waiting on a JavaScript declaration of the same name.
+    raw.exec(`
+      INSERT OR IGNORE INTO _target_files (file_id)
+      SELECT DISTINCT r.file_id
+        FROM refs r
+        JOIN symbols s ON s.name = r.name
+        JOIN _target_files t ON t.file_id = s.file_id
+      JOIN _filegrp rg ON rg.file_id = r.file_id
+      JOIN _filegrp sg ON sg.file_id = s.file_id AND sg.grp = rg.grp
+       WHERE r.resolved_symbol IS NULL
+         AND json_extract(r.meta, '$.undeclared') IS NOT NULL
     `);
   } else {
     raw.exec(`INSERT INTO _target_files (file_id) SELECT id FROM files`);

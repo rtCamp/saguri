@@ -340,6 +340,83 @@ class User { public function f(Lib $l) { $l->go(); } }`);
     expect(scoped.filesResolved).toBe(2);
   });
 
+  test('a transitive dependent relinks, and an unrelated file does not', async () => {
+    // `deps` records the file an answer was found in, so a chain collapses to
+    // direct edges: `Top::f` resolves `go` to `Base` in c.php, not to `Mid`, and
+    // one hop from c.php reaches both files that depend on it. z.php is the
+    // control -- it has an unresolved reference of its own, and must stay out of
+    // the batch anyway because c.php declares nothing by that name.
+    const root = mkdtempSync(join(tmpdir(), 'sgr-chain-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'c.php'), `<?php namespace App; class Base { public function go() {} }`);
+    writeFileSync(join(root, 'b.php'), `<?php namespace App; class Mid extends Base {}`);
+    writeFileSync(join(root, 'a.php'), `<?php
+namespace App;
+class Top { public function f(Mid $m) { $m->go(); } }`);
+    writeFileSync(join(root, 'z.php'), `<?php
+namespace App;
+class Zed { public function q() { return nothing_declares_this(); } }`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    await index({ root, db, registry: buildRegistry() });
+    resolve({ db });
+    expect(edge(db, 'App\\Top::f', 'App\\Base::go')).toBeTruthy();
+
+    // c.php, plus a.php and b.php which resolved into it. Never z.php, and
+    // never the whole repository.
+    expect(resolve({ db, files: ['c.php'] }).filesResolved).toBe(3);
+    expect(edge(db, 'App\\Top::f', 'App\\Base::go')).toBeTruthy();
+  });
+
+  test('a declaration appearing for the first time reaches the file that was blind to it', async () => {
+    // The hole `deps` cannot describe. A reference with no answer records no
+    // dependency, so the file that later declares the name has nothing pointing
+    // back at it, and the reference stayed unresolved until a full resolve --
+    // an incremental graph that a full one would never have produced.
+    const root = mkdtempSync(join(tmpdir(), 'sgr-added-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'a.php'), `<?php function caller() { return helper(1); }`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    const registry = buildRegistry();
+    await index({ root, db, registry });
+    resolve({ db });
+    expect(ref(db, 'helper')?.resolved_symbol).toBeNull();
+
+    writeFileSync(join(root, 'helper.php'), `<?php function helper($a) { return $a; }`);
+    const rerun = await index({ root, db, registry });
+    expect(rerun.changedPaths).toEqual(['helper.php']);
+
+    // helper.php, plus a.php pulled in by the name it was waiting for.
+    const scoped = resolve({ db, files: rerun.changedPaths });
+    expect(scoped.filesResolved).toBe(2);
+    expect(edge(db, 'caller', 'helper')).toBeTruthy();
+  });
+
+  test('a new declaration in another language does not widen the batch', async () => {
+    // The bound on the rule above. Matching blind references by name alone let
+    // one JavaScript file drag 620 PHP files into a WordPress relink -- the same
+    // cross-language crossing that cost 10,054 false edges when the resolution
+    // rungs allowed it.
+    const root = mkdtempSync(join(tmpdir(), 'sgr-langbatch-'));
+    dirs.push(root);
+    writeFileSync(join(root, 'a.php'), `<?php function caller() { return handler(1); }`);
+
+    const db = GraphDb.open({ path: ':memory:', root });
+    const registry = buildRegistry();
+    await index({ root, db, registry });
+    resolve({ db, interop: registry.languageInterop() });
+    expect(ref(db, 'handler')?.resolved_symbol).toBeNull();
+
+    writeFileSync(join(root, 'handler.js'), `export function handler(a) { return a; }`);
+    const rerun = await index({ root, db, registry });
+    const scoped = resolve({ db, files: rerun.changedPaths, interop: registry.languageInterop() });
+
+    // handler.js alone. The PHP call is not waiting on a JavaScript function.
+    expect(scoped.filesResolved).toBe(1);
+    expect(ref(db, 'handler')?.resolved_symbol).toBeNull();
+  });
+
   test('a scoped relink leaves other files edges intact', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sgr-inc2-'));
     dirs.push(root);
@@ -390,6 +467,49 @@ class B { public function g(Lib $l) { $l->go(); $y = function() { return 2; }; }
     resolve({ db, files: rerun.changedPaths });
 
     expect(snapshot()).toBe(full);
+  });
+
+  test('adding a file incrementally lands on the same graph as indexing it from scratch', async () => {
+    // The convergence claim, for the one edit `deps` cannot reason about. Both
+    // sides end at the same tree; only the route differs.
+    const tree: Record<string, string> = {
+      'a.php': `<?php namespace App; class Caller { public function go() { return helper(1); } }`,
+      'other.php': `<?php namespace App; class Other { public function q() {} }`,
+    };
+    const added = `<?php namespace App; function helper($a) { return $a; }`;
+
+    const snapshot = (db: GraphDb) =>
+      db.db.query<{ s: string | null }, []>(
+        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+           SELECT COALESCE(a.qname, e.src)||' -'||e.type||'-> '||COALESCE(b.qname, e.dst)
+                  ||' @'||e.confidence AS x
+             FROM edges e
+             LEFT JOIN symbols a ON a.id = e.src
+             LEFT JOIN symbols b ON b.id = e.dst
+            ORDER BY x)`,
+      ).get()?.s ?? '';
+
+    const build = async (files: Record<string, string>) => {
+      const root = mkdtempSync(join(tmpdir(), 'sgr-addconv-'));
+      dirs.push(root);
+      for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+      const db = GraphDb.open({ path: ':memory:', root });
+      const registry = buildRegistry();
+      await index({ root, db, registry });
+      return { root, db, registry };
+    };
+
+    const incremental = await build(tree);
+    resolve({ db: incremental.db });
+    writeFileSync(join(incremental.root, 'helper.php'), added);
+    const rerun = await index({ root: incremental.root, db: incremental.db, registry: incremental.registry });
+    resolve({ db: incremental.db, files: rerun.changedPaths });
+
+    const scratch = await build({ ...tree, 'helper.php': added });
+    resolve({ db: scratch.db });
+
+    expect(snapshot(incremental.db)).toBe(snapshot(scratch.db));
+    expect(snapshot(scratch.db)).toContain('App\\Caller::go -calls-> App\\helper');
   });
 
   test('re-resolving the same index twice lands in the same place', async () => {
