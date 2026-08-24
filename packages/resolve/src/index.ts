@@ -482,6 +482,22 @@ function buildSymbolTable(raw: Raw): void {
   raw.exec(`CREATE INDEX _sym_file ON _sym(file_id, name, klass)`);
   raw.exec(`CREATE INDEX _sym_qname ON _sym(qname)`);
   raw.exec(`CREATE INDEX _sym_scope ON _sym(scope_id, name)`);
+  // `symbols.id` is the primary key on the real table, but a temp table built
+  // with CREATE TABLE AS inherits no key, and three passes look a symbol up by
+  // it: every typed receiver joins `_sym bt ON bt.id = v.target_symbol`. Without
+  // this that join scans the whole symbol table once per receiver -- 316s of a
+  // 321s resolve on a 200k-line tree, and invisible on a repository the size of
+  // WordPress core because the scan is still small there.
+  raw.exec(`CREATE UNIQUE INDEX _sym_id ON _sym(id)`);
+  // Deliberately no ANALYZE here. Statistics on these temp tables look like the
+  // obvious next step and are a coin flip on repository shape: with this index
+  // already in place, `ANALYZE temp` takes a 200k-line synthetic tree from 67s
+  // to 6s and takes WordPress core from 17s to 101s, while a full `ANALYZE`
+  // does the reverse -- 100s on the synthetic tree, 17s on WordPress. Partial
+  // statistics are the worst of it, because the planner then compares an
+  // analysed temp table against an unanalysed real one. Nothing here is worth a
+  // 6x regression on a real repository to win on a generated one.
+
 
 }
 
@@ -1022,6 +1038,11 @@ function resolveInherited(raw: Raw, revisitWeak = false): void {
  */
 function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean): void {
   for (let round = 0; round < MAX_INFERENCE_ROUNDS; round++) {
+    // Every pass gets a label in every round. Two of these used to run inside
+    // the previous pass's label, which hid where the time went: a profile
+    // blamed `type names` for 290s of a 337s resolve, and `type names` had
+    // nothing to do at all.
+    progress('return type table');
     buildReturnTypes(raw);
 
     progress('container element receivers');
@@ -1035,9 +1056,11 @@ function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean)
       progress('type names');
       resolveTypeNames(raw);
 
-      progress('inherited members');
+      progress('ancestors');
       buildAncestors(raw);
     }
+
+    progress('inherited members');
     resolveInherited(raw, !first);
 
     // Needs _ancestors, so it runs with the inherited pass rather than with the
