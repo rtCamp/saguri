@@ -8,6 +8,7 @@ import { JS_BUILTINS, JS_GLOBALS } from './builtins.ts';
 import { JS_RUNTIME_GLOBALS } from './builtins.generated.ts';
 import { extractJsTs } from './extract.ts';
 import { tsconfigModuleMap } from './tsconfig.ts';
+import { workspaceModuleMap } from './workspaces.ts';
 
 export default definePack({
   id: 'js-ts',
@@ -24,7 +25,10 @@ export default definePack({
     { id: 'typescript', extensions: ['.ts', '.mts', '.cts'], grammarPath: typescript, extract: extractJsTs, builtins: [...JS_BUILTINS, ...JS_RUNTIME_GLOBALS], globals: [...JS_GLOBALS, ...JS_RUNTIME_GLOBALS] },
     { id: 'tsx', extensions: ['.tsx'], grammarPath: tsx, extract: extractJsTs, builtins: [...JS_BUILTINS, ...JS_RUNTIME_GLOBALS], globals: [...JS_GLOBALS, ...JS_RUNTIME_GLOBALS] },
   ],
-  resolvers: [{ id: 'tsconfig', moduleMap: tsconfigModuleMap }],
+  resolvers: [
+    { id: 'tsconfig', moduleMap: tsconfigModuleMap },
+    { id: 'workspaces', moduleMap: workspaceModuleMap },
+  ],
 });
 
 export { extractJsTs } from './extract.ts';

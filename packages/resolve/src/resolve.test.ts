@@ -66,6 +66,56 @@ class Repo { public function make(): void { $u = new User(); } }
     expect(e!.confidence).toBeGreaterThanOrEqual(0.95);
   });
 
+  test('a workspace package name resolves to the package that declares it', async () => {
+    // The workspace-only case: no tsconfig `paths` anywhere, and the only thing that says
+    // `@acme/adw` is first-party is that package's own package.json. Without
+    // the workspace map the specifier reads as a dependency and the call is
+    // never resolved at all.
+    const { db } = await build(
+      {
+        'package.json': JSON.stringify({ name: 'root', workspaces: ['packages/*'] }),
+        'packages/adw/package.json': JSON.stringify({ name: '@acme/adw', exports: { '.': './src/index.ts' } }),
+        'packages/adw/src/index.ts': `export { canonicalJson } from './canonical.ts';`,
+        'packages/adw/src/canonical.ts': `export function canonicalJson(value: unknown): string { return ''; }`,
+        'packages/api/package.json': JSON.stringify({ name: '@acme/api', exports: { '.': './src/index.ts' } }),
+        'packages/api/src/index.ts': `
+import { canonicalJson } from '@acme/adw';
+export function digest(value: unknown): string { return canonicalJson(value); }
+`,
+      },
+      { configured: true },
+    );
+    const e = edge(db, 'digest', 'canonicalJson');
+    expect(e).toBeTruthy();
+    expect(e!.confidence).toBeGreaterThanOrEqual(0.9);
+  });
+
+  test('a workspace name that names another package does not answer for this one', async () => {
+    const { db } = await build(
+      {
+        'package.json': JSON.stringify({ name: 'root', workspaces: ['packages/*'] }),
+        'packages/one/package.json': JSON.stringify({ name: '@w/one', exports: { '.': './src/index.ts' } }),
+        'packages/one/src/index.ts': `export function shared(): void {}`,
+        'packages/two/package.json': JSON.stringify({ name: '@w/two', exports: { '.': './src/index.ts' } }),
+        'packages/two/src/index.ts': `export function shared(): void {}`,
+        'packages/app/package.json': JSON.stringify({ name: '@w/app', exports: { '.': './src/index.ts' } }),
+        'packages/app/src/index.ts': `
+import { shared } from '@w/two';
+export function run(): void { shared(); }
+`,
+      },
+      { configured: true },
+    );
+    expect(edge(db, 'run', 'shared')).toBeTruthy();
+    const rows = db.db
+      .query<{ path: string }, []>(
+        `SELECT f.path FROM edges e JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst
+           JOIN files f ON f.id = d.file_id WHERE s.qname = 'run' AND e.type = 'calls'`,
+      )
+      .all();
+    expect(rows.map((r) => r.path)).toEqual(['packages/two/src/index.ts']);
+  });
+
   test('an aliased import resolves through the alias, not the original name', async () => {
     const { db } = await build({
       'a.php': `<?php namespace App; class Mailer { public function send() {} }`,
