@@ -5,6 +5,7 @@ import grammarPath from '../../../grammars/tree-sitter-python.wasm' with { type:
 import { PY_BUILTINS, PY_GLOBALS } from './builtins.ts';
 import { PYTHON_INTERNAL, PYTHON_STDLIB_MODULES } from './builtins.generated.ts';
 import { extractPython } from './extract.ts';
+import { pythonModuleMap } from './packages.ts';
 
 export default definePack({
   id: 'python',
@@ -16,6 +17,7 @@ export default definePack({
       // receiver is what says so.
       globals: [...PY_GLOBALS, ...PYTHON_STDLIB_MODULES] },
   ],
+  resolvers: [{ id: 'packages', moduleMap: pythonModuleMap }],
 });
 
 export { extractPython } from './extract.ts';

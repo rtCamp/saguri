@@ -111,6 +111,27 @@ export function App() { return <Panel>hi</Panel>; }
     expect(e!.weight).toBe(1);
   });
 
+  test('a src-layout package resolves to the package below the source root', async () => {
+    // psf/requests: the package is `src/requests/`, so `requests.utils` has a
+    // leading segment matching no top-level directory and reads as a dependency.
+    const { db } = await build(
+      {
+        'src/requests/__init__.py': `from .utils import guess_json_utf\n`,
+        'src/requests/utils.py': `def guess_json_utf(data):\n    return None\n`,
+        'tests/test_utils.py': `
+from requests.utils import guess_json_utf
+
+def test_it():
+    guess_json_utf(b"")
+`,
+      },
+      { configured: true },
+    );
+    const e = edge(db, 'test_it', 'guess_json_utf');
+    expect(e).toBeTruthy();
+    expect(e!.confidence).toBeGreaterThanOrEqual(0.9);
+  });
+
   test('an import is a dependency even when nothing in the file calls it', async () => {
     // A re-export barrel: `__init__.py` imports and calls nothing. Deleting
     // `api.py` still breaks it.
@@ -127,6 +148,29 @@ export function App() { return <Panel>hi</Panel>; }
         `SELECT COUNT(*) AS n FROM deps d
            JOIN files f1 ON f1.id = d.file_id JOIN files f2 ON f2.id = d.depends_on
           WHERE f1.path = 'src/pkg/__init__.py' AND f2.path = 'src/pkg/api.py'`,
+      )
+      .get();
+    expect(row!.n).toBe(1);
+  });
+
+  test('a bare module import is a dependency, though it binds no symbol', async () => {
+    const { db } = await build(
+      {
+        'src/pkg/__init__.py': `codes = 1\n`,
+        'tests/test_it.py': `
+import pkg
+
+def test_it():
+    return pkg.codes
+`,
+      },
+      { configured: true },
+    );
+    const row = db.db
+      .query<{ n: number }, []>(
+        `SELECT COUNT(*) AS n FROM deps d
+           JOIN files f1 ON f1.id = d.file_id JOIN files f2 ON f2.id = d.depends_on
+          WHERE f1.path = 'tests/test_it.py' AND f2.path = 'src/pkg/__init__.py'`,
       )
       .get();
     expect(row!.n).toBe(1);
