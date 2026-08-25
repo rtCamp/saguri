@@ -1968,6 +1968,20 @@ function buildEdges(raw: Raw): void {
  * Derived from what actually resolved, which is more precise than import
  * statements and is exactly the dependency that matters for relinking.
  */
+/**
+ * Which files a file depends on.
+ *
+ * A resolved reference is one kind of evidence and was for a while the only
+ * kind, which understated the answer wherever a file imports without calling.
+ * `requests/__init__.py` imports all eight functions of `api.py` and calls none
+ * of them -- it is a re-export barrel -- and `api.py` came out with no dependent
+ * at all, though every one of those bindings had resolved to a symbol in it. The
+ * import *is* the dependency: deleting `api.py` breaks `__init__.py` whether or
+ * not anything there calls into it.
+ *
+ * Only `import` and `use` bindings. A parameter or an assignment binds a name to
+ * something too, but it does not make this file depend on another one.
+ */
 function buildDeps(raw: Raw): void {
   raw.exec(`
     INSERT OR IGNORE INTO deps (file_id, depends_on)
@@ -1976,6 +1990,34 @@ function buildDeps(raw: Raw): void {
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN symbols s ON s.id = r.resolved_symbol
      WHERE r.resolved_symbol IS NOT NULL AND s.file_id != r.file_id
+  `);
+
+  raw.exec(`
+    INSERT OR IGNORE INTO deps (file_id, depends_on)
+    SELECT DISTINCT sc.file_id, s.file_id
+      FROM bindings b
+      JOIN scopes sc ON sc.id = b.scope_id
+      JOIN _target_files t ON sc.file_id = t.file_id
+      JOIN symbols s ON s.id = b.target_symbol
+     WHERE b.kind IN ('import','use') AND b.target_symbol IS NOT NULL
+       AND s.file_id != sc.file_id
+  `);
+
+  // The specifier alone, for the imports whose *symbol* resolves elsewhere or
+  // nowhere. `import requests` binds a module and no symbol at all;
+  // `from .compat import urlparse` inside requests binds a name that compat.py
+  // re-exports from the standard library. Both files depend on the file the
+  // specifier names regardless, and that is a fact about the import statement,
+  // not about where the name finally lives. `_modfile` already holds the
+  // answer -- it is how an import knows which file to look in.
+  raw.exec(`
+    INSERT OR IGNORE INTO deps (file_id, depends_on)
+    SELECT DISTINCT sc.file_id, m.file_id
+      FROM _modfile m
+      JOIN bindings b ON b.rowid = m.rid
+      JOIN scopes sc  ON sc.id = b.scope_id
+      JOIN _target_files t ON sc.file_id = t.file_id
+     WHERE sc.file_id != m.file_id
   `);
 }
 

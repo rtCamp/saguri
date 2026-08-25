@@ -111,6 +111,63 @@ export function App() { return <Panel>hi</Panel>; }
     expect(e!.weight).toBe(1);
   });
 
+  test('an import is a dependency even when nothing in the file calls it', async () => {
+    // A re-export barrel: `__init__.py` imports and calls nothing. Deleting
+    // `api.py` still breaks it.
+    const { db, root } = await build(
+      {
+        'src/pkg/__init__.py': `from .api import get\n`,
+        'src/pkg/api.py': `def get(url):\n    return url\n`,
+      },
+      { configured: true },
+    );
+    void root;
+    const row = db.db
+      .query<{ n: number }, []>(
+        `SELECT COUNT(*) AS n FROM deps d
+           JOIN files f1 ON f1.id = d.file_id JOIN files f2 ON f2.id = d.depends_on
+          WHERE f1.path = 'src/pkg/__init__.py' AND f2.path = 'src/pkg/api.py'`,
+      )
+      .get();
+    expect(row!.n).toBe(1);
+  });
+
+  test('a file depends on the module it imports from, even when the name lives in a dependency', async () => {
+    // requests/compat.py re-exports urlparse from the standard library. The
+    // name ends up in urllib; the dependency on compat.py is still real.
+    const { db } = await build({
+      'src/compat.ts': `export { join } from 'node:path';`,
+      'src/util.ts': `
+import { join } from './compat.ts';
+export function p(a: string, b: string): string { return join(a, b); }
+`,
+    });
+    const row = db.db
+      .query<{ n: number }, []>(
+        `SELECT COUNT(*) AS n FROM deps d
+           JOIN files f1 ON f1.id = d.file_id JOIN files f2 ON f2.id = d.depends_on
+          WHERE f1.path = 'src/util.ts' AND f2.path = 'src/compat.ts'`,
+      )
+      .get();
+    expect(row!.n).toBe(1);
+  });
+
+  test('a parameter binding is not a file dependency', async () => {
+    const { db } = await build({
+      'a.ts': `export class Thing { run(): void {} }`,
+      'b.ts': `
+import { Thing } from './a.ts';
+export function use(t: Thing): void { t.run(); }
+`,
+    });
+    // b depends on a -- but via the import and the call, not because `t` is
+    // bound as a parameter. The count is the point: one row, not one per binding.
+    const row = db.db
+      .query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM deps`)
+      .get();
+    expect(row!.n).toBe(1);
+  });
+
   test('a workspace package name resolves to the package that declares it', async () => {
     // The workspace-only case: no tsconfig `paths` anywhere, and the only thing that says
     // `@acme/adw` is first-party is that package's own package.json. Without
