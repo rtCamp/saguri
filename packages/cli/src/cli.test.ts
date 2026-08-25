@@ -32,8 +32,8 @@ describe('parseArgs', () => {
   });
 
   test('supports --key=value and --key value', () => {
-    expect(parseArgs(['install', '--harness=codex']).flags.get('harness')).toBe('codex');
-    expect(parseArgs(['install', '--harness', 'codex']).flags.get('harness')).toBe('codex');
+    expect(parseArgs(['viz', '--port=4000']).flags.get('port')).toBe('4000');
+    expect(parseArgs(['viz', '--port', '4000']).flags.get('port')).toBe('4000');
   });
 
   test('defaults to help with no arguments', () => {

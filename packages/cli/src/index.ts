@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { GraphDb, SCHEMA_VERSION, resolveRoot } from '@saguri/core';
+import { GraphDb, SCHEMA_VERSION, repoId, resolveRoot } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
 
 export const VERSION = '0.1.0';
@@ -12,9 +13,10 @@ usage: sgr <command> [options]
   init [path]            create the index for a repository
   index [path]           parse, index and resolve a repository
   query <text>           retrieve a context pack for a task, in words
+  tools                  list the tools an agent calls, with their arguments
+  <tool> [args]          run one of them, e.g. sgr callers <symbol>
   mcp [path]             run the MCP server over stdio
   viz [path]             serve the browser visualizer
-  install --harness <h>  wire into claude-code | codex | opencode | cursor
   doctor [path]          verify this installation actually works
   version                print the version
 
@@ -23,6 +25,10 @@ options:
   --json                 machine-readable output
   --full                 re-index everything, ignoring content hashes
   --port <n>             visualizer port (default 3737)
+  --repo <path>          which repository's index to read (default: cwd)
+
+A tool answers JSON, and "sgr <tool> --help" prints its arguments. That surface
+is the same one the MCP server exposes; the skill drives it through the CLI.
 `;
 
 interface Args {
@@ -42,7 +48,30 @@ interface Args {
  * argument; `--flag=value` keeps working regardless, so an unknown value flag
  * has a spelling that still works.
  */
-const VALUE_FLAGS = new Set(['budget', 'harness', 'port', 'scope']);
+export const VALUE_FLAGS = new Set([
+  'budget',
+  'port',
+  'repo',
+  // Tool parameters. Listed rather than derived because parsing must not
+  // depend on building the registry, and a missing one here is not a parse
+  // error -- `--limit 5` would quietly become `{limit: true}` plus a stray
+  // positional. `tools.test.ts` asserts this set still covers every tool
+  // schema, so adding a parameter cannot skip this list unnoticed.
+  'query',
+  'limit',
+  'name',
+  'kind',
+  'framework',
+  'symbol',
+  'depth',
+  'min_confidence',
+  'min-confidence',
+  'provenance',
+  'from',
+  'to',
+  'max_depth',
+  'max-depth',
+]);
 
 export function parseArgs(argv: readonly string[]): Args {
   const positional: string[] = [];
@@ -300,34 +329,6 @@ export async function run(argv: readonly string[]): Promise<number> {
       }
     }
 
-    case 'install': {
-      const { install, HARNESSES } = await import('./install.ts');
-      const harness = String(flags.get('harness') ?? '');
-      if (!HARNESSES.includes(harness as never)) {
-        throw new Error(`--harness must be one of: ${HARNESSES.join(', ')}`);
-      }
-      const scope = flags.get('scope') === 'user' ? 'user' : 'project';
-      const result = install({
-        harness: harness as never,
-        scope,
-        root,
-        command: process.execPath,
-        // Running from source, the script path has to precede the subcommand.
-        // A compiled binary is its own entry point and needs no prefix.
-        argsPrefix: process.execPath.endsWith('bun') ? [join(import.meta.dir, 'bin.ts')] : [],
-        // Framework specifics come from the packs, never from core.
-        guidance: buildRegistry()
-          .vocabularies()
-          .flatMap((v) => (v.guidance ? [v.guidance] : [])),
-      });
-      process.stdout.write(
-        json
-          ? `${JSON.stringify(result, null, 2)}\n`
-          : `configured ${result.harness} (${result.scope})\n${result.files.map((f) => `  wrote ${f}`).join('\n')}\n${result.notes.map((n) => `  note: ${n}`).join('\n')}\n`,
-      );
-      return 0;
-    }
-
     case 'viz': {
       const { serveViz } = await import('@saguri/viz');
       const db = GraphDb.open({ root, local, readonly: true });
@@ -342,9 +343,76 @@ export async function run(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
-    default:
-      process.stderr.write(`unknown command "${command}"\n\n${USAGE}`);
-      return 2;
+    case 'tools': {
+      const { buildTools } = await import('@saguri/mcp');
+      const { usage: toolUsage } = await import('./tools.ts');
+      const tools = buildTools(buildRegistry());
+      if (json) {
+        process.stdout.write(
+          `${JSON.stringify(
+            tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        for (const tool of tools) {
+          process.stdout.write(`sgr ${toolUsage(tool)}\n    ${firstSentence(tool.description)}\n`);
+        }
+        process.stdout.write('\nsgr <tool> --help for the full description and every argument.\n');
+      }
+      return 0;
+    }
+
+    // Every task-shaped tool is a subcommand, resolved by name against the
+    // same definitions the MCP server serves. Reached here rather than in a
+    // case of its own because the tool list is data, not syntax.
+    default: {
+      const { buildTools, toolsByName } = await import('@saguri/mcp');
+      const tool = toolsByName(buildTools(buildRegistry())).get(command);
+      if (!tool) {
+        process.stderr.write(`unknown command "${command}"\n\n${USAGE}`);
+        return 2;
+      }
+
+      const { toolArgs, help } = await import('./tools.ts');
+      if (flags.get('help') === true || flags.get('h') === true) {
+        process.stdout.write(help(tool));
+        return 0;
+      }
+
+      const repo = flags.get('repo');
+      const db = openIndexed(resolveRoot(typeof repo === 'string' ? repo : undefined), local);
+      try {
+        const result = tool.run(db, toolArgs(tool, positional, flags));
+        process.stdout.write(`${JSON.stringify(result, null, json ? undefined : 2)}\n`);
+        return 0;
+      } finally {
+        db.close();
+      }
+    }
+  }
+}
+
+const firstSentence = (text: string): string => text.split('. ')[0]!.replace(/\.$/, '');
+
+/**
+ * Open an index for reading, and say so plainly when there is not one.
+ *
+ * A readonly open of a path that does not exist fails inside SQLite with
+ * "unable to open database file", which reads like a broken installation
+ * rather than the one thing it actually is: this repository has never been
+ * indexed. An agent that gets the SQLite message has no idea what to do next.
+ */
+function openIndexed(root: string, local: boolean): GraphDb {
+  try {
+    return GraphDb.open({ root, local, readonly: true });
+  } catch (error) {
+    const path = GraphDb.defaultPath(root, repoId(root), local);
+    if (!existsSync(path)) {
+      throw new Error(`no index for ${root} — run "sgr index" there first`);
+    }
+    throw error;
   }
 }
 

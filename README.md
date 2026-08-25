@@ -1,8 +1,9 @@
 # saguri
 
 A local code knowledge graph for AI coding agents. Parses source with
-Tree-sitter, stores scope-aware symbols and relationships in SQLite, and serves
-them over MCP. No embeddings, no vector database, no server.
+Tree-sitter, stores scope-aware symbols and relationships in SQLite, and answers
+task-shaped questions over a CLI — or MCP, for what wants MCP. No embeddings, no
+vector database, no server.
 
 Targets PHP, JavaScript, TypeScript and Python, with deep WordPress and Frappe
 semantics. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
@@ -35,10 +36,35 @@ way that is indistinguishable from a missing build.
 ```bash
 sgr index .                       # parse, resolve, run framework passes
 sgr query "how are revisions saved"
-sgr mcp .                         # MCP server over stdio
+sgr tools                         # the surface an agent calls
+sgr callers wp_insert_post        # every tool is a subcommand, answering JSON
 sgr viz .                         # browser visualizer
-sgr install --harness claude-code # also: codex, opencode, cursor
+sgr mcp .                         # the same tools over MCP, for what wants MCP
 ```
+
+## Give it to your agent
+
+The integration is a skill over the CLI, so anything that can run a command can
+use it. In Claude Code:
+
+```
+/plugin marketplace add rtCamp/saguri
+/plugin install saguri@saguri
+```
+
+For any other harness, the skill is one file — point your agent's instructions
+at [`skills/saguri/SKILL.md`](skills/saguri/SKILL.md), or clone it where your
+harness looks for skills:
+
+```sh
+git clone --depth 1 https://github.com/rtCamp/saguri ~/.saguri-src \
+  && cp -r ~/.saguri-src/skills/saguri ~/.claude/skills/saguri
+```
+
+It tells the agent how to index a repository, which subcommand answers which
+question, and how to read a confidence and a provenance. `sgr tools` and
+`sgr <tool> --help` are generated from the tool definitions, so the surface an
+agent discovers at runtime cannot drift from the binary.
 
 ## Develop
 
