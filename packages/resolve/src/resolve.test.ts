@@ -66,6 +66,51 @@ class Repo { public function make(): void { $u = new User(); } }
     expect(e!.confidence).toBeGreaterThanOrEqual(0.95);
   });
 
+  test('a JSX element resolves to the component it renders', async () => {
+    const { db } = await build({
+      'src/code-viewer.tsx': `export function CodeViewer(props: { file: string }) { return null; }`,
+      'src/App.tsx': `
+import { CodeViewer } from './code-viewer.tsx';
+export function App() { return <CodeViewer file="a.ts" />; }
+`,
+    });
+    const e = edge(db, 'App', 'CodeViewer');
+    expect(e).toBeTruthy();
+    expect(e!.confidence).toBeGreaterThanOrEqual(0.9);
+  });
+
+  test('a lowercase JSX tag is a DOM element, not a symbol in this repository', async () => {
+    const { db } = await build({
+      'src/section.tsx': `export function section() { return null; }`,
+      'src/Page.tsx': `
+import { section } from './section.tsx';
+export function Page() { return <section>{String(section)}</section>; }
+`,
+    });
+    // The `<section>` tag must not resolve to the imported function; the bare
+    // read of `section` in the body is a different reference entirely.
+    const rows = db.db
+      .query<{ n: number }, []>(
+        `SELECT COUNT(*) AS n FROM edges e JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst
+           WHERE s.qname = 'Page' AND d.qname = 'section' AND e.type = 'calls'`,
+      )
+      .get();
+    expect(rows!.n).toBe(0);
+  });
+
+  test('a closing tag does not double-count the element it closes', async () => {
+    const { db } = await build({
+      'src/panel.tsx': `export function Panel(props: { children?: unknown }) { return null; }`,
+      'src/App.tsx': `
+import { Panel } from './panel.tsx';
+export function App() { return <Panel>hi</Panel>; }
+`,
+    });
+    const e = edge(db, 'App', 'Panel');
+    expect(e).toBeTruthy();
+    expect(e!.weight).toBe(1);
+  });
+
   test('a workspace package name resolves to the package that declares it', async () => {
     // The workspace-only case: no tsconfig `paths` anywhere, and the only thing that says
     // `@acme/adw` is first-party is that package's own package.json. Without

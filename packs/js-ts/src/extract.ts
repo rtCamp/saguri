@@ -153,6 +153,10 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'new_expression':
       visitNew(node, ctx);
       break;
+    case 'jsx_opening_element':
+    case 'jsx_self_closing_element':
+      visitJsxElement(node, ctx);
+      break;
     default:
       break;
   }
@@ -751,6 +755,50 @@ function visitNew(node: Node, ctx: Context): void {
     const property = field(target, 'property');
     if (property) push(ctx, property, property.text, null, 'new');
   }
+}
+
+/**
+ * `<CodeViewer file={f} />` is a call to CodeViewer.
+ *
+ * A React codebase writes most of its first-party calls this way, and without
+ * this none of them is a reference at all: on one 19-package workspace `App.tsx`
+ * imported `CodeViewer` and `MarkdownContent`, both were indexed as functions in
+ * the file next door, and the graph held no edge between them because a JSX tag
+ * name is not an `identifier` in a `call_expression`. Every component-to-
+ * component edge in the repository was missing.
+ *
+ * Only capitalised tags. JSX resolves a lowercase tag to a string -- `<div>` is
+ * the DOM element, not a symbol this repository declares -- and the case rule is
+ * the language's own, not a heuristic. `<Ui.Panel>` records `Panel` on receiver
+ * `Ui`, which is what a member call records too, so a namespace import resolves
+ * by the path that already exists.
+ *
+ * The closing tag is deliberately not visited: `<Foo></Foo>` is one call.
+ */
+function visitJsxElement(node: Node, ctx: Context): void {
+  const target = field(node, 'name');
+  if (!target) return;
+
+  if (target.type === 'identifier') {
+    if (!isComponentName(target.text)) return;
+    push(ctx, target, target.text, null, 'call');
+    return;
+  }
+
+  // `<Ui.Panel />` and `<a.b.C />`: the last segment is the component.
+  if (target.type === 'member_expression' || target.type === 'nested_identifier') {
+    const property = field(target, 'property') ?? target.namedChildren.at(-1);
+    const object = field(target, 'object') ?? target.namedChildren[0];
+    if (!property || !isComponentName(property.text)) return;
+    push(ctx, property, property.text, object?.text ?? null, 'call');
+  }
+  // A namespaced tag (`<svg:rect>`) names no symbol this repository declares.
+}
+
+/** JSX's own rule: a capitalised tag is a value, a lowercase one is a string. */
+function isComponentName(name: string): boolean {
+  const first = name[0];
+  return first !== undefined && first >= 'A' && first <= 'Z';
 }
 
 function push(
