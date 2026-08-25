@@ -135,14 +135,13 @@ def test_it():
   test('an import is a dependency even when nothing in the file calls it', async () => {
     // A re-export barrel: `__init__.py` imports and calls nothing. Deleting
     // `api.py` still breaks it.
-    const { db, root } = await build(
+    const { db } = await build(
       {
         'src/pkg/__init__.py': `from .api import get\n`,
         'src/pkg/api.py': `def get(url):\n    return url\n`,
       },
       { configured: true },
     );
-    void root;
     const row = db.db
       .query<{ n: number }, []>(
         `SELECT COUNT(*) AS n FROM deps d
@@ -210,6 +209,47 @@ export function use(t: Thing): void { t.run(); }
       .query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM deps`)
       .get();
     expect(row!.n).toBe(1);
+  });
+
+  test('the edge count reports what resolution made, not what a pass left behind', async () => {
+    // A framework pass writes edges too, and on a re-index its edges from the
+    // previous run are still in the table while this one resolves. Counting
+    // them made a warm rebuild of frappe report 47,938 edges where a cold one
+    // reported 47,005 -- the same graph, measured twice.
+    const { db } = await build({
+      'a.ts': `export function target(): void {}`,
+      'b.ts': `
+import { target } from './a.ts';
+export function caller(): void { target(); }
+`,
+    });
+
+    // Attached to a.ts so a re-resolve scoped to b.ts leaves it in place, which
+    // is the state a warm rebuild is in when the report is taken.
+    const owner = db.db
+      .query<{ id: string }, [string]>(
+        `SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id
+          WHERE f.path = ? AND s.kind != 'file' LIMIT 1`,
+      )
+      .get('a.ts')!.id;
+    db.db.run(
+      `INSERT INTO edges (src, dst, type, confidence, weight, meta)
+       VALUES (?, ?, 'wordpress:fires', 1.0, 1.0, '{}')`,
+      [owner, owner],
+    );
+
+    const again = resolve({ db, files: ['b.ts'] });
+    const pass = db.db
+      .query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM edges WHERE type = 'wordpress:fires'`)
+      .get()!.n;
+    const resolver = db.db
+      .query<{ n: number }, []>(
+        `SELECT COUNT(*) AS n FROM edges WHERE type IN ('calls','constructs','extends','implements','returns','reads','writes')`,
+      )
+      .get()!.n;
+
+    expect(pass).toBe(1);              // the pass edge survived the re-resolve
+    expect(again.edges).toBe(resolver); // and is not in the resolver's count
   });
 
   test('a workspace package name resolves to the package that declares it', async () => {

@@ -122,6 +122,19 @@ const ROLE_TO_EDGE: Record<string, string> = {
 };
 
 /**
+ * The edge types resolution itself creates.
+ *
+ * The report counts these rather than everything that is not `contains`,
+ * because a framework pass writes edges too and its edges from the *previous*
+ * index are still in the table while this one runs. Counting them made a warm
+ * re-index of frappe report 47,938 edges where a cold one reported 47,005 --
+ * the same graph both times, and the larger number an artefact of what had not
+ * been cleared yet.
+ */
+const RESOLVER_EDGE_TYPES = [...new Set(Object.values(ROLE_TO_EDGE))];
+
+
+/**
  * Apply a resolution pass.
  *
  * The candidate set is materialised before the UPDATE rather than left as a
@@ -270,7 +283,10 @@ export function resolve(options: ResolveOptions): ResolveReport {
         AND file_id IN (SELECT file_id FROM _target_files)`,
     );
     report.unresolved = report.refsConsidered - report.resolved;
-    report.edges = count(raw, `SELECT count(*) c FROM edges WHERE type != 'contains'`);
+    report.edges = count(
+      raw,
+      `SELECT count(*) c FROM edges WHERE type IN (${RESOLVER_EDGE_TYPES.map((t) => `'${t}'`).join(',')})`,
+    );
     report.byConfidence = confidenceHistogram(raw);
 
     dropTemp(raw);
