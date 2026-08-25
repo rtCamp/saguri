@@ -116,7 +116,7 @@ traversal code, its analysis weights, and its visualizer's colour table.
 
 ## Why Bun
 
-Measured on WordPress core (1,960 PHP files, 666k LOC, 5.09M AST nodes):
+Measured on WordPress core (1,959 PHP files, 666k LOC, 5.09M AST nodes):
 
 - WASM Tree-sitter in 8 workers parses it in **1.40s**; native single-threaded in 1.90s.
 - Native Tree-sitter **crashes Bun** in two or more workers (`NAPI FATAL ERROR`),
