@@ -1510,8 +1510,18 @@ function specifierResolver(
   for (const row of raw.prepare(`SELECT path FROM files`).all() as { path: string }[]) paths.add(row.path);
 
   const EXTENSIONS = ['.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.php'];
+  // Only a real extension is stripped. `fastapi.openapi.docs` mapped through a
+  // package root arrives here as `fastapi/openapi.docs`, and treating `.docs` as
+  // an extension invented `fastapi/openapi/__init__.py` -- a file that exists,
+  // does not declare the name, and stopped the import rung dead. A dot that is
+  // not an extension is part of the name.
+  const stemOf = (base: string): string => {
+    const dot = base.lastIndexOf('.');
+    if (dot < 0) return base;
+    return EXTENSIONS.includes(base.slice(dot).toLowerCase()) ? base.slice(0, dot) : base;
+  };
   const hit = (base: string): string | null => {
-    const stem = base.replace(/\.[a-z]+$/i, '');
+    const stem = stemOf(base);
     const candidates = [
       base,
       ...EXTENSIONS.flatMap((e) => [`${stem}${e}`, `${stem}/__init__${e}`, `${stem}/index${e}`]),
