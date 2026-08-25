@@ -8,18 +8,23 @@ vector database, no server.
 Targets PHP, JavaScript, TypeScript and Python, with deep WordPress and Frappe
 semantics. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
 
-**Status: M0–M8 complete.** Indexing, scope-aware resolution, WordPress and
-Frappe packs, MCP, and the visualizer all work end to end against real
-repositories.
+**Status: M0–M9 complete.** Indexing, scope-aware resolution, WordPress and
+Frappe packs, the agent surface over CLI and MCP, and the visualizer all work end
+to end against real repositories.
 
 Resolution is measured rather than asserted. Against 200 hand-labelled reference
 sites in WordPress core, scored at the confidence an agent would act on:
-**precision 100%, recall 99.2%, abstention 100%** — of the answers it gives,
-every one is right; of the answers it owed, it gives all but one; and it declines
-every time it should. Of the references whose target is actually in the
-repository, **82% resolve to an answer an agent can act on**; the other 29% of
-all references name a language builtin or a dependency and have nothing in the
-index to reach. `scripts/score-labels.ts` reproduces it.
+**precision 100%, recall 100%, abstention 100%** — every answer it gives is
+right, it gives every answer it owed, and it declines every time it should.
+`scripts/score-labels.ts` reproduces it.
+
+Coverage is the other half, and it is quoted against a denominator that says what
+it means. Of WordPress core's 155,532 references, 32% name something with **no
+definition in the index at all** — `isset`, `substr`, `Math.round`, `$.extend` —
+and no resolver can ever answer those. Of the 105,569 that remain, **86% resolve
+to an answer an agent can act on**. See [PLAN.md](PLAN.md) for the same figures
+on Frappe and fastapi, and for why that ratio should not be compared across
+repositories.
 
 ## Install
 
@@ -83,11 +88,18 @@ bun run sgr doctor      # run from source
 ```
 packages/
   core/       schema, migrations, database, stable ids   (no language or framework knowledge)
+  parse/      wasm grammar host, worker pool, extraction
+  resolve/    scope + binding tables, SQL resolver
+  indexer/    file discovery, provenance, incremental writes
+  query/      retrieval — context packs, search, blind-spot accounting
   registry/   pack contract, node/edge vocabulary
-  cli/        subcommands
-packs/        language and framework packs               (php, wordpress, ... )
+  mcp/        MCP server over stdio
+  viz/        HTTP API + browser visualizer
+  cli/        subcommands — every tool, over the same definitions as MCP
+packs/        language and framework packs               (php, wordpress, js-ts, python, frappe)
+skills/       the skill an agent installs
 grammars/     vendored Tree-sitter .wasm, ABI-pinned
-scripts/      build, pack-isolation check
+scripts/      build, scoring, pack-isolation check
 ```
 
 ### The pack rule
@@ -104,7 +116,7 @@ traversal code, its analysis weights, and its visualizer's colour table.
 
 ## Why Bun
 
-Measured on WordPress core (1,959 PHP files, 666k LOC, 5.09M AST nodes):
+Measured on WordPress core (1,960 PHP files, 666k LOC, 5.09M AST nodes):
 
 - WASM Tree-sitter in 8 workers parses it in **1.40s**; native single-threaded in 1.90s.
 - Native Tree-sitter **crashes Bun** in two or more workers (`NAPI FATAL ERROR`),
