@@ -3,7 +3,7 @@ import * as q from '@saguri/query';
 import type { PackVocabulary, Registry } from '@saguri/registry';
 
 /**
- * The MCP tool surface.
+ * The agent tool surface.
  *
  * Descriptions are built from vocabulary the packs contribute, not hardcoded.
  * Concrete examples make a tool far more usable to a model, but the examples

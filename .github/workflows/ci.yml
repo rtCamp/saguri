@@ -36,6 +36,11 @@ jobs:
         run: |
           ./dist/sgr-linux-x64 version
           ./dist/sgr-linux-x64 doctor --json
+          # The skill is a text import embedded at compile time, so it can
+          # resolve on the host and be empty in the compiled binary -- a
+          # binary whose entire agent integration is a blank file, exiting 0.
+          # Assert the frontmatter is actually there.
+          ./dist/sgr-linux-x64 skill | grep -q '^name: saguri$'
 
       - uses: actions/upload-artifact@v4
         with:

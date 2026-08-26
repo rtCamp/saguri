@@ -15,7 +15,7 @@
     "@saguri/indexer": "workspace:*",
     "@saguri/resolve": "workspace:*",
     "@saguri/query": "workspace:*",
-    "@saguri/mcp": "workspace:*",
+    "@saguri/tools": "workspace:*",
     "@saguri/viz": "workspace:*"
   }
 }

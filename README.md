@@ -2,15 +2,14 @@
 
 A local code knowledge graph for AI coding agents. Parses source with
 Tree-sitter, stores scope-aware symbols and relationships in SQLite, and answers
-task-shaped questions over a CLI — or MCP, for what wants MCP. No embeddings, no
-vector database, no server.
+task-shaped questions over a CLI. No embeddings, no vector database, no server.
 
 Targets PHP, JavaScript, TypeScript and Python, with deep WordPress and Frappe
 semantics. See [PLAN.md](PLAN.md) for the design and the measurements behind it.
 
 **Status: M0–M9 complete.** Indexing, scope-aware resolution, WordPress and
-Frappe packs, the agent surface over CLI and MCP, and the visualizer all work end
-to end against real repositories.
+Frappe packs, the agent surface over the CLI, and the visualizer all work end to
+end against real repositories.
 
 Resolution is measured rather than asserted. Against 200 hand-labelled reference
 sites in WordPress core, scored at the confidence an agent would act on:
@@ -44,27 +43,24 @@ sgr query "how are revisions saved"
 sgr tools                         # the surface an agent calls
 sgr callers wp_insert_post        # every tool is a subcommand, answering JSON
 sgr viz .                         # browser visualizer
-sgr mcp .                         # the same tools over MCP, for what wants MCP
+sgr skill install                 # teach this project's agents to use it
 ```
 
 ## Give it to your agent
 
 The integration is a skill over the CLI, so anything that can run a command can
-use it. In Claude Code:
-
-```
-/plugin marketplace add rtCamp/saguri
-/plugin install saguri@saguri
-```
-
-For any other harness, the skill is one file — point your agent's instructions
-at [`skills/saguri/SKILL.md`](skills/saguri/SKILL.md), or clone it where your
-harness looks for skills:
+use it. The binary carries the skill, so installing it needs no clone:
 
 ```sh
-git clone --depth 1 https://github.com/rtCamp/saguri ~/.saguri-src \
-  && cp -r ~/.saguri-src/skills/saguri ~/.claude/skills/saguri
+sgr skill install         # ./.claude/skills/saguri/ and ./.agents/saguri/
+sgr skill install --user  # the same two, under $HOME
+sgr skill install --dir ~/somewhere/else
+sgr skill                 # or just print it, and put it wherever you like
 ```
+
+It writes directories and never reads, parses or merges a config file — which
+is what makes it one command rather than a stanza per harness. If yours looks
+somewhere this doesn't know about, `--dir` covers it.
 
 It tells the agent how to index a repository, which subcommand answers which
 question, and how to read a confidence and a provenance. `sgr tools` and
@@ -93,11 +89,11 @@ packages/
   indexer/    file discovery, provenance, incremental writes
   query/      retrieval — context packs, search, blind-spot accounting
   registry/   pack contract, node/edge vocabulary
-  mcp/        MCP server over stdio
+  tools/      the ten tools an agent calls, defined once
   viz/        HTTP API + browser visualizer
-  cli/        subcommands — every tool, over the same definitions as MCP
+  cli/        subcommands — every tool, plus the skill it ships with
 packs/        language and framework packs               (php, wordpress, js-ts, python, frappe)
-skills/       the skill an agent installs
+skills/       the skill, compiled into the binary
 grammars/     vendored Tree-sitter .wasm, ABI-pinned
 scripts/      build, scoring, pack-isolation check
 ```

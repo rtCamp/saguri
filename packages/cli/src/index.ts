@@ -15,7 +15,8 @@ usage: sgr <command> [options]
   query <text>           retrieve a context pack for a task, in words
   tools                  list the tools an agent calls, with their arguments
   <tool> [args]          run one of them, e.g. sgr callers <symbol>
-  mcp [path]             run the MCP server over stdio
+  skill                  print the agent skill to stdout
+  skill install          write it where this project's agents look for it
   viz [path]             serve the browser visualizer
   doctor [path]          verify this installation actually works
   version                print the version
@@ -26,9 +27,11 @@ options:
   --full                 re-index everything, ignoring content hashes
   --port <n>             visualizer port (default 3737)
   --repo <path>          which repository's index to read (default: cwd)
+  --user                 skill install: write under $HOME, not this repository
+  --dir <path>           skill install: write to one directory and nowhere else
 
-A tool answers JSON, and "sgr <tool> --help" prints its arguments. That surface
-is the same one the MCP server exposes; the skill drives it through the CLI.
+A tool answers JSON, and "sgr <tool> --help" prints its arguments. The skill is
+what teaches an agent to call them, and "sgr skill install" puts it in place.
 `;
 
 interface Args {
@@ -52,6 +55,7 @@ export const VALUE_FLAGS = new Set([
   'budget',
   'port',
   'repo',
+  'dir',
   // Tool parameters. Listed rather than derived because parsing must not
   // depend on building the registry, and a missing one here is not a parse
   // error -- `--limit 5` would quietly become `{limit: true}` plus a stray
@@ -293,15 +297,6 @@ export async function run(argv: readonly string[]): Promise<number> {
         db.close();
       }
     }
-    case 'mcp': {
-      const { serve, buildTools } = await import('@saguri/mcp');
-      const db = GraphDb.open({ root, local });
-      // stdout is the protocol channel; nothing else may write to it.
-      await serve({ db, version: VERSION, tools: buildTools(buildRegistry()) });
-      db.close();
-      return 0;
-    }
-
     case 'query': {
       const text = positional.join(' ').trim();
       if (!text) throw new Error('usage: sgr query <text>');
@@ -343,8 +338,25 @@ export async function run(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
+    case 'skill': {
+      const { SKILL, installSkill } = await import('./skill.ts');
+      if (positional[0] !== 'install') {
+        if (positional.length > 0) throw new Error(`usage: sgr skill [install]`);
+        process.stdout.write(SKILL);
+        return 0;
+      }
+      const dir = flags.get('dir');
+      const written = installSkill({
+        user: flags.get('user') === true,
+        ...(typeof dir === 'string' ? { dir } : {}),
+      });
+      if (json) process.stdout.write(`${JSON.stringify({ written }, null, 2)}\n`);
+      else for (const file of written) process.stdout.write(`wrote ${file}\n`);
+      return 0;
+    }
+
     case 'tools': {
-      const { buildTools } = await import('@saguri/mcp');
+      const { buildTools } = await import('@saguri/tools');
       const { usage: toolUsage } = await import('./tools.ts');
       const tools = buildTools(buildRegistry());
       if (json) {
@@ -365,10 +377,10 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
 
     // Every task-shaped tool is a subcommand, resolved by name against the
-    // same definitions the MCP server serves. Reached here rather than in a
+    // same definitions the skill documents. Reached here rather than in a
     // case of its own because the tool list is data, not syntax.
     default: {
-      const { buildTools, toolsByName } = await import('@saguri/mcp');
+      const { buildTools, toolsByName } = await import('@saguri/tools');
       const tool = toolsByName(buildTools(buildRegistry())).get(command);
       if (!tool) {
         process.stderr.write(`unknown command "${command}"\n\n${USAGE}`);

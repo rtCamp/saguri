@@ -9,7 +9,7 @@ import { buildRegistry } from '@saguri/registry/packs';
 import { resolve } from '@saguri/resolve';
 import { reindexSearch } from '@saguri/query';
 
-import { buildTools, handleRequest } from './index.ts';
+import { buildTools, toolsByName } from './index.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 async function build(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'sgr-mcp-'));
+  const root = mkdtempSync(join(tmpdir(), 'sgr-tools-'));
   dirs.push(root);
   for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
   const db = GraphDb.open({ path: ':memory:', root });
@@ -33,14 +33,12 @@ async function build(files: Record<string, string>) {
 
 type Built = Awaited<ReturnType<typeof build>>;
 
-const call = (b: Built, name: string, args: Record<string, unknown> = {}) =>
-  handleRequest(
-    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
-    { db: b.db, version: '0.0.0', tools: b.tools },
-  );
-
-const structured = (b: Built, name: string, args: Record<string, unknown> = {}) =>
-  (call(b, name, args)!.result as { structuredContent: unknown }).structuredContent;
+/** Run a tool the way the CLI does -- straight through `run`, no transport. */
+const structured = (b: Built, name: string, args: Record<string, unknown> = {}) => {
+  const tool = toolsByName(b.tools).get(name);
+  if (!tool) throw new Error(`unknown tool "${name}"`);
+  return tool.run(b.db, args);
+};
 
 const FIXTURE = {
   'core.php': `<?php
@@ -53,48 +51,27 @@ function on_saved($id) {}
 function register_stuff() { register_post_type('book', []); }`,
 };
 
-describe('protocol', () => {
-  test('initialize reports name, version and tool capability', async () => {
+describe('the tool surface', () => {
+  test('every tool declares an object schema, with its required arguments', async () => {
     const b = await build(FIXTURE);
-    const res = handleRequest({ jsonrpc: '2.0', id: 1, method: 'initialize' }, { db: b.db, version: '1.2.3', tools: b.tools });
-    expect(res!.result).toMatchObject({
-      serverInfo: { name: 'saguri', version: '1.2.3' },
-      capabilities: { tools: {} },
-    });
+    for (const tool of b.tools) {
+      expect(tool.inputSchema).toHaveProperty('type', 'object');
+      expect(typeof tool.description).toBe('string');
+    }
+    const hook = b.tools.find((t) => t.name === 'resolve_hook')!;
+    expect((hook.inputSchema as { required?: string[] }).required).toEqual(['name']);
   });
 
-  test('notifications get no response', async () => {
+  test('a bad argument throws a message the agent can act on', async () => {
+    // The agent reads this off stderr and retries; an opaque failure it cannot.
     const b = await build(FIXTURE);
-    expect(handleRequest({ jsonrpc: '2.0', method: 'notifications/initialized' }, { db: b.db, version: '0', tools: b.tools })).toBeNull();
-  });
-
-  test('an unknown method is a protocol error', async () => {
-    const b = await build(FIXTURE);
-    const res = handleRequest({ jsonrpc: '2.0', id: 9, method: 'nope' }, { db: b.db, version: '0', tools: b.tools });
-    expect(res!.error?.code).toBe(-32601);
-  });
-
-  test('every tool advertises a schema with its required arguments', async () => {
-    const b = await build(FIXTURE);
-    const res = handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { db: b.db, version: '0', tools: b.tools });
-    const tools = (res!.result as { tools: { name: string; inputSchema: { required?: string[] } }[] }).tools;
-    expect(tools.length).toBe(b.tools.length);
-    for (const tool of tools) expect(tool.inputSchema).toHaveProperty('type', 'object');
-    expect(tools.find((t) => t.name === 'resolve_hook')!.inputSchema.required).toEqual(['name']);
-  });
-
-  test('a bad argument returns a readable tool error, not a protocol error', async () => {
-    // The model can read and retry from this; a JSON-RPC error it cannot.
-    const b = await build(FIXTURE);
-    const res = call(b, 'get_symbol', { symbol: 'does_not_exist_anywhere' });
-    expect(res!.error).toBeUndefined();
-    const result = res!.result as { isError: boolean; content: { text: string }[] };
-    expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain('no symbol matches');
+    expect(() => structured(b, 'get_symbol', { symbol: 'does_not_exist_anywhere' })).toThrow(
+      /no symbol matches/,
+    );
   });
 });
 
-describe('tools', () => {
+describe('answers', () => {
   test('search finds a function by name', async () => {
     const b = await build(FIXTURE);
     const out = structured(b, 'search', { query: 'core_save' }) as { items: { qname: string }[] };

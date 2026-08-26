@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { buildTools, toolsByName } from '@saguri/mcp';
+import { buildTools, toolsByName } from '@saguri/tools';
 import { buildRegistry } from '@saguri/registry/packs';
 
 import { VALUE_FLAGS, parseArgs, run } from './index.ts';

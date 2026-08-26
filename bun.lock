@@ -21,10 +21,10 @@
       "dependencies": {
         "@saguri/core": "workspace:*",
         "@saguri/indexer": "workspace:*",
-        "@saguri/mcp": "workspace:*",
         "@saguri/query": "workspace:*",
         "@saguri/registry": "workspace:*",
         "@saguri/resolve": "workspace:*",
+        "@saguri/tools": "workspace:*",
         "@saguri/viz": "workspace:*",
       },
     },
@@ -39,19 +39,6 @@
         "@saguri/core": "workspace:*",
         "@saguri/parse": "workspace:*",
         "@saguri/registry": "workspace:*",
-      },
-    },
-    "packages/mcp": {
-      "name": "@saguri/mcp",
-      "version": "0.1.0",
-      "dependencies": {
-        "@saguri/core": "workspace:*",
-        "@saguri/query": "workspace:*",
-      },
-      "devDependencies": {
-        "@saguri/indexer": "workspace:*",
-        "@saguri/registry": "workspace:*",
-        "@saguri/resolve": "workspace:*",
       },
     },
     "packages/parse": {
@@ -82,6 +69,19 @@
       "devDependencies": {
         "@saguri/indexer": "workspace:*",
         "@saguri/registry": "workspace:*",
+      },
+    },
+    "packages/tools": {
+      "name": "@saguri/tools",
+      "version": "0.1.0",
+      "dependencies": {
+        "@saguri/core": "workspace:*",
+        "@saguri/query": "workspace:*",
+      },
+      "devDependencies": {
+        "@saguri/indexer": "workspace:*",
+        "@saguri/registry": "workspace:*",
+        "@saguri/resolve": "workspace:*",
       },
     },
     "packages/viz": {
@@ -157,8 +157,6 @@
 
     "@saguri/indexer": ["@saguri/indexer@workspace:packages/indexer"],
 
-    "@saguri/mcp": ["@saguri/mcp@workspace:packages/mcp"],
-
     "@saguri/pack-frappe": ["@saguri/pack-frappe@workspace:packs/frappe"],
 
     "@saguri/pack-js-ts": ["@saguri/pack-js-ts@workspace:packs/js-ts"],
@@ -176,6 +174,8 @@
     "@saguri/registry": ["@saguri/registry@workspace:packages/registry"],
 
     "@saguri/resolve": ["@saguri/resolve@workspace:packages/resolve"],
+
+    "@saguri/tools": ["@saguri/tools@workspace:packages/tools"],
 
     "@saguri/viz": ["@saguri/viz@workspace:packages/viz"],
 

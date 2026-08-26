@@ -185,9 +185,8 @@ export interface Pack {
   readonly passes?: readonly PassPack[];
   readonly symbolKinds?: readonly SymbolKind[];
   readonly edgeKinds?: readonly EdgeKind[];
-  /** M4: framework-specific MCP tools. */
+  /** Framework words the tool descriptions are built from. */
   readonly vocabulary?: PackVocabulary;
-  readonly mcpTools?: readonly unknown[];
 }
 
 export function definePack(pack: Pack): Pack {

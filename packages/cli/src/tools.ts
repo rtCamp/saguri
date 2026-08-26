@@ -1,4 +1,4 @@
-import type { ToolDef } from '@saguri/mcp';
+import type { ToolDef } from '@saguri/tools';
 
 /**
  * The task-shaped tools as CLI subcommands.

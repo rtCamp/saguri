@@ -45,9 +45,9 @@ export class GraphDb {
 
     const db = new Database(path, options.readonly ? { readonly: true } : { create: true });
 
-    // WAL lets the MCP server, the visualizer, and the CLI read while an index
-    // writes. NORMAL is the right durability tradeoff for a derived artifact:
-    // the worst case is re-indexing, not data loss.
+    // WAL lets the visualizer and a second CLI read while an index writes.
+    // NORMAL is the right durability tradeoff for a derived artifact: the
+    // worst case is re-indexing, not data loss.
     if (!options.readonly) {
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = NORMAL');

@@ -26,7 +26,7 @@
       "@saguri/indexer": ["packages/indexer/src/index.ts"],
       "@saguri/resolve": ["packages/resolve/src/index.ts"],
       "@saguri/query": ["packages/query/src/index.ts"],
-      "@saguri/mcp": ["packages/mcp/src/index.ts"],
+      "@saguri/tools": ["packages/tools/src/index.ts"],
       "@saguri/viz": ["packages/viz/src/index.ts"],
       "@saguri/pack-php": ["packs/php/src/index.ts"],
       "@saguri/pack-wordpress": ["packs/wordpress/src/index.ts"],

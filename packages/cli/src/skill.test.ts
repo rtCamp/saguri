@@ -1,12 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 
-import { buildTools } from '@saguri/mcp';
+import { buildTools } from '@saguri/tools';
 import { buildRegistry } from '@saguri/registry/packs';
 
-import { VERSION } from './index.ts';
+import { SKILL, installSkill } from './skill.ts';
 
 /**
  * The skill is the whole integration for v1: an agent gets a binary and this
@@ -16,12 +17,25 @@ import { VERSION } from './index.ts';
  * are pinned together here.
  */
 
-const SKILL = join(import.meta.dir, '..', '..', '..', 'skills', 'saguri', 'SKILL.md');
+const SOURCE = join(import.meta.dir, '..', '..', '..', 'skills', 'saguri', 'SKILL.md');
 
-const HAND_WRITTEN = ['init', 'index', 'query', 'tools', 'mcp', 'viz', 'doctor', 'version', 'help'];
+const HAND_WRITTEN = ['init', 'index', 'query', 'tools', 'skill', 'viz', 'doctor', 'version', 'help'];
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const temp = () => {
+  const d = mkdtempSync(join(tmpdir(), 'sgr-skill-'));
+  dirs.push(d);
+  return d;
+};
 
 describe('the saguri skill', () => {
-  const text = readFileSync(SKILL, 'utf8');
+  // Read from the constant the binary carries, not from disk: a test that
+  // passes against a file the binary does not ship proves nothing.
+  const text = SKILL;
   const commands = new Set([...HAND_WRITTEN, ...buildTools(buildRegistry()).map((t) => t.name)]);
 
   test('names only commands the binary has', () => {
@@ -46,13 +60,43 @@ describe('the saguri skill', () => {
     expect(/description: \S/.test(front)).toBe(true);
   });
 
-  test('the plugin manifest points at this repository at this version', () => {
-    const plugin = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', '..', '.claude-plugin', 'plugin.json'), 'utf8'));
-    expect(plugin.name).toBe('saguri');
-    expect(plugin.version).toBe(VERSION);
-    const market = JSON.parse(
-      readFileSync(join(import.meta.dir, '..', '..', '..', '.claude-plugin', 'marketplace.json'), 'utf8'),
-    );
-    expect(market.plugins.map((p: { name: string }) => p.name)).toContain('saguri');
+  test('the embedded copy is the file checked in beside the code', () => {
+    // The import is what puts the skill inside a compiled binary; if it ever
+    // drifts from the source, `sgr skill install` ships a stale document.
+    expect(text).toBe(readFileSync(SOURCE, 'utf8'));
+  });
+});
+
+describe('sgr skill install', () => {
+  test('writes where both harness families look', () => {
+    const cwd = temp();
+    const written = installSkill({ cwd });
+
+    expect(written).toEqual([
+      join(cwd, '.claude', 'skills', 'saguri', 'SKILL.md'),
+      join(cwd, '.agents', 'saguri', 'SKILL.md'),
+    ]);
+    for (const file of written) expect(readFileSync(file, 'utf8')).toBe(SKILL);
+  });
+
+  test('--dir writes there and nowhere else', () => {
+    const cwd = temp();
+    const written = installSkill({ cwd, dir: join(cwd, 'elsewhere') });
+
+    expect(written).toEqual([join(cwd, 'elsewhere', 'saguri', 'SKILL.md')]);
+    expect(readdirSync(cwd)).toEqual(['elsewhere']);
+  });
+
+  test('re-running overwrites in place rather than accumulating', () => {
+    // A stale skill naming a command the binary dropped is the failure this
+    // command exists to repair, so a second run must be a clean overwrite.
+    const cwd = temp();
+    const first = installSkill({ cwd });
+    writeFileSync(first[0]!, 'stale');
+    const second = installSkill({ cwd });
+
+    expect(second).toEqual(first);
+    expect(readFileSync(first[0]!, 'utf8')).toBe(SKILL);
+    expect(readdirSync(cwd).sort()).toEqual(['.agents', '.claude']);
   });
 });
