@@ -259,6 +259,20 @@ ALTER TABLE files ADD COLUMN provenance TEXT NOT NULL DEFAULT 'first_party';
 CREATE INDEX idx_files_provenance ON files(provenance);
 `,
   },
+  {
+    version: 7,
+    name: 'refs-file-off',
+    sql: `
+-- resolveChainedReceivers (and any other pass locating one ref by another's
+-- byte offset within the same file) joins refs to itself on
+-- (file_id, off = json_extract(meta, '$.receiverRefOff')). idx_refs_file only
+-- covers file_id, so that join seeks the file then linear-scans every ref in
+-- it looking for the matching offset -- O(refs in file) per outer row. This
+-- composite index turns it into a single seek; measured 9x on a 272k-ref
+-- resolve (0.60s -> 0.07s for the query alone).
+CREATE INDEX idx_refs_file_off ON refs(file_id, off);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
