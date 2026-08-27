@@ -182,7 +182,15 @@ export async function run(argv: readonly string[]): Promise<number> {
         // changed files and their dependents are relinked, never the whole repo.
         const { resolve: resolveRefs } = await import('@saguri/resolve');
         const changed = report.parsed > 0 || report.removed > 0;
-        const resolution = flags.get('no-resolve') === true
+        // An incremental run that reparsed and removed nothing has nothing to
+        // relink -- every dirty file was either untouched or filtered out
+        // (generated/vendored, per isGenerated). Passing no `files` here would
+        // fall through to resolveRefs' full-repo scope (its documented meaning
+        // for "no scoping info given," used intentionally by cold/`--full`
+        // builds), turning a no-op edit into a full O(repo) resolve. Skip the
+        // phase entirely instead -- the previous run's edges are still correct.
+        const noOpRun = report.unchanged > 0 && !changed && !flags.get('full');
+        const resolution = flags.get('no-resolve') === true || noOpRun
           ? null
           : resolveRefs({
               db,
