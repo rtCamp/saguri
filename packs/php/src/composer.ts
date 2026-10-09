@@ -1,4 +1,8 @@
 import { glob, readFile } from 'node:fs/promises';
+import { relative as relativePath, resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FileParser } from '@saguri/parse';
+import { extractPhp } from './extract.ts';
 /**
  * PSR-4 autoload prefixes, from the repository's own composer.json.
  *
@@ -18,6 +22,7 @@ import type { ModuleMapping } from '@saguri/registry';
 interface ComposerAutoload {
   'psr-4'?: Record<string, string | string[]>;
   'psr-0'?: Record<string, string | string[]>;
+  classmap?: string[];
 }
 
 interface ComposerJson {
@@ -30,6 +35,7 @@ const SKIP = /(^|\/)(vendor|node_modules|dist|build|\.git)(\/|$)/;
 
 export async function composerModuleMap(root: string): Promise<ModuleMapping[]> {
   const out: ModuleMapping[] = [];
+  let parser: FileParser | undefined;
 
   const pattern = '**/composer.json';
   const paths: string[] = [];
@@ -51,6 +57,20 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
     }
 
     for (const block of [parsed.autoload, parsed['autoload-dev']]) {
+      for (const target of block?.classmap ?? []) {
+        if(typeof target !== 'string')continue;
+        const location = resolve(root,base,target);
+        if(relativePath(root,location).startsWith('..'))continue;
+        const pattern=relativePath(root,location).replaceAll('\\','/');
+        const matches=new Set<string>();
+        for(const candidate of [pattern,`${pattern}/**/*.php`])for await(const path of glob(candidate,{cwd:root}))if(/\.php$/i.test(path))matches.add(path);
+        if(!matches.size)continue;
+        parser ??= await FileParser.create([{id:'php',grammarPath:fileURLToPath(new URL('../../../grammars/tree-sitter-php.wasm',import.meta.url)),extract:extractPhp}]);
+        for(const path of [...matches].sort()) {
+          const outcome=parser.parse({path,languageId:'php',source:await readFile(join(root,path),'utf8')});
+          for(const symbol of outcome.result.symbols)if(['class','interface','trait','enum'].includes(symbol.kind))out.push({prefix:symbol.qname,directory:path,sourceRoot:base});
+        }
+      }
       for (const scheme of ['psr-4', 'psr-0'] as const) {
         for (const [prefix, target] of Object.entries(block?.[scheme] ?? {})) {
           // An empty prefix maps every namespace into a directory, which tells

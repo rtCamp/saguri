@@ -146,6 +146,7 @@ export function extractPhp(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
+  for(const ref of ctx.refs)if(ref.name === 'spl_autoload_register')ref.meta={...ref.meta,class_loading:{classification:'partial_runtime',unresolved:true,callback:ref.meta?.args,candidates:[]}};
 
   return {
     scopes: ctx.scopes,
@@ -1066,6 +1067,10 @@ function visitInclude(node: Node, ctx: Context): void {
   const argument = node.namedChildren[0];
   if (!argument) return;
   const literal = stringLiteral(argument);
+  if(literal === null) {
+    const pos=positionOf(node);
+    ctx.addRef({scopeLocalId:ctx.scope,name:node.type.startsWith('require')?'require':'include',receiver:null,role:'call',line:pos.lineStart,col:pos.colStart,off:pos.offStart,meta:{class_loading:{classification:'partial_runtime',unresolved:true,expression:argument.text,candidates:[]}}});
+  }
   ctx.imports.push({
     specifier: literal ?? argument.text,
     scopeLocalId: ctx.scope,
