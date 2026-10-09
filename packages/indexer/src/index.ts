@@ -340,7 +340,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       report.cacheHits++;
       const original = cached.result.symbols.find((symbol) => symbol.kind === 'file')?.qname;
       for (const symbol of cached.result.symbols) {
-        if (symbol.kind === 'file') { symbol.name = path; symbol.qname = path; }
+        if (symbol.kind === 'file') { symbol.name = path.split('/').pop() ?? path; symbol.qname = path; }
         else if (original && symbol.qname.startsWith(original + ':')) symbol.qname = path + symbol.qname.slice(original.length);
       }
     }
