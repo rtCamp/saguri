@@ -21,7 +21,7 @@ export default definePack({
   // hooks.py is Python and already indexed as source; the DocType schemas are
   // JSON that no language claims, so the pack asks for them explicitly.
   fileReaders: [
-    { id: 'frappe:config', match: ['**/hooks.py', '**/doctype/*/*.json', '**/patches.txt'] },
+    { id: 'frappe:config', match: ['**/hooks.py', '**/doctype/*/*.json', '**/patches.txt', '**/site_config.json'] },
   ],
 
   edgeKinds: [

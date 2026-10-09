@@ -232,3 +232,26 @@ describe('honesty', () => {
     expect(pass.notes.some((n) => n.includes('broken.json'))).toBe(true);
   });
 });
+
+test('cross-app class chains use declared app order and expose missing order', async () => {
+  const files={
+    'base/doctype/invoice/invoice.json':JSON.stringify({doctype:'DocType',name:'Invoice',fields:[]}),
+    'base/doctype/invoice/invoice.py':'class Invoice:\n    pass\n',
+    'app1/hooks.py':"override_doctype_class = {'Invoice': 'app1.controllers.CustomInvoice'}\nextend_doctype_class = {'Invoice': ['app1.controllers.FirstMixin']}\n",
+    'app1/controllers.py':'class CustomInvoice:\n    pass\nclass FirstMixin:\n    pass\n',
+    'app2/hooks.py':"extend_doctype_class = {'Invoice': ['app2.controllers.SecondMixin']}\n",
+    'app2/controllers.py':'class SecondMixin:\n    pass\n',
+  };
+  const unordered=await build(files);
+  try {
+    const chain=entity(unordered.db,'class_chain','Invoice')!;
+    expect(JSON.parse(chain.meta).effective_chain).toBe(null);
+    expect(unordered.pass.notes.some((note)=>note.includes('installed-app order unknown'))).toBe(true);
+  } finally { unordered.db.close(); }
+  const ordered=await build({...files,'site_config.json':JSON.stringify({installed_apps:['base','app1','app2']})});
+  try {
+    const meta=JSON.parse(entity(ordered.db,'class_chain','Invoice')!.meta);
+    expect(meta.order_known).toBe(true);expect(meta.unresolved).toBe(false);
+    expect(meta.effective_chain.map((item:{name:string})=>item.name)).toEqual(['app2.controllers.SecondMixin','app1.controllers.FirstMixin','app1.controllers.CustomInvoice']);
+  } finally { ordered.db.close(); }
+});

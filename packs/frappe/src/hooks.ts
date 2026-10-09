@@ -1,4 +1,5 @@
 import { Facts } from '../../support/src/facts.ts';
+import { writeClassChains, type ClassContribution } from './class-chains.ts';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -51,6 +52,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
   raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['frappe:dispatches', 'dispatches']);
   raw.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', ['frappe:dispatches', 8]);
   const result: FrappePassResult = { entities: 0, edges: 0, notes: [] };
+  const contributions: ClassContribution[] = [];
 
   const aux = raw
     .query<AuxFile, []>(`SELECT id, path FROM files WHERE lang IS NULL`)
@@ -141,6 +143,12 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
     }
 
     const assignments = parseModuleAssignments(parser, file.path, source);
+    const overrideMap=assignments.override_doctype_class??{};
+    const extensionMap=assignments.extend_doctype_class??{};
+    for(const doctype of new Set([...Object.keys(overrideMap),...Object.keys(extensionMap)])) {
+      const override=overrideMap[doctype];
+      contributions.push({path:file.path,app:file.path.split('/').at(-2)??'',doctype,...(typeof override==='string'?{override}:{}),extensions:toList(extensionMap[doctype])});
+    }
 
     // doc_events: { DocType: { event: handler | [handlers] } }
     for (const [doctype, events] of Object.entries(assignments.doc_events ?? {})) {
@@ -247,6 +255,13 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
     addEdge(entity, row.id, 'frappe:dispatches', 1.0);
   }
 
+  let appOrder: string[] | undefined;
+  if(aux.some((file)=>file.path==='site_config.json'))try {
+    const declared=JSON.parse(readFileSync(join(root,'site_config.json'),'utf8')).installed_apps;
+    if(Array.isArray(declared)&&declared.every((app)=>typeof app==='string'))appOrder=declared;
+  } catch { result.notes.push('site_config.json: invalid app order'); }
+  const chains=writeClassChains(db,contributions,appOrder);
+  result.entities+=chains.entities;result.edges+=chains.edges;result.notes.push(...chains.notes);
   return result;
 }
 
