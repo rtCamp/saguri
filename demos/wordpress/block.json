@@ -1,0 +1,1 @@
+{"name":"demo/invoice","title":"Invoice","editorScript":"demo-invoice","attributes":{"currency":{"type":"string","default":"USD"}}}

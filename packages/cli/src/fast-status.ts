@@ -1,0 +1,32 @@
+import { readFileSync, existsSync, appendFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+export async function fastStatus(argv:readonly string[]):Promise<number> {
+  const repoAt=argv.indexOf('--repo'), inline=argv.find((arg)=>arg.startsWith('--repo='));
+  const root=resolve(inline?.slice(7)??(repoAt>=0?argv[repoAt+1]:undefined)??process.cwd());
+  const path=join(root,'.saguri','status.json');
+  if(!existsSync(path)){process.stderr.write(`no index for ${root}; run sgr index ${root}\n`);return 1;}
+  const result=JSON.parse(readFileSync(path,'utf8'));
+  const usagePath=join(root,'.saguri','usage.json');
+  const usage=existsSync(usagePath)?JSON.parse(readFileSync(usagePath,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};
+  result.usage={...usage,tool_use_rate:usage.structural_prompts?usage.tasks_with_tool/usage.structural_prompts:null};
+  if(argv.includes('--verify')){
+    const { discover }=await import('../../indexer/src/discovery.ts');
+    const { GraphDb,fileContentHash }=await import('@saguri/core');
+    const { buildRegistry }=await import('@saguri/registry/packs');
+    const { versionStamp }=await import('../../indexer/src/cache.ts');
+    const registry=buildRegistry(),db=GraphDb.open({root,local:true,readonly:true});
+    try{
+      const old=new Map((db.db.prepare('SELECT path,content_hash FROM files').all() as {path:string;content_hash:string}[]).map((row)=>[row.path,row.content_hash]));
+      const found=discover({root,extensions:registry.extensions(),extraPatterns:registry.fileReaderPatterns()});const paths=[...found.paths,...found.auxiliary];const changed:string[]=[];
+      for(const file of paths){try{if(old.get(file)!==fileContentHash(readFileSync(join(root,file),'utf8')))changed.push(file);}catch{changed.push(file);}old.delete(file);}
+      changed.push(...old.keys());result.changed_files=changed.sort();result.stale ||=changed.length>0;
+      result.stamp_mismatch=db.getMeta('stamp')!==versionStamp(registry.packs().flatMap((pack)=>pack.languages??[]));
+      result.freshness='verified against disk';
+    }finally{db.close();}
+  }
+  process.stdout.write(JSON.stringify(result,null,argv.includes('--json')?undefined:2)+'\n');return 0;
+}
+export function logCommand(root:string,command:string):void {
+  const directory=join(root,'.saguri');if(existsSync(directory)){const path=join(directory,'usage.json');const usage=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};usage.tool_calls++;if(usage.current_prompt_used===false){usage.tasks_with_tool++;usage.current_prompt_used=true;}writeFileSync(path,JSON.stringify(usage));appendFileSync(join(directory,'usage.ndjson'),JSON.stringify({kind:'command',command,at:Date.now()})+'\n');}
+}

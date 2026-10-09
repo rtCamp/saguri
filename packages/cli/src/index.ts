@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { GraphDb, SCHEMA_VERSION, repoId, resolveRoot } from '@saguri/core';
@@ -6,32 +6,21 @@ import { buildRegistry } from '@saguri/registry/packs';
 
 export const VERSION = '0.1.0';
 
-const USAGE = `saguri ${VERSION} — a code knowledge graph for AI coding agents
+const USAGE = `saguri ${VERSION} — an offline code graph
 
 usage: sgr <command> [options]
 
-  init [path]            create the index for a repository
-  index [path]           parse, index and resolve a repository
-  query <text>           retrieve a context pack for a task, in words
-  tools                  list the tools an agent calls, with their arguments
-  <tool> [args]          run one of them, e.g. sgr callers <symbol>
-  skill                  print the agent skill to stdout
-  skill install          write it where this project's agents look for it
-  viz [path]             serve the browser visualizer
-  doctor [path]          verify this installation actually works
-  version                print the version
+  index <repo>          update graph, flows and clusters
+  install <repo>        install skill, marked instructions and prompt hook
+  uninstall <repo>      remove owned installation additions
+  skill                 print the generated agent skill
+  doctor                verify runtime, database and packs
+  version               print the version
 
-options:
-  --local                store the index in <repo>/.saguri instead of ~/.saguri
-  --json                 machine-readable output
-  --full                 re-index everything, ignoring content hashes
-  --port <n>             visualizer port (default 3737)
-  --repo <path>          which repository's index to read (default: cwd)
-  --user                 skill install: write under $HOME, not this repository
-  --dir <path>           skill install: write to one directory and nowhere else
-
-A tool answers JSON, and "sgr <tool> --help" prints its arguments. The skill is
-what teaches an agent to call them, and "sgr skill install" puts it in place.
+Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel
+Query options: --repo <path> --json --budget <tokens> --cursor <value> --body
+Status: --verify checks files on disk; default reads the last-index snapshot.
+Install: --no-skill --no-instructions --no-hook --pre-tool
 `;
 
 interface Args {
@@ -52,6 +41,10 @@ interface Args {
  * has a spelling that still works.
  */
 export const VALUE_FLAGS = new Set([
+  'workers',
+  'cursor',
+  'out',
+  'fanout',
   'budget',
   'port',
   'repo',
@@ -115,7 +108,7 @@ class NotImplemented extends Error {
 export async function run(argv: readonly string[]): Promise<number> {
   const { command, positional, flags } = parseArgs(argv);
   const json = flags.get('json') === true;
-  const local = flags.get('local') === true;
+  const local = true;
   const root = resolveRoot(positional[0]);
 
   switch (command) {
@@ -128,7 +121,9 @@ export async function run(argv: readonly string[]): Promise<number> {
     case 'help':
     case '--help':
     case '-h':
-      process.stdout.write(USAGE);
+      const { buildCommands } = await import('@saguri/tools');
+      const { usage } = await import('./tools.ts');
+      process.stdout.write(USAGE + '\nCommands:\n' + buildCommands(buildRegistry()).map((tool) => '  sgr ' + usage(tool)).join('\n') + '\n');
       return 0;
 
     case 'init': {
@@ -156,154 +151,10 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
 
     case 'index': {
-      const { index } = await import('@saguri/indexer');
-      const db = GraphDb.open({ root, local });
-      try {
-        const quiet = json || flags.get('quiet') === true;
-        const registry = buildRegistry();
-        const report = await index({
-          root,
-          db,
-          registry,
-          full: flags.get('full') === true,
-          ...(quiet
-            ? {}
-            : {
-                onProgress: (done, total) => {
-                  if (done % 250 === 0 || done === total) {
-                    process.stderr.write(`\r  ${done}/${total} files`);
-                  }
-                },
-              }),
-        });
-        if (!quiet) process.stderr.write('\r\x1b[K');
-
-        // Resolution is a separate phase with its own incrementality: only the
-        // changed files and their dependents are relinked, never the whole repo.
-        const { resolve: resolveRefs } = await import('@saguri/resolve');
-        const changed = report.parsed > 0 || report.removed > 0;
-        // An incremental run that reparsed and removed nothing has nothing to
-        // relink -- every dirty file was either untouched or filtered out
-        // (generated/vendored, per isGenerated). Passing no `files` here would
-        // fall through to resolveRefs' full-repo scope (its documented meaning
-        // for "no scoping info given," used intentionally by cold/`--full`
-        // builds), turning a no-op edit into a full O(repo) resolve. Skip the
-        // phase entirely instead -- the previous run's edges are still correct.
-        const noOpRun = report.unchanged > 0 && !changed && !flags.get('full');
-        const resolution = flags.get('no-resolve') === true || noOpRun
-          ? null
-          : resolveRefs({
-              db,
-              // Languages a pack ships together may resolve into each other;
-              // unrelated languages that share a name may not.
-              interop: registry.languageInterop(),
-              // A call on `Math` or `$` is external, and the packs already say
-              // which names those are.
-              globals: registry.runtimeGlobals(),
-              builtins: registry.languageVocabulary(),
-              // composer.json's psr-4 map and tsconfig's path aliases: what the
-              // repository has already written down about its own layout.
-              moduleMap: await registry.moduleMap(root),
-              ...(report.unchanged > 0 && changed && !flags.get('full')
-                ? { files: report.changedPaths }
-                : {}),
-              ...(quiet ? {} : { onProgress: (phase) => process.stderr.write(`\r\x1b[K  resolving: ${phase}`) }),
-            });
-        if (!quiet) process.stderr.write('\r\x1b[K');
-
-        // Framework passes run last, against the resolved graph. They never
-        // touch an AST: the language pack already stored literal call
-        // arguments on each reference.
-        const passes: { id: string; entities: number; edges: number; notes?: string[] }[] = [];
-        if (flags.get('no-passes') !== true) {
-          for (const pack of registry.packs()) {
-            for (const pass of pack.passes ?? []) {
-              if (!quiet) process.stderr.write(`\r\x1b[K  pass: ${pass.id}`);
-              const outcome = await (pass.run as (c: unknown) => Promise<{ entities: number; edges: number; notes?: string[] }>)({ db, root });
-              passes.push({ id: pass.id, ...outcome });
-            }
-          }
-          if (!quiet) process.stderr.write('\r\x1b[K');
-        }
-
-        const { reindexSearch, unresolvedBreakdown } = await import('@saguri/query');
-        const indexed = reindexSearch(db);
-
-        // A raw "unresolved" count reads as failure when most of it is the
-        // standard library, which no resolver could ever find. Splitting it
-        // keeps the number honest in both directions.
-        const unresolved = resolution ? unresolvedBreakdown(db, registry.vocabularyByLanguage()) : null;
-
-        if (json) {
-          process.stdout.write(
-            `${JSON.stringify({ ...report, resolution, unresolved, passes, searchIndexed: indexed }, null, 2)}\n`,
-          );
-        } else {
-          process.stdout.write(
-            `indexed ${report.parsed} files in ${report.seconds.toFixed(2)}s` +
-              ` (${report.unchanged} unchanged, ${report.removed} removed)\n` +
-              `  ${report.stats.symbols} symbols, ${report.stats.scopes} scopes,` +
-              ` ${report.stats.bindings} bindings, ${report.stats.refs} refs\n`,
-          );
-          // Truncation and failures are always reported: an agent that does not
-          // know its index is partial will reason wrongly about the result.
-          if (report.truncated) process.stdout.write('  warning: file discovery hit its limit\n');
-          if (report.withSyntaxErrors > 0) {
-            process.stdout.write(`  ${report.withSyntaxErrors} files had syntax errors (indexed partially)\n`);
-          }
-          if (report.stats.duplicateQnames > 0) {
-            process.stdout.write(`  ${report.stats.duplicateQnames} duplicate qualified names disambiguated\n`);
-          }
-          if (report.failed.length > 0) {
-            process.stdout.write(`  ${report.failed.length} files failed:\n`);
-            for (const f of report.failed.slice(0, 5)) process.stdout.write(`    ${f.path}: ${f.error}\n`);
-            if (report.failed.length > 5) process.stdout.write(`    ... and ${report.failed.length - 5} more\n`);
-          }
-          for (const pass of passes) {
-            process.stdout.write(
-              `${pass.id}: ${pass.entities} entities, ${pass.edges} edges` +
-                (pass.notes?.length ? ` (${pass.notes.length} unresolved)` : '') + '\n',
-            );
-          }
-          if (resolution) {
-            const pct = resolution.refsConsidered > 0
-              ? ((resolution.resolved / resolution.refsConsidered) * 100).toFixed(1)
-              : '0.0';
-            process.stdout.write(
-              `resolved ${resolution.resolved}/${resolution.refsConsidered} refs (${pct}%)` +
-                ` into ${resolution.edges} edges in ${resolution.seconds.toFixed(2)}s\n` +
-                `  ${resolution.unresolved} unresolved, ${resolution.ambiguous} ambiguous` +
-                  ` (a candidate list, not an answer)\n`,
-            );
-            const prov = report.provenance;
-            if (prov.third_party + prov.platform + prov.generated > 0) {
-              process.stderr.write(
-                `  ${prov.first_party} files are this repository's own; ` +
-                  `${prov.platform} platform, ${prov.third_party} vendored, ${prov.generated} generated\n`,
-              );
-            }
-            if (report.generated.length > 0) {
-              process.stderr.write(
-                `  ${report.generated.length} machine-generated files recorded but not parsed` +
-                  ` (${report.generated.slice(0, 3).join(', ')}${report.generated.length > 3 ? ', …' : ''})\n`,
-              );
-            }
-            if (report.extractorsChanged && report.parsed > 0) {
-              process.stderr.write('  (reparsed everything: the extractors changed since this index was built)\n');
-            }
-            if (unresolved && unresolved.total > 0) {
-              process.stdout.write(
-                `  of ${unresolved.total} unresolved refs: ${unresolved.builtin} language builtins,` +
-                  ` ${unresolved.global} runtime/external, ${unresolved.dependency} into dependencies,` +
-                  ` ${unresolved.undeclared} declared nowhere here, ${unresolved.unknown} unknown\n`,
-              );
-            }
-          }
-        }
-        return report.failed.length > 0 ? 1 : 0;
-      } finally {
-        db.close();
-      }
+      const { ingest } = await import('./pipeline.ts');
+      const report = await ingest(root, flags);
+      process.stdout.write(json ? JSON.stringify(report) + '\n' : `indexed ${root} in ${report.seconds.toFixed(2)}s\n${JSON.stringify(report, null, 2)}\n`);
+      return report.status === 'ok' ? 0 : 1;
     }
     case 'query': {
       const text = positional.join(' ').trim();
@@ -346,6 +197,16 @@ export async function run(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
+    case 'install': {
+      const { install } = await import('./installer.ts');
+      const result = install({root,skill:!flags.get('no-skill'),instructions:!flags.get('no-instructions'),hook:!flags.get('no-hook'),preTool:flags.get('pre-tool')===true});
+      process.stdout.write(JSON.stringify(result) + '\n'); return 0;
+    }
+    case 'uninstall': {
+      const { uninstall } = await import('./installer.ts');
+      process.stdout.write(JSON.stringify(uninstall(root)) + '\n'); return 0;
+    }
+
     case 'skill': {
       const { SKILL, installSkill } = await import('./skill.ts');
       if (positional[0] !== 'install') {
@@ -366,7 +227,8 @@ export async function run(argv: readonly string[]): Promise<number> {
     case 'tools': {
       const { buildTools } = await import('@saguri/tools');
       const { usage: toolUsage } = await import('./tools.ts');
-      const tools = buildTools(buildRegistry());
+      const { buildCommands } = await import('@saguri/tools');
+      const tools = buildCommands(buildRegistry());
       if (json) {
         process.stdout.write(
           `${JSON.stringify(
@@ -389,7 +251,9 @@ export async function run(argv: readonly string[]): Promise<number> {
     // case of its own because the tool list is data, not syntax.
     default: {
       const { buildTools, toolsByName } = await import('@saguri/tools');
-      const tool = toolsByName(buildTools(buildRegistry())).get(command);
+      const { buildCommands } = await import('@saguri/tools');
+      const registry = buildRegistry();
+      const tool = toolsByName([...buildTools(registry), ...buildCommands(registry)]).get(command);
       if (!tool) {
         process.stderr.write(`unknown command "${command}"\n\n${USAGE}`);
         return 2;
@@ -402,10 +266,25 @@ export async function run(argv: readonly string[]): Promise<number> {
       }
 
       const repo = flags.get('repo');
-      const db = openIndexed(resolveRoot(typeof repo === 'string' ? repo : undefined), local);
+      const queryRoot = resolveRoot(typeof repo === 'string' ? repo : undefined);
+      const db = openIndexed(queryRoot, local, !(command === 'flow' && flags.get('export')));
       try {
-        const result = tool.run(db, toolArgs(tool, positional, flags));
-        process.stdout.write(`${JSON.stringify(result, null, json ? undefined : 2)}\n`);
+        let result = tool.run(db, toolArgs(tool, positional, flags));
+        if(command==='flow'&&flags.get('export')&&flags.get('changed')&&!flags.get('out')){
+          const path=join(queryRoot,'.saguri','export-page.json');
+          const fingerprint=JSON.stringify(db.db.prepare('SELECT id,fingerprint FROM clusters ORDER BY id').all());
+          if(flags.get('cursor')){if(!existsSync(path))throw new Error('export cursor snapshot missing; repeat without --cursor');const snapshot=JSON.parse(readFileSync(path,'utf8'));if(snapshot.fingerprint!==fingerprint)throw new Error('export cursor is stale; repeat without --cursor');result=snapshot.result;}
+          else writeFileSync(path,JSON.stringify({fingerprint,result}));
+        }
+        const { formatResult } = await import('./output.ts');
+        const formatted = formatResult(result,{json,...(flags.has('budget')?{budget:Number(flags.get('budget'))}:{}),...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
+        process.stdout.write(formatted.text);
+        if(command==='flow' && flags.get('export')){
+          const { acknowledgeExport }=await import('@saguri/flow');
+          acknowledgeExport(db,formatted.emitted);
+        }
+        const { logCommand } = await import('./fast-status.ts');
+        logCommand(queryRoot,command);
         return 0;
       } finally {
         db.close();
@@ -424,9 +303,9 @@ const firstSentence = (text: string): string => text.split('. ')[0]!.replace(/\.
  * rather than the one thing it actually is: this repository has never been
  * indexed. An agent that gets the SQLite message has no idea what to do next.
  */
-function openIndexed(root: string, local: boolean): GraphDb {
+function openIndexed(root: string, local: boolean, readonly = true): GraphDb {
   try {
-    return GraphDb.open({ root, local, readonly: true });
+    return GraphDb.open({ root, local, readonly });
   } catch (error) {
     const path = GraphDb.defaultPath(root, repoId(root), local);
     if (!existsSync(path)) {
