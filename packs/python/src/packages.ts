@@ -1,3 +1,4 @@
+import { glob, readFile } from 'node:fs/promises';
 /**
  * Python package roots, from where the repository put its `__init__.py` files.
  *
@@ -35,8 +36,8 @@ const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.git|\.venv|venv|site-packa
 export async function pythonModuleMap(root: string): Promise<ModuleMapping[]> {
   const packageDirs = new Set<string>();
 
-  const glob = new Bun.Glob('**/__init__.py');
-  for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
+  const pattern = '**/__init__.py';
+  for await (const path of glob(pattern, { cwd: root })) {
     if (SKIP.test(path)) continue;
     packageDirs.add(path.slice(0, path.lastIndexOf('/') === -1 ? 0 : path.lastIndexOf('/')));
   }

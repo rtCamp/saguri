@@ -1,4 +1,7 @@
-import { definePack } from '@saguri/registry';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { runWordPressFacts } from './facts.ts';
+import { definePack, type ProvenanceRule } from '@saguri/registry';
 import type { GraphDb } from '@saguri/core';
 
 import { runHookPass } from './hooks.ts';
@@ -10,33 +13,7 @@ import { runHookPass } from './hooks.ts';
  * The PHP pack already stored literal call arguments on every reference, which
  * is what lets this run as a pure graph-to-graph transform.
  */
-export default definePack({
-  id: 'wordpress',
-  name: 'WordPress',
-  description: 'Hook graph, entity registry, and runtime semantics for WordPress.',
-
-  vocabulary: {
-    framework: 'wordpress',
-    label: 'WordPress',
-    entityKinds: ['post_type', 'taxonomy', 'rest_route', 'shortcode', 'block', 'cron_event'],
-    hookExample: 'save_post',
-    guidance:
-      'WordPress actions and filters resolve to their handlers by priority, across plugin, theme and core boundaries.',
-  },
-
-  /**
-   * What is WordPress, what WordPress vendors, and what is yours.
-   *
-   * Only this pack can know the difference. `wp-includes/blocks` is WordPress's
-   * own code and `wp-includes/Requests` is a library it ships; both sit in the
-   * same directory. A third of the hard cases in the labelled sample turned out
-   * to live in bundled dependencies -- SimplePie, sodium_compat, PHPMailer,
-   * php-ai-client -- and an agent asking "who calls this" cannot tell them from
-   * first-party code without being told.
-   *
-   * Broad rules first, exceptions after: later rules win.
-   */
-  provenance: [
+const provenance: readonly ProvenanceRule[] = [
     { pattern: 'wp-admin/**', provenance: 'platform' },
     { pattern: 'wp-includes/**', provenance: 'platform' },
     { pattern: 'wp-*.php', provenance: 'platform', why: 'wp-load.php, wp-settings.php and friends' },
@@ -81,9 +58,40 @@ export default definePack({
     { pattern: 'wp-content/plugins/**', provenance: 'first_party' },
     { pattern: 'wp-content/themes/**', provenance: 'first_party' },
     { pattern: 'wp-content/mu-plugins/**', provenance: 'first_party' },
-  ],
+  ];
+
+export default definePack({
+  id: 'wordpress',
+  name: 'WordPress',
+  description: 'Hook graph, entity registry, and runtime semantics for WordPress.',
+
+  vocabulary: {
+    framework: 'wordpress',
+    label: 'WordPress',
+    entityKinds: ['post_type', 'taxonomy', 'rest_route', 'shortcode', 'block', 'cron_event'],
+    hookExample: 'save_post',
+    guidance:
+      'WordPress actions and filters resolve to their handlers by priority, across plugin, theme and core boundaries.',
+  },
+
+  /**
+   * What is WordPress, what WordPress vendors, and what is yours.
+   *
+   * Only this pack can know the difference. `wp-includes/blocks` is WordPress's
+   * own code and `wp-includes/Requests` is a library it ships; both sit in the
+   * same directory. A third of the hard cases in the labelled sample turned out
+   * to live in bundled dependencies -- SimplePie, sodium_compat, PHPMailer,
+   * php-ai-client -- and an agent asking "who calls this" cannot tell them from
+   * first-party code without being told.
+   *
+   * Broad rules first, exceptions after: later rules win.
+   */
+  provenance,
+  provenanceForRoot: (root) => existsSync(join(root,'wp-includes','version.php')) ? provenance.map((rule) => ({...rule,provenance:rule.provenance==='platform'?'first_party':rule.provenance})) : provenance,
 
   edgeKinds: [
+    ...['calls_route','schedules'].map((id) => ({id:`wordpress:${id}`,label:id,weight:8,control:true,color:'#d946ef',description:id})),
+    ...['reads','writes','checks','enqueues','depends_on','calls_api','registers','dispatches'].map((id) => ({id:`wordpress:${id}`,label:id,weight:4,control:id==='dispatches',color:'#0ea5e9',description:id})),
     { id: 'wp:fires', label: 'fires', weight: 7, control: true, color: '#e11d48',
       description: 'Fires an action or filter.' },
     { id: 'wp:listens', label: 'listens', weight: 7, control: false, color: '#f59e0b',
@@ -101,7 +109,9 @@ export default definePack({
     { id: 'filter', label: 'filter', shape: 'hexagon', description: 'A WordPress filter.' },
   ],
 
+  fileReaders: [{ id: 'wordpress:config', match: ['**/block.json', '**/theme.json', '**/*.asset.php'] }],
   passes: [
+    { id: 'wordpress:facts', run: ((context: {db:GraphDb;root:string}) => runWordPressFacts(context.db,context.root)) as never },
     {
       id: 'wordpress:hooks',
       run: ((context: { db: GraphDb }) => {

@@ -1,6 +1,7 @@
+import { fileURLToPath } from 'node:url';
 import { definePack } from '@saguri/registry';
 
-import grammarPath from '../../../grammars/tree-sitter-python.wasm' with { type: 'file' };
+const grammarPath = fileURLToPath(new URL('../../../grammars/tree-sitter-python.wasm', import.meta.url));
 
 import { PY_BUILTINS, PY_GLOBALS } from './builtins.ts';
 import { PYTHON_INTERNAL, PYTHON_STDLIB_MODULES } from './builtins.generated.ts';

@@ -1,3 +1,4 @@
+import { parseDoc } from '@saguri/parse';
 import type {
   ExtractInput,
   ExtractResult,
@@ -319,6 +320,7 @@ function visitLambda(node: Node, ctx: Context, input: ExtractInput): void {
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
+  const docs=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===scope)?.doc);
   const params = field(node, 'parameters');
   if (!params) return;
 
@@ -329,6 +331,8 @@ function bindParameters(node: Node, ctx: Context): void {
       if (param.text === 'self' && ctx.container) {
         ctx.bindings.push({ scopeLocalId: scope, localName: 'self', targetQname: ctx.container, kind: 'self' });
       }
+      const type=docs.params.find((parameter)=>parameter.name===param.text)?.type;
+      if(type && /^[A-Z][\w.]*$/.test(type))ctx.bindings.push({scopeLocalId:scope,localName:param.text,targetQname:type,kind:'param'});
       continue;
     }
     if (param.type === 'typed_parameter' || param.type === 'typed_default_parameter') {

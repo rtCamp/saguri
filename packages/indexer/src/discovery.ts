@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
@@ -78,12 +79,11 @@ function globToRegExp(pattern: string): RegExp {
 
 function gitFiles(root: string): string[] | null {
   try {
-    const proc = Bun.spawnSync(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
+    const proc = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
       cwd: root,
-      stdout: 'pipe',
-      stderr: 'pipe',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    if (proc.exitCode !== 0) return null;
+    if (proc.status !== 0) return null;
     const out = new TextDecoder().decode(proc.stdout);
     return out
       .split('\0')

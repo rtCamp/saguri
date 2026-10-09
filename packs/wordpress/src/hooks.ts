@@ -1,3 +1,5 @@
+import { parseDoc } from '@saguri/parse';
+import { readFileSync } from 'node:fs';
 import { type GraphDb, entityId } from '@saguri/core';
 
 /**
@@ -78,6 +80,8 @@ export const ENTITY_CALLS: readonly EntityCall[] = [
 ];
 
 const FRAMEWORK = 'wordpress';
+const catalog = JSON.parse(readFileSync(new URL('./core-hooks.json',import.meta.url),'utf8')) as {version:string;hooks:{name:string;kind:string;summary:string;description:string;args:number}[]};
+const coreHooks = new Map(catalog.hooks.map((hook)=>[hook.kind+':'+hook.name,hook]));
 
 type Arg =
   | { kind: 'string'; value: string }
@@ -108,6 +112,11 @@ export interface HookPassResult {
 
 export function runHookPass(db: GraphDb): HookPassResult {
   const raw = db.db;
+  raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:fires', 'fires']);
+  raw.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', ['wp:fires', 8]);
+  raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:dispatches', 'dispatches']);
+  raw.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', ['wp:dispatches', 8]);
+  raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:listens', 'listens']);
   const result: HookPassResult = { entities: 0, edges: 0, notes: [] };
 
   const byFn = new Map(HOOK_CALLS.map((h) => [h.fn, h]));
@@ -163,6 +172,8 @@ export function runHookPass(db: GraphDb): HookPassResult {
   const seenEntities = new Set<string>();
   const addEntity = (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => {
     const id = entityId(FRAMEWORK, kind, name);
+    const core = coreHooks.get(kind+':'+name);
+    if(core)meta={catalog_version:catalog.version,summary:core.summary,description:core.description,accepted_args:core.args,...meta};
     if (!seenEntities.has(id)) {
       seenEntities.add(id);
       result.entities++;
@@ -177,6 +188,8 @@ export function runHookPass(db: GraphDb): HookPassResult {
 
   for (const row of rows) {
     const args = parseArgs(row.meta);
+    const documentation = JSON.parse(row.meta).doc;
+    if (typeof documentation === 'string') {const hook = byFn.get(row.name);const name=args[hook?.nameArg??0];if(hook && name?.kind==='string'){const fields=parseDoc(documentation);addEntity(hook.kind,name.value,row.owner,{summary:fields.summary,doc_fields:fields});}}
     const hook = byFn.get(row.name);
     const entity = entityByFn.get(row.name);
 

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, test } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -104,9 +105,7 @@ describe('answers', () => {
     }[];
     expect(out[0]!.kind).toBe('action');
     expect(out[0]!.firedBy.map((f) => f.qname)).toContain('core_save');
-    expect(out[0]!.handlers).toEqual([
-      expect.objectContaining({ qname: 'on_saved', priority: 20 }),
-    ]);
+    expect(out[0]!.handlers).toMatchObject([{ qname: 'on_saved', priority: 20 }]);
   });
 
   test('find_entity returns registered framework objects', async () => {

@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts", "./score": "./src/score.ts" },
-  "dependencies": { "@saguri/core": "workspace:*" },
-  "devDependencies": { "@saguri/indexer": "workspace:*", "@saguri/registry": "workspace:*" }
+  "dependencies": { "@saguri/core": "*" },
+  "devDependencies": { "@saguri/indexer": "*", "@saguri/registry": "*" }
 }

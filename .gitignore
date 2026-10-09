@@ -13,3 +13,9 @@ dist/
 *.sqlite-shm
 
 .DS_Store
+
+# Local agent settings and benchmark run output.
+.claude/settings.json
+benchmarks/runs.ndjson
+benchmarks/results.json
+benchmarks/output/

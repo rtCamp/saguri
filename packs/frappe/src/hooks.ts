@@ -1,10 +1,12 @@
+import { Facts } from '../../support/src/facts.ts';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { type GraphDb, entityId } from '@saguri/core';
 import { FileParser, field, type Node } from '@saguri/parse';
 
-import grammarPath from '../../../grammars/tree-sitter-python.wasm' with { type: 'file' };
+const grammarPath = fileURLToPath(new URL('../../../grammars/tree-sitter-python.wasm', import.meta.url));
 
 /**
  * Frappe semantics.
@@ -44,6 +46,10 @@ interface AuxFile {
 
 export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePassResult> {
   const raw = db.db;
+  raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['frappe:fires', 'fires']);
+  raw.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', ['frappe:fires', 8]);
+  raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['frappe:dispatches', 'dispatches']);
+  raw.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', ['frappe:dispatches', 8]);
   const result: FrappePassResult = { entities: 0, edges: 0, notes: [] };
 
   const aux = raw
@@ -195,6 +201,22 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
       if (from && to) addEdge(from.id, to.id, 'frappe:overrides', Math.min(from.confidence, to.confidence));
     }
 
+    const facts = new Facts(db, FRAMEWORK);
+    for (const key of ['fixtures','permission_query_conditions','has_permission','doctype_js','app_include_js','website_route_rules','jinja','required_apps','extend_doctype_class','before_install','after_install','before_migrate','after_migrate']) {
+      const value = assignments[key];
+      if (value === undefined) continue;
+      const node = facts.entity(key, file.path + ':' + key, null, {value, path:file.path});
+      const visit = (item: unknown) => {
+        if (typeof item === 'string') {
+          const target = resolver.resolve(item);
+          if (target && target.confidence >= 0.5) { facts.edge(node,target.id,key === 'extend_doctype_class' ? 'extends' : 'dispatches', target.confidence); facts.entry(target.id,key); }
+        } else if (Array.isArray(item)) item.forEach(visit);
+        else if (item && typeof item === 'object') Object.values(item).forEach(visit);
+      };
+      visit(value);
+    }
+    result.entities += facts.entities; result.edges += facts.edges;
+
     // override_doctype_class: { DocType: dotted.Class }
     for (const [doctype, klass] of Object.entries(assignments.override_doctype_class ?? {})) {
       if (typeof klass !== 'string') continue;
@@ -246,7 +268,7 @@ function toList(value: unknown): string[] {
  * `clear_doctype_notifications` in `frappe/desk/notifications.py`. Matching the
  * module path is what makes this precise rather than a bare-name guess.
  */
-class DottedPathResolver {
+export class DottedPathResolver {
   readonly #byPathAndName: Map<string, string>;
   readonly #byName: Map<string, string[]>;
 
@@ -276,12 +298,10 @@ class DottedPathResolver {
     const exact = this.#byPathAndName.get(dotted);
     if (exact) return { id: exact, confidence: 1.0 };
 
-    // Tolerate an app-name prefix or a missing one by matching the longest suffix.
-    for (const [key, id] of this.#byPathAndName) {
-      if (key.endsWith(`.${dotted}`) || dotted.endsWith(`.${key}`)) {
-        return { id, confidence: 0.8 };
-      }
-    }
+    const matches=new Set<string>();
+    for (const [key,id] of this.#byPathAndName) if(key.endsWith(`.${dotted}`)||dotted.endsWith(`.${key}`))matches.add(id);
+    if(matches.size===1)return {id:[...matches][0]!,confidence:0.8};
+    if(matches.size>1)return {id:[...matches].sort()[0]!,confidence:0.25};
 
     const name = dotted.split('.').pop()!;
     const candidates = this.#byName.get(name);

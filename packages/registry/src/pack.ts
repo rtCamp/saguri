@@ -141,6 +141,7 @@ export interface PassPack {
   readonly id: string;
   /** Pass ids that must run before this one. */
   readonly after?: readonly string[];
+  readonly inputs?: readonly string[];
   readonly run: (context: never) => PassResult | Promise<PassResult>;
 }
 
@@ -182,6 +183,7 @@ export interface Pack {
    * first and its exceptions after.
    */
   readonly provenance?: readonly ProvenanceRule[];
+  readonly provenanceForRoot?: (root:string) => readonly ProvenanceRule[];
   readonly passes?: readonly PassPack[];
   readonly symbolKinds?: readonly SymbolKind[];
   readonly edgeKinds?: readonly EdgeKind[];

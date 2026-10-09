@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+import { readFile, writeFile } from 'node:fs/promises';
 /**
  * Score the resolver against a hand-labelled sample of a real repository.
  *
@@ -25,7 +25,7 @@ if (!root || !labelsPath) {
 const minAt = args.indexOf('--min');
 const minConfidence = minAt >= 0 ? Number(args[minAt + 1]) : 0.5;
 
-const { labels } = (await Bun.file(labelsPath).json()) as { labels: Label[] };
+const { labels } = JSON.parse(await readFile(labelsPath, 'utf8')) as { labels: Label[] };
 
 const db = GraphDb.open({ path: ':memory:', root });
 const registry = buildRegistry();
@@ -49,3 +49,4 @@ console.log(`  abstention ${pct(score.abstention)}   how often it declines when 
 
 if (args.includes('--explain')) console.log(explainFailures(score));
 db.close();
+if (score.counts.absent > 0 || score.precision < 1 || score.recall < 1 || score.abstention < 1) process.exitCode = 1;

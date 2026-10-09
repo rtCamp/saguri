@@ -1,4 +1,5 @@
-import { describe, expect, test, afterEach } from 'bun:test';
+import { describe, test, afterEach } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';

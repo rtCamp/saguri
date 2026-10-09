@@ -12,8 +12,9 @@ import jsTs from '@saguri/pack-js-ts';
 import python from '@saguri/pack-python';
 import wordpress from '@saguri/pack-wordpress';
 import frappe from '@saguri/pack-frappe';
+import config from '@saguri/pack-config';
 
-const PACKS: readonly Pack[] = [php, jsTs, python, wordpress, frappe];
+const PACKS: readonly Pack[] = [php, jsTs, python, wordpress, frappe, config];
 
 export function buildRegistry(): Registry {
   return new Registry(PACKS);

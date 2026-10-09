@@ -1,3 +1,4 @@
+import { glob, readFile } from 'node:fs/promises';
 /**
  * PSR-4 autoload prefixes, from the repository's own composer.json.
  *
@@ -30,9 +31,9 @@ const SKIP = /(^|\/)(vendor|node_modules|dist|build|\.git)(\/|$)/;
 export async function composerModuleMap(root: string): Promise<ModuleMapping[]> {
   const out: ModuleMapping[] = [];
 
-  const glob = new Bun.Glob('**/composer.json');
+  const pattern = '**/composer.json';
   const paths: string[] = [];
-  for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
+  for await (const path of glob(pattern, { cwd: root })) {
     if (!SKIP.test(path)) paths.push(path);
   }
 
@@ -42,7 +43,7 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
 
     let parsed: ComposerJson;
     try {
-      parsed = (await Bun.file(`${root}/${relative}`).json()) as ComposerJson;
+      parsed = JSON.parse(await readFile(`${root}/${relative}`, 'utf8')) as ComposerJson;
     } catch {
       // A composer.json that does not parse is the repository's problem, not a
       // reason to fail the index.

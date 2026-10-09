@@ -1,4 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import { readFile, writeFile } from 'node:fs/promises';
+import { describe, test } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
 import { join } from 'node:path';
 
 import { GraphDb } from '@saguri/core';
@@ -8,11 +10,11 @@ import { buildRegistry } from '@saguri/registry/packs';
 import { resolve } from './index.ts';
 import { explainFailures, scoreResolution, type Label } from './score.ts';
 
-const FIXTURES = join(import.meta.dir, '..', 'ground-truth', 'fixtures');
-const LABELS = join(import.meta.dir, '..', 'ground-truth', 'labels.json');
+const FIXTURES = join(import.meta.dirname, '..', 'ground-truth', 'fixtures');
+const LABELS = join(import.meta.dirname, '..', 'ground-truth', 'labels.json');
 
 async function scoreFixtures(options: { minConfidence?: number } = {}) {
-  const labels = (await Bun.file(LABELS).json()).labels as Label[];
+  const labels = JSON.parse(await readFile(LABELS, 'utf8')).labels as Label[];
   const db = GraphDb.open({ path: ':memory:', root: FIXTURES });
   const registry = buildRegistry();
   await index({ root: FIXTURES, db, registry });

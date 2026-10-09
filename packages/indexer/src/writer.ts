@@ -1,4 +1,6 @@
-import type { Statement } from 'bun:sqlite';
+import { parseDoc, docDrift } from '../../parse/src/docs.ts';
+import { scanSecrets } from './secrets.ts';
+import type { Statement } from '../../core/src/sqlite.ts';
 
 import { type GraphDb, symbolId } from '@saguri/core';
 import type { ExtractResult } from '@saguri/parse';
@@ -124,6 +126,7 @@ export class Writer {
 
   /** Replaces a file's contents, preserving its id. */
   write(input: FileWriteInput): number {
+    input = { ...input, result: JSON.parse(scanSecrets(JSON.stringify(input.result)).source) };
     const row = this.#insertFile.get(
       input.path, input.lang, input.contentHash, input.size, input.mtime, Date.now(),
       input.provenance ?? 'first_party',
@@ -184,6 +187,8 @@ export class Writer {
         symbol.doc ?? null, symbol.signature ?? null, symbol.inlineSource ?? null,
         JSON.stringify(symbol.meta ?? {}),
       );
+      const fields = parseDoc(symbol.doc);
+      this.#db.db.run('UPDATE symbols SET summary=?, doc_fields=?, doc_drift=?, content_hash=? WHERE id=?', [fields.summary, JSON.stringify(fields), Number(docDrift(fields, symbol.signature)), String(symbol.meta?.contentHash ?? input.contentHash), id]);
       this.stats.symbols++;
 
       // Link the scope this declaration opens back to it, so a reference can be

@@ -1,8 +1,9 @@
+import { fileURLToPath } from 'node:url';
 import { definePack } from '@saguri/registry';
 
-import javascript from '../../../grammars/tree-sitter-javascript.wasm' with { type: 'file' };
-import typescript from '../../../grammars/tree-sitter-typescript.wasm' with { type: 'file' };
-import tsx from '../../../grammars/tree-sitter-tsx.wasm' with { type: 'file' };
+const javascript = fileURLToPath(new URL('../../../grammars/tree-sitter-javascript.wasm', import.meta.url));
+const typescript = fileURLToPath(new URL('../../../grammars/tree-sitter-typescript.wasm', import.meta.url));
+const tsx = fileURLToPath(new URL('../../../grammars/tree-sitter-tsx.wasm', import.meta.url));
 
 import { JS_BUILTINS, JS_GLOBALS } from './builtins.ts';
 import { JS_RUNTIME_GLOBALS } from './builtins.generated.ts';

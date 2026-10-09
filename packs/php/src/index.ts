@@ -1,9 +1,10 @@
+import { fileURLToPath } from 'node:url';
 import { definePack } from '@saguri/registry';
 
 // `with { type: 'file' }` yields a path at runtime and embeds the grammar into
 // the compiled binary, so the pack stays self-contained and `sgr` needs no
 // sidecar files on disk.
-import grammarPath from '../../../grammars/tree-sitter-php.wasm' with { type: 'file' };
+const grammarPath = fileURLToPath(new URL('../../../grammars/tree-sitter-php.wasm', import.meta.url));
 
 import { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';
 import { PHP_INTERNAL } from './builtins.generated.ts';

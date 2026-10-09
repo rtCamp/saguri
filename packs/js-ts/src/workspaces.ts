@@ -1,3 +1,4 @@
+import { glob, readFile } from 'node:fs/promises';
 /**
  * Workspace packages, from the repository's own package.json files.
  *
@@ -50,8 +51,8 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
   const out: ModuleMapping[] = [];
 
   const paths: string[] = [];
-  const glob = new Bun.Glob('**/package.json');
-  for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
+  const pattern = '**/package.json';
+  for await (const path of glob(pattern, { cwd: root })) {
     if (!SKIP.test(path)) paths.push(path);
   }
 
@@ -61,7 +62,7 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
 
     let parsed: PackageJson;
     try {
-      parsed = (await Bun.file(`${root}/${relative}`).json()) as PackageJson;
+      parsed = JSON.parse(await readFile(`${root}/${relative}`, 'utf8')) as PackageJson;
     } catch {
       // A package.json that does not parse is the repository's problem, not a
       // reason to fail the index.

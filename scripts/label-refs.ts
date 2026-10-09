@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 /**
  * Emit a labelling worksheet for resolution ground truth.
  *

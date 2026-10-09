@@ -1,0 +1,1 @@
+{"name":"@saguri/flow","version":"0.1.0","private":true,"type":"module","exports":{".":"./src/index.ts"},"dependencies":{"@saguri/core":"*","@saguri/query":"*","graphology":"0.26.0","graphology-communities-louvain":"2.0.2"}}

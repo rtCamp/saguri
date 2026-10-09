@@ -93,8 +93,8 @@ export class Registry {
    * In pack registration order, and a later rule overrides an earlier one -- so a
    * pack states its broad rule first and its exceptions after it.
    */
-  provenanceRules(): ProvenanceRule[] {
-    return this.packs().flatMap((pack) => pack.provenance ?? []);
+  provenanceRules(root?:string): ProvenanceRule[] {
+    return this.packs().flatMap((pack) => root && pack.provenanceForRoot ? pack.provenanceForRoot(root) : pack.provenance ?? []);
   }
 
   /**

@@ -1,3 +1,4 @@
+import { glob, readFile } from 'node:fs/promises';
 /**
  * Path aliases, from the repository's own tsconfig.json or jsconfig.json.
  *
@@ -42,10 +43,10 @@ const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.git|\.next|coverage)(\/|$)
 async function configPaths(root: string): Promise<string[]> {
   const found: string[] = [];
   for (const name of CANDIDATES) {
-    const glob = new Bun.Glob(`**/${name}`);
+    const pattern = `**/${name}`;
     // Dot-directories are walked, because the indexer walks them: a config in
     // one governs files that are in the index.
-    for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: true })) {
+    for await (const path of glob(pattern, { cwd: root })) {
       if (SKIP.test(path)) continue;
       found.push(path);
     }
@@ -58,12 +59,10 @@ export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> 
 
   for (const relative of await configPaths(root)) {
     const directory = relative.includes('/') ? `${relative.slice(0, relative.lastIndexOf('/'))}/` : '';
-    const file = Bun.file(`${root}/${relative}`);
-    if (!(await file.exists())) continue;
 
     let parsed: TsConfig;
     try {
-      parsed = JSON.parse(stripJsonComments(await file.text())) as TsConfig;
+      parsed = JSON.parse(stripJsonComments(await readFile(`${root}/${relative}`, 'utf8'))) as TsConfig;
     } catch {
       continue;
     }

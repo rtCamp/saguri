@@ -1,3 +1,5 @@
+import { trace, shortestPath } from './traversal.ts';
+export { trace, shortestPath } from './traversal.ts';
 import type { GraphDb } from '@saguri/core';
 
 /**
@@ -72,7 +74,7 @@ export function reindexSearch(db: GraphDb): number {
   raw.exec(`
     INSERT INTO symbol_fts (symbol_id, name, qname, path, doc, source)
     SELECT s.id, s.name, replace(s.qname, '\\', ' '), f.path,
-           COALESCE(s.doc, ''), COALESCE(s.signature, '')
+           s.summary || ' ' || COALESCE(s.doc, ''), COALESCE(s.signature, '')
       FROM symbols s JOIN files f ON f.id = s.file_id
      WHERE s.kind != 'file'
   `);
@@ -88,6 +90,9 @@ export interface SearchHit {
   line: number;
   signature: string | null;
   doc: string | null;
+  summary: string;
+  docFields: string;
+  docDrift: number;
 }
 
 /**
@@ -146,6 +151,9 @@ export interface SymbolDetail {
   lineEnd: number;
   signature: string | null;
   doc: string | null;
+  summary: string;
+  docFields: string;
+  docDrift: number;
   /** Present for small declarations, saving a file read entirely. */
   inlineSource: string | null;
   callerCount: number;
@@ -157,7 +165,7 @@ export function getSymbol(db: GraphDb, id: string): SymbolDetail | null {
     .prepare(
       `SELECT s.id, s.name, s.qname, s.kind, s.lang, f.path,
               s.line_start AS lineStart, s.line_end AS lineEnd,
-              s.signature, s.doc, s.inline_source AS inlineSource,
+              s.signature, s.doc, s.summary, s.doc_fields AS docFields, s.doc_drift AS docDrift, s.inline_source AS inlineSource,
               (SELECT count(*) FROM edges e WHERE e.dst = s.id AND e.type IN ('calls','constructs')) AS callerCount,
               (SELECT count(*) FROM edges e WHERE e.src = s.id AND e.type IN ('calls','constructs')) AS calleeCount
          FROM symbols s JOIN files f ON f.id = s.file_id
@@ -171,6 +179,8 @@ export function getSymbol(db: GraphDb, id: string): SymbolDetail | null {
 export function lookup(db: GraphDb, nameOrId: string): string | null {
   const direct = db.db.prepare(`SELECT id FROM symbols WHERE id = ?`).get(nameOrId) as { id: string } | null;
   if (direct) return direct.id;
+  const short = db.db.prepare("SELECT id FROM symbols WHERE substr(id,1,?)=? ORDER BY id LIMIT 2").all(nameOrId.length, nameOrId) as {id:string}[];
+  if (nameOrId.length >= 6 && short.length === 1) return short[0]!.id;
   const byQname = db.db.prepare(`SELECT id FROM symbols WHERE qname = ? ORDER BY id LIMIT 1`).get(nameOrId) as { id: string } | null;
   if (byQname) return byQname.id;
   const byName = db.db
@@ -304,7 +314,7 @@ export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo
            FROM edges e
            JOIN symbols s ON s.id = e.dst
            JOIN files f   ON f.id = s.file_id
-          WHERE e.src = ? AND e.type = 'wp:dispatches'
+          WHERE e.src = ? AND e.type IN (SELECT kind FROM edge_roles WHERE role='dispatches')
           ORDER BY priority, s.qname
           LIMIT ?`,
       )
@@ -316,7 +326,7 @@ export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo
            FROM edges e
            JOIN symbols s ON s.id = e.src
            JOIN files f   ON f.id = s.file_id
-          WHERE e.dst = ? AND e.type = 'wp:fires'
+          WHERE e.dst = ? AND e.type IN (SELECT kind FROM edge_roles WHERE role='fires')
           ORDER BY s.qname LIMIT ?`,
       )
       .all(entity.id, n) as { qname: string; path: string; line: number }[];
@@ -396,33 +406,9 @@ export function impactOf(
   options: { depth?: number; limit?: number; minConfidence?: number } = {},
 ): Bounded<ImpactHit> {
   const n = clamp(options.limit);
-  const depth = Math.max(1, Math.min(6, options.depth ?? 3));
-  const minConfidence = options.minConfidence ?? 0.5;
-  const FRONTIER = 5000;
-
-  const rows = db.db
-    .prepare(
-      `WITH RECURSIVE up(id, depth) AS (
-         SELECT ?, 0
-         UNION
-         SELECT e.src, u.depth + 1
-           FROM up u JOIN edges e ON e.dst = u.id
-          WHERE u.depth < ? AND e.confidence >= ?
-            AND e.type IN ('calls','constructs','wp:dispatches','wp:fires')
-          LIMIT ${FRONTIER}
-       )
-       SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line, u.depth,
-              1.0 AS confidence
-         FROM up u
-         JOIN symbols s ON s.id = u.id
-         JOIN files f   ON f.id = s.file_id
-        WHERE u.depth > 0
-        ORDER BY u.depth, s.qname
-        LIMIT ?`,
-    )
-    .all(id, depth, minConfidence, n + 1) as ImpactHit[];
-
-  return bounded(rows, n, rows.length);
+  const result = trace(db, id, {up:true, depth:options.depth??3, limit:n+1, minConfidence:options.minConfidence??0.5});
+  const items = result.items.filter((item) => item.id !== id && item.path);
+  return {items:items.slice(0,n),truncated:result.truncated||items.length>n,total:items.length};
 }
 
 // ------------------------------------------------------------- context pack
@@ -500,29 +486,7 @@ export interface PathStep {
 
 /** Shortest control-flow path between two symbols, or null. */
 export function pathBetween(db: GraphDb, from: string, to: string, maxDepth = 6): PathStep[] | null {
-  const rows = db.db
-    .prepare(
-      `WITH RECURSIVE walk(id, depth, trail) AS (
-         SELECT ?, 0, ?
-         UNION
-         SELECT e.dst, w.depth + 1, w.trail || '>' || e.dst
-           FROM walk w JOIN edges e ON e.src = w.id
-          WHERE w.depth < ? AND e.confidence >= 0.5
-            AND e.type IN ('calls','constructs','wp:dispatches','wp:fires')
-            AND instr(w.trail, e.dst) = 0
-          LIMIT 20000
-       )
-       SELECT trail FROM walk WHERE id = ? ORDER BY depth LIMIT 1`,
-    )
-    .get(from, from, maxDepth, to) as { trail: string } | null;
-
-  if (!rows) return null;
-  const ids = rows.trail.split('>');
-  const stmt = db.db.prepare(
-    `SELECT s.id, s.qname, f.path, s.line_start AS line
-       FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?`,
-  );
-  return ids.map((id) => stmt.get(id) as PathStep).filter(Boolean);
+  return shortestPath(db, from, to, maxDepth);
 }
 
 // -------------------------------------------------------------- blind spots

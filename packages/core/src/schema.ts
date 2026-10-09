@@ -273,6 +273,28 @@ CREATE INDEX idx_files_provenance ON files(provenance);
 CREATE INDEX idx_refs_file_off ON refs(file_id, off);
 `,
   },
+  {
+    version: 8,
+    name: 'documents-and-execution',
+    sql: `
+ALTER TABLE symbols ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE symbols ADD COLUMN summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE symbols ADD COLUMN doc_fields TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE symbols ADD COLUMN doc_drift INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE control_kinds (kind TEXT PRIMARY KEY, weight REAL NOT NULL);
+CREATE TABLE edge_roles (kind TEXT PRIMARY KEY, role TEXT NOT NULL);
+CREATE TABLE entry_points (symbol_id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(symbol_id, kind));
+CREATE TABLE flows (id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, entry_kind TEXT NOT NULL, fingerprint TEXT NOT NULL);
+CREATE TABLE flow_steps (flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE, node_id TEXT NOT NULL, depth INTEGER NOT NULL, confidence REAL NOT NULL, PRIMARY KEY(flow_id,node_id));
+CREATE INDEX idx_flow_steps_node ON flow_steps(node_id);
+CREATE TABLE clusters (id TEXT PRIMARY KEY, kind TEXT NOT NULL, tags TEXT NOT NULL, fingerprint TEXT NOT NULL);
+CREATE TABLE cluster_members (cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE, symbol_id TEXT NOT NULL, PRIMARY KEY(cluster_id,symbol_id));
+CREATE INDEX idx_cluster_members_symbol ON cluster_members(symbol_id);
+CREATE TABLE export_fingerprints (cluster_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
+CREATE TABLE file_health (path TEXT PRIMARY KEY, syntax_errors INTEGER NOT NULL, secrets TEXT NOT NULL);
+`,
+  },
+  {version:9,name:'cluster-entry-membership',sql:`CREATE TABLE IF NOT EXISTS cluster_flows (cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,flow_id TEXT NOT NULL,PRIMARY KEY(cluster_id,flow_id));`},
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

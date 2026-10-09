@@ -2,9 +2,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, test } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
 
-import { buildTools } from '@saguri/tools';
+import { buildCommands } from '@saguri/tools';
 import { buildRegistry } from '@saguri/registry/packs';
 
 import { SKILL, installSkill } from './skill.ts';
@@ -17,7 +18,7 @@ import { SKILL, installSkill } from './skill.ts';
  * are pinned together here.
  */
 
-const SOURCE = join(import.meta.dir, '..', '..', '..', 'skills', 'saguri', 'SKILL.md');
+const SOURCE = join(import.meta.dirname, '..', '..', '..', 'skills', 'saguri', 'SKILL.md');
 
 const HAND_WRITTEN = ['init', 'index', 'query', 'tools', 'skill', 'viz', 'doctor', 'version', 'help'];
 
@@ -36,7 +37,7 @@ describe('the saguri skill', () => {
   // Read from the constant the binary carries, not from disk: a test that
   // passes against a file the binary does not ship proves nothing.
   const text = SKILL;
-  const commands = new Set([...HAND_WRITTEN, ...buildTools(buildRegistry()).map((t) => t.name)]);
+  const commands = new Set([...HAND_WRITTEN, ...buildCommands(buildRegistry()).map((t) => t.name)]);
 
   test('names only commands the binary has', () => {
     const named = [...text.matchAll(/\bsgr ([a-z_][a-z_-]*)/g)].map((m) => m[1]!);
@@ -47,7 +48,7 @@ describe('the saguri skill', () => {
   test('names every tool, so none is invisible to an agent', () => {
     // `sgr tools` lists them at runtime, but an agent that never runs it still
     // has to be able to reach every tool from the skill alone.
-    const missing = buildTools(buildRegistry())
+    const missing = buildCommands(buildRegistry())
       .map((t) => t.name)
       .filter((name) => !text.includes(name));
     expect(missing).toEqual([]);

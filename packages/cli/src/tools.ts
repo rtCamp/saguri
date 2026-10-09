@@ -15,7 +15,7 @@ import type { ToolDef } from '@saguri/tools';
  */
 
 /** Flags that mean something to the CLI itself, whatever tool is running. */
-export const GLOBAL_FLAGS: readonly string[] = ['json', 'local', 'repo', 'help', 'h'];
+export const GLOBAL_FLAGS: readonly string[] = ['json', 'local', 'repo', 'help', 'h', 'budget', 'cursor', 'body'];
 
 interface Property {
   type?: string;
@@ -91,6 +91,7 @@ export function toolArgs(
   for (const [name, spec] of Object.entries(props)) {
     const raw = flagValue(flags, name);
     if (raw === undefined) continue;
+    if (spec.type === 'boolean') { args[name] = raw === true || raw === 'true'; continue; }
     if (raw === true) throw new Error(`--${name.replaceAll('_', '-')} needs a value`);
     if (spec.type === 'number') {
       const value = Number(raw);
@@ -131,7 +132,7 @@ export function usage(tool: ToolDef): string {
   const parts = Object.entries(props).map(([name, spec]) =>
     req.has(name)
       ? `<${name}>`
-      : `[--${name.replaceAll('_', '-')}${spec.type === 'number' ? ' n' : spec.type === 'array' ? ' a,b' : ' v'}]`,
+      : `[--${name.replaceAll('_', '-')}${spec.type === 'boolean' ? '' : spec.type === 'number' ? ' n' : spec.type === 'array' ? ' a,b' : ' v'}]`,
   );
   return [tool.name, ...parts].join(' ');
 }

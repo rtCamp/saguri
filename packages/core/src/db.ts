@@ -1,4 +1,4 @@
-import { Database } from 'bun:sqlite';
+import { Database } from './sqlite.ts';
 import { mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -39,7 +39,7 @@ export class GraphDb {
   static open(options: OpenOptions = {}): GraphDb {
     const root = resolve(options.root ?? process.cwd());
     const repo = repoId(root);
-    const path = options.path ?? GraphDb.defaultPath(root, repo, options.local ?? false);
+    const path = options.path ?? GraphDb.defaultPath(root, repo, options.local ?? true);
 
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
 

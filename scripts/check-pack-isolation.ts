@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+import { readFile, writeFile } from 'node:fs/promises';
 /**
  * Enforce the pack seam.
  *
@@ -13,7 +13,7 @@
  *
  * Run in CI and locally via `bun run scripts/check-pack-isolation.ts`.
  */
-import { Glob } from 'bun';
+import { glob } from 'node:fs/promises';
 
 const CORE_GLOB = 'packages/*/src/**/*.ts';
 
@@ -24,7 +24,7 @@ const CORE_GLOB = 'packages/*/src/**/*.ts';
  * `<!doctype html>` for Frappe's `doctype`.
  */
 const FORBIDDEN = [
-  'wordpress', 'wp_', 'add_action', 'add_filter', 'do_action', 'apply_filters',
+  'wordpress', 'wp:', 'wp_', 'add_action', 'add_filter', 'do_action', 'apply_filters',
   'shortcode', 'wpdb', 'post_type', 'taxonomy',
   'frappe', 'doctype', 'doc_events', 'hooks.py', 'whitelist',
   'laravel', 'symfony', 'django', 'flask', 'rails',
@@ -48,7 +48,7 @@ interface Violation {
 
 const violations: Violation[] = [];
 
-for await (const file of new Glob(CORE_GLOB).scan('.')) {
+for await (const file of glob(CORE_GLOB, { cwd: '.' })) {
   const normalized = file.replaceAll('\\', '/');
   if (ALLOWLIST.has(normalized)) continue;
   // Tests legitimately use framework names as *data* -- asserting that a
@@ -56,7 +56,7 @@ for await (const file of new Glob(CORE_GLOB).scan('.')) {
   // exactly the regression worth pinning. The rule is about production code.
   if (normalized.endsWith('.test.ts')) continue;
 
-  const source = await Bun.file(file).text();
+  const source = await readFile(file, 'utf8');
   const lines = source.split('\n');
 
   for (let i = 0; i < lines.length; i++) {

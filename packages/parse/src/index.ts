@@ -1,3 +1,6 @@
+export { parseDoc, docDrift, type DocFields } from './docs.ts';
+import { fileContentHash } from '@saguri/core';
+export { ParserPool, type ParserPoolOptions } from './pool.ts';
 import { ParserSet, type LanguageSpec } from './grammar.ts';
 import { emptyResult, type ExtractResult, type Extractor, type Node } from './types.ts';
 
@@ -82,6 +85,7 @@ export class FileParser {
     try {
       const root = tree.rootNode as unknown as Node;
       const result = extractor({ path: request.path, source: request.source, root });
+      for (const symbol of result.symbols) symbol.meta = {...symbol.meta, contentHash:fileContentHash(request.source.slice(symbol.offStart,symbol.offEnd))};
       return {
         path: request.path,
         languageId: request.languageId,

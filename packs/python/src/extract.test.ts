@@ -1,12 +1,14 @@
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
 
 import { FileParser, type ExtractResult } from '@saguri/parse';
 
-import grammarPath from '../../../grammars/tree-sitter-python.wasm' with { type: 'file' };
+const grammarPath = fileURLToPath(new URL('../../../grammars/tree-sitter-python.wasm', import.meta.url));
 import { extractPython } from './extract.ts';
 
 let parser: FileParser;
-beforeAll(async () => {
+before(async () => {
   parser = await FileParser.create([{ id: 'python', grammarPath, extract: extractPython }]);
 });
 

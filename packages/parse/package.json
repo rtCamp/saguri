@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@saguri/core": "workspace:*",
+    "@saguri/core": "*",
     "web-tree-sitter": "0.24.7"
   }
 }

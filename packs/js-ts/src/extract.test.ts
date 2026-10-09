@@ -1,13 +1,15 @@
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
 
 import { FileParser, type ExtractResult } from '@saguri/parse';
 
-import typescript from '../../../grammars/tree-sitter-typescript.wasm' with { type: 'file' };
-import javascript from '../../../grammars/tree-sitter-javascript.wasm' with { type: 'file' };
+const typescript = fileURLToPath(new URL('../../../grammars/tree-sitter-typescript.wasm', import.meta.url));
+const javascript = fileURLToPath(new URL('../../../grammars/tree-sitter-javascript.wasm', import.meta.url));
 import { extractJsTs } from './extract.ts';
 
 let parser: FileParser;
-beforeAll(async () => {
+before(async () => {
   parser = await FileParser.create([
     { id: 'typescript', grammarPath: typescript, extract: extractJsTs },
     { id: 'javascript', grammarPath: javascript, extract: extractJsTs },

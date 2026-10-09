@@ -1,4 +1,6 @@
-#!/usr/bin/env bun
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
 /**
  * Index a synthetic tree at several sizes and watch peak memory.
  *
@@ -164,7 +166,7 @@ function watchProcess(pid: number): { peak: () => number; stop: () => void } {
   let peakKb = 0;
   const sample = () => {
     try {
-      const out = Bun.spawnSync(['ps', '-o', 'rss=', '-p', String(pid)]).stdout.toString().trim();
+      const out = spawnSync('ps', ['-o', 'rss=', '-p', String(pid)]).stdout.toString().trim();
       const kb = Number(out);
       if (Number.isFinite(kb) && kb > peakKb) peakKb = kb;
     } catch {
@@ -274,17 +276,17 @@ console.log('');
 console.log(HEADER);
 for (const fileCount of sizes) {
   process.stderr.write(`  ${num(fileCount)} files...`);
-  const child = Bun.spawn(
-    ['bun', 'run', import.meta.path, '--one', String(fileCount), ...(wantPhases ? ['--phases'] : [])],
+  const child = spawn(process.execPath,
+    [fileURLToPath(import.meta.url), '--one', String(fileCount), ...(wantPhases ? ['--phases'] : [])],
     {
-      stdout: 'pipe',
-      stderr: 'inherit',
+      stdio: ['ignore', 'pipe', 'inherit'],
       cwd: process.cwd(),
     },
   );
-  const watch = watchProcess(child.pid);
-  const out = await new Response(child.stdout).text();
-  const code = await child.exited;
+  const watch = watchProcess(child.pid!);
+  let out = '';
+  child.stdout!.on('data', (data) => { out += data; });
+  const [code] = await once(child, 'exit');
   watch.stop();
   process.stderr.write(`\r\x1b[K`);
   if (code !== 0) {

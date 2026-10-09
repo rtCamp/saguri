@@ -7,8 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@saguri/core": "workspace:*",
-    "@saguri/parse": "workspace:*",
-    "@saguri/registry": "workspace:*"
+    "@saguri/core": "*",
+    "@saguri/parse": "*",
+    "@saguri/registry": "*"
   }
 }

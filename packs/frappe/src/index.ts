@@ -1,3 +1,4 @@
+import { runFrappeFacts } from './facts.ts';
 import { definePack } from '@saguri/registry';
 import type { GraphDb } from '@saguri/core';
 
@@ -20,10 +21,12 @@ export default definePack({
   // hooks.py is Python and already indexed as source; the DocType schemas are
   // JSON that no language claims, so the pack asks for them explicitly.
   fileReaders: [
-    { id: 'frappe:config', match: ['**/hooks.py', '**/doctype/*/*.json'] },
+    { id: 'frappe:config', match: ['**/hooks.py', '**/doctype/*/*.json', '**/patches.txt'] },
   ],
 
   edgeKinds: [
+    ...['calls_method','doc_event','extends'].map((id) => ({id:`frappe:${id}`,label:id,weight:8,control:true,color:'#7c3aed',description:id})),
+    ...['reads','writes'].map((id) => ({id:`frappe:${id}`,label:id,weight:3,control:false,color:'#059669',description:id})),
     { id: 'frappe:fires', label: 'fires', weight: 7, control: true, color: '#0891b2',
       description: 'A DocType fires one of its lifecycle events.' },
     { id: 'frappe:dispatches', label: 'dispatches', weight: 8, control: true, color: '#7c3aed',
@@ -44,6 +47,7 @@ export default definePack({
         return { entities, edges, notes };
       }) as never,
     },
+    { id: 'frappe:facts', run: ((context: {db:GraphDb;root:string}) => runFrappeFacts(context.db,context.root)) as never },
   ],
 });
 

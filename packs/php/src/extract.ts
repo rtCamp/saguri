@@ -68,7 +68,8 @@ class Context {
 
   #nextScopeId = 0;
 
-  constructor(readonly source: string) {}
+  readonly source: string;
+  constructor(source: string) { this.source = source; }
 
   get scope(): number | null {
     return this.stack.at(-1) ?? null;
@@ -1091,7 +1092,8 @@ function callMeta(
   const assigns = pending && pending.off === node.startIndex ? { assigns: pending.name } : {};
   if (pending && pending.off === node.startIndex) ctx.assignTo = null;
 
-  const meta = { ...args, ...assigns, ...extra };
+  const doc = docCommentAbove(node.parent?.type === 'expression_statement' ? node.parent : node, ctx.source, ['comment']);
+  const meta = { ...args, ...assigns, ...extra, ...(doc ? {doc} : {}) };
   return Object.keys(meta).length > 0 ? { meta } : {};
 }
 
@@ -1124,7 +1126,14 @@ function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<st
         const parts = inner.namedChildren
           .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? (el.namedChildren[0] ?? el).text)
           .filter((v): v is string => typeof v === 'string');
-        return { kind: 'array', value: parts };
+        const properties: Record<string, unknown> = {};
+        for (const element of inner.namedChildren) {
+          if (element.namedChildren.length < 2) continue;
+          const key = stringLiteral(element.namedChildren[0]!);
+          const value = element.namedChildren.at(-1)!;
+          if (key !== null) properties[key] = argumentLiteral(value);
+        }
+        return { kind: 'array', value: parts, ...(Object.keys(properties).length ? {properties} : {}) };
       }
       if (inner.type === 'anonymous_function_creation_expression' || inner.type === 'arrow_function') {
         return { kind: 'closure', line: inner.startPosition.row + 1 };
@@ -1187,4 +1196,22 @@ function signatureOf(node: Node, input: ExtractInput, name: string): { signature
   const text = input.source.slice(node.startIndex, end).trim().replace(/\s+/g, ' ');
   if (text.length === 0 || text.length > 400) return {};
   return { signature: text };
+}
+
+function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
+  const value = stringLiteral(node);
+  if (value !== null) return {kind:'string',value};
+  if (node.type === 'integer') return {kind:'int',value:Number(node.text)};
+  if (['anonymous_function_creation_expression','arrow_function'].includes(node.type)) return {kind:'closure',line:node.startPosition.row+1};
+  if (node.type === 'array_creation_expression' && depth < 8) {
+    const properties: Record<string, unknown> = {};
+    const values: unknown[] = [];
+    for (const item of node.namedChildren) {
+      const last=item.namedChildren.at(-1)??item;
+      if(item.namedChildren.length>1){const key=stringLiteral(item.namedChildren[0]!);if(key!==null)properties[key]=argumentLiteral(last,depth+1);}
+      else values.push(argumentLiteral(last,depth+1));
+    }
+    return {kind:'array',value:values,properties};
+  }
+  return {kind:'expr',value:node.text.slice(0,512)};
 }

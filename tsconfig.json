@@ -1,6 +1,9 @@
 {
   "compilerOptions": {
-    "lib": ["ESNext"],
+    "lib": [
+      "ESNext",
+      "DOM", "DOM.Iterable"
+    ],
     "target": "ESNext",
     "module": "Preserve",
     "moduleResolution": "bundler",
@@ -8,34 +11,71 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
-
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "exactOptionalPropertyTypes": true,
     "skipLibCheck": true,
-
-    "types": ["bun"],
+    "types": [
+      "node"
+    ],
     "baseUrl": ".",
     "paths": {
-      "@saguri/core": ["packages/core/src/index.ts"],
-      "@saguri/registry": ["packages/registry/src/index.ts"],
-      "@saguri/registry/packs": ["packages/registry/src/packs.ts"],
-      "@saguri/parse": ["packages/parse/src/index.ts"],
-      "@saguri/indexer": ["packages/indexer/src/index.ts"],
-      "@saguri/resolve": ["packages/resolve/src/index.ts"],
-      "@saguri/query": ["packages/query/src/index.ts"],
-      "@saguri/tools": ["packages/tools/src/index.ts"],
-      "@saguri/viz": ["packages/viz/src/index.ts"],
-      "@saguri/pack-php": ["packs/php/src/index.ts"],
-      "@saguri/pack-wordpress": ["packs/wordpress/src/index.ts"],
-      "@saguri/pack-js-ts": ["packs/js-ts/src/index.ts"],
-      "@saguri/pack-python": ["packs/python/src/index.ts"],
-      "@saguri/pack-frappe": ["packs/frappe/src/index.ts"]
+      "@saguri/core": [
+        "packages/core/src/index.ts"
+      ],
+      "@saguri/registry": [
+        "packages/registry/src/index.ts"
+      ],
+      "@saguri/registry/packs": [
+        "packages/registry/src/packs.ts"
+      ],
+      "@saguri/parse": [
+        "packages/parse/src/index.ts"
+      ],
+      "@saguri/indexer": [
+        "packages/indexer/src/index.ts"
+      ],
+      "@saguri/resolve": [
+        "packages/resolve/src/index.ts"
+      ],
+      "@saguri/query": [
+        "packages/query/src/index.ts"
+      ],
+      "@saguri/tools": [
+        "packages/tools/src/index.ts"
+      ],
+      "@saguri/viz": [
+        "packages/viz/src/index.ts"
+      ],
+      "@saguri/pack-php": [
+        "packs/php/src/index.ts"
+      ],
+      "@saguri/pack-wordpress": [
+        "packs/wordpress/src/index.ts"
+      ],
+      "@saguri/pack-js-ts": [
+        "packs/js-ts/src/index.ts"
+      ],
+      "@saguri/pack-python": [
+        "packs/python/src/index.ts"
+      ],
+      "@saguri/pack-frappe": [
+        "packs/frappe/src/index.ts"
+      ]
     }
   },
-  "include": ["packages/**/*.ts", "packs/**/*.ts", "scripts/**/*.ts"],
+  "include": [
+    "packages/**/*.ts",
+    "packs/**/*.ts",
+    "scripts/**/*.ts"
+  ],
   "comment": "Ground-truth fixtures are input to the indexer, not project code: they are meant to contain untyped and cross-language references, which is exactly what tsc would reject.",
-  "exclude": ["node_modules", "dist", ".explore", "packages/resolve/ground-truth"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    ".explore",
+    "packages/resolve/ground-truth"
+  ]
 }

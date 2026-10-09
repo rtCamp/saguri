@@ -942,11 +942,11 @@ function resolveTypedReceivers(raw: Raw, revisitWeak = false): void {
   applyPass(raw, `
     SELECT v.ref_id AS ref_id, MIN(s.id) AS sym
       FROM _recv v
-      JOIN refs r     ON r.id = v.ref_id
+      CROSS JOIN refs r     ON r.id = v.ref_id
                      AND (r.resolved_symbol IS NULL${revisitWeak ? ` OR r.confidence < 0.90` : ``})
-      JOIN _sym bt    ON bt.id = v.target_symbol
-      JOIN scopes csc ON csc.symbol_id = bt.id
-      JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
+      CROSS JOIN _sym bt    ON bt.id = v.target_symbol
+      CROSS JOIN scopes csc ON csc.symbol_id = bt.id
+      CROSS JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
      GROUP BY v.ref_id
   `, 0.90);
 }

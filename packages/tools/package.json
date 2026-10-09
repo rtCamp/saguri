@@ -3,14 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
-    "@saguri/core": "workspace:*",
-    "@saguri/query": "workspace:*"
+    "@saguri/core": "*",
+    "@saguri/query": "*",
+    "@saguri/flow": "*"
   },
   "devDependencies": {
-    "@saguri/indexer": "workspace:*",
-    "@saguri/resolve": "workspace:*",
-    "@saguri/registry": "workspace:*"
+    "@saguri/indexer": "*",
+    "@saguri/resolve": "*",
+    "@saguri/registry": "*"
   }
 }

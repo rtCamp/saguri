@@ -1,4 +1,6 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { buildCommands, generateSkill } from '@saguri/tools';
+import { buildRegistry } from '@saguri/registry/packs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -9,7 +11,7 @@ import { join, resolve } from 'node:path';
  * the file at compile time, which is what makes `sgr skill install` work from
  * a bare binary on a machine that has never seen this source tree.
  */
-import SKILL_TEXT from '../../../skills/saguri/SKILL.md' with { type: 'text' };
+const SKILL_TEXT = generateSkill(buildCommands(buildRegistry()));
 
 export const SKILL: string = SKILL_TEXT;
 

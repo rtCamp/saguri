@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import type { GraphDb } from '@saguri/core';
 import * as q from '@saguri/query';
 import type { Registry } from '@saguri/registry';
@@ -171,16 +172,17 @@ export function handle(request: Request, api: ReturnType<typeof buildApi>): Resp
 
 export function serveViz(options: VizOptions): VizHandle {
   const api = buildApi(options.db, options.registry);
-  const server = Bun.serve({
-    port: options.port,
-    hostname: options.host ?? '127.0.0.1',
-    fetch: (request) => {
-      try {
-        return handle(request, api);
-      } catch (error) {
-        return json({ error: (error as Error).message }, 500);
-      }
-    },
+  const host = options.host ?? '127.0.0.1';
+  const server = createServer(async (request, reply) => {
+    try {
+      const response = handle(new Request(`http://${host}:${options.port}${request.url ?? '/'}`), api);
+      reply.writeHead(response.status, Object.fromEntries(response.headers));
+      reply.end(Buffer.from(await response.arrayBuffer()));
+    } catch (error) {
+      reply.writeHead(500, { 'content-type': 'application/json' });
+      reply.end(JSON.stringify({ error: (error as Error).message }));
+    }
   });
-  return { url: `http://${server.hostname}:${server.port}`, stop: () => server.stop(true) };
+  server.listen(options.port, host);
+  return { url: `http://${host}:${options.port}`, stop: () => { server.closeAllConnections(); server.close(); } };
 }

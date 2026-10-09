@@ -1,3 +1,4 @@
+import { parseDoc } from '@saguri/parse';
 import type {
   ExtractInput,
   ExtractResult,
@@ -312,7 +313,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input),
     ...inlineOf(node, input),
-    meta: arityOf(node),
+    meta: { ...arityOf(node), exported: documentable(node).type === 'export_statement' },
   });
 
   pushReturnTypeRef(node, ctx);
@@ -570,7 +571,11 @@ function arityOf(node: Node): { arity: { min: number; max: number | null } } | R
 function pushReturnTypeRef(node: Node, ctx: Context): void {
   const annotation = field(node, 'return_type');
   const inner = annotation?.namedChildren[0] ?? null;
-  if (!inner || inner.type !== 'type_identifier') return;
+  if (!inner || inner.type !== 'type_identifier') {
+    const type=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===ctx.scope)?.doc).returns[0]?.match(/^\{([A-Za-z_$][\w$]*)\}/)?.[1];
+    if(type&&!NON_NOMINAL_TYPES.has(type)){const pos=positionOf(node);ctx.refs.push({scopeLocalId:ctx.scope,name:type,receiver:null,role:'return-type',line:pos.lineStart,col:pos.colStart,off:pos.offStart});}
+    return;
+  }
   if (NON_NOMINAL_TYPES.has(inner.text)) return;
 
   const pos = positionOf(inner);
@@ -588,6 +593,7 @@ function pushReturnTypeRef(node: Node, ctx: Context): void {
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
+  const docs=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===scope)?.doc);
   const params = field(node, 'parameters')
     ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
   if (!params) return;
@@ -598,7 +604,7 @@ function bindParameters(node: Node, ctx: Context): void {
     const typeNode = field(param, 'type');
     const typeName = typeNode
       ? typeNode.namedChildren[0]?.text ?? typeNode.text.replace(/^:\s*/, '')
-      : null;
+      : docs.params.find((param)=>param.name===pattern.text)?.type ?? null;
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: pattern.text,
@@ -810,7 +816,7 @@ function push(
   extra: Record<string, unknown> = {},
 ): void {
   const pos = positionOf(node);
-  const call = node.parent;
+  const call = node.parent?.type === 'member_expression' ? node.parent.parent : node.parent;
   const args = argumentMeta(call).meta ?? {};
   // The call expression itself is what an assignment's right-hand side is, and
   // `push` is handed the callee -- so the offset compared here is the outer node's.
@@ -857,7 +863,8 @@ function argumentMeta(call: Node | null): { meta: Record<string, unknown> } | Re
     if (['arrow_function', 'function_expression', 'function'].includes(a.type)) {
       return { kind: 'closure', line: a.startPosition.row + 1 };
     }
-    return { kind: 'expr', value: a.text.slice(0, 120) };
+    if (a.type === 'object' || a.type === 'array') return argumentLiteral(a);
+    return { kind: 'expr', value: a.text.slice(0, 512) };
   });
 
   return { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } };
@@ -892,4 +899,17 @@ function signatureOf(node: Node, input: ExtractInput): { signature: string } | R
   const text = input.source.slice(node.startIndex, end).trim().replace(/\s+/g, ' ');
   if (text.length === 0 || text.length > 400) return {};
   return { signature: text };
+}
+
+function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
+  if (node.type === 'string') return {kind:'string',value:node.namedChildren.find((part)=>part.type==='string_fragment')?.text??''};
+  if (node.type === 'number') return {kind:'int',value:Number(node.text)};
+  if (['arrow_function','function_expression','function'].includes(node.type)) return {kind:'closure',line:node.startPosition.row+1};
+  if (node.type === 'object' && depth < 8) {
+    const value: Record<string, unknown> = {};
+    for (const pair of node.namedChildren) {const key=field(pair,'key'),child=field(pair,'value');if(key&&child)value[key.text.replace(/^['"]|['"]$/g,'')]=argumentLiteral(child,depth+1);}
+    return {kind:'object',value};
+  }
+  if(node.type==='array'&&depth<8)return {kind:'array',value:node.namedChildren.map((child)=>argumentLiteral(child,depth+1))};
+  return {kind:'expr',value:node.text.slice(0,512)};
 }
