@@ -322,7 +322,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     // 38% of that repository's references live in six vendored bundles, and
     // every one of those names is a candidate the name rungs have to consider.
     // Recorded so it is visible in the index, never parsed.
-    if (isGenerated(path, source)) {
+    if (isGenerated(path, source) || classify(path) === 'generated') {
       prepared[slot] = { kind: 'generated', path, hash, size, mtime };
       tick();
       continue;

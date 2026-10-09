@@ -295,6 +295,7 @@ CREATE TABLE file_health (path TEXT PRIMARY KEY, syntax_errors INTEGER NOT NULL,
 `,
   },
   {version:9,name:'cluster-entry-membership',sql:`CREATE TABLE IF NOT EXISTS cluster_flows (cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,flow_id TEXT NOT NULL,PRIMARY KEY(cluster_id,flow_id));`},
+  {version:10,name:'source-aliases',sql:`CREATE TABLE aliases (alias TEXT NOT NULL,target TEXT NOT NULL,kind TEXT NOT NULL,meta TEXT NOT NULL,PRIMARY KEY(alias,kind));`},
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
+import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 
 const RULES: Record<string, [string, number, string]> = {
   get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'],
@@ -28,7 +29,7 @@ function callbackFromObject(arg: Literal | undefined, key: string, call: Call, f
   const match = text.match(new RegExp(`['"]?${key}['"]?\\s*(?:=>|:)\\s*([A-Za-z_][\\w:]*)`));
   return match ? facts.lookup(match[1]!,call.path) : null;
 }
-export function runWordPressFacts(db: GraphDb, root: string) {
+export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
   const names = [...Object.keys(RULES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch','wp_schedule_event','wp_schedule_single_event','add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
   const routes: {path:string;callback:string}[] = [];
@@ -82,9 +83,12 @@ export function runWordPressFacts(db: GraphDb, root: string) {
     }
   }
   for(const request of requests)for(const route of routes){if(request.path.split('?')[0]===route.path)facts.edge(request.owner,route.callback,'calls_route',0.95);}
+  db.db.run("DELETE FROM aliases WHERE kind='wordpress:build'");
+  runFrontendFacts(facts,root);
   for(const file of facts.files('*block.json')) {
-    try {const data=JSON.parse(readFileSync(join(root,file.path),'utf8'));if(typeof data.name!=='string')continue;const node=facts.entity('block',data.name,null,{...data,path:file.path});for(const key of ['editorScript','script','viewScript','viewScriptModule','style','viewStyle'])for(const handle of [data[key]].flat()){if(typeof handle==='string')facts.edge(node,facts.entity(key.toLowerCase().includes('style')?'style':'script',handle),'depends_on');}}catch(error){facts.notes.push(`${file.path}: ${(error as Error).message}`);}
+    try {const data=JSON.parse(readFileSync(join(root,file.path),'utf8'));if(typeof data.name!=='string')continue;const node=facts.entity('block',data.name,null,{...data,path:file.path});for(const key of ['editorScript','script','viewScript','viewScriptModule','style','viewStyle'])for(const handle of [data[key]].flat()){if(typeof handle==='string'&&!handle.startsWith('file:'))facts.edge(node,facts.entity(key.toLowerCase().includes('style')?'style':'script',handle),'depends_on');}}catch(error){facts.notes.push(`${file.path}: ${(error as Error).message}`);}
   }
+  runAssetAliases(facts,root);
   for(const file of facts.files('*theme.json')){try{facts.entity('theme',file.path,null,JSON.parse(readFileSync(join(root,file.path),'utf8')));}catch{facts.notes.push(`${file.path}: invalid JSON`);}}
   for(const file of facts.files('*.php')){const name=file.path.split('/').at(-1)!;if(/^(?:index|single|archive|page|home|front-page|search|404|category|taxonomy|author|date)(?:-[\w-]+)?\.php$/.test(name))facts.entity('template',name,null,{path:file.path,condition:'runtime query and active theme'});}
   for(const row of db.db.prepare("SELECT DISTINCT b.source_module FROM bindings b WHERE b.source_module LIKE '@wordpress/%'").all() as {source_module:string}[])facts.entity('script',`wp-${row.source_module.slice('@wordpress/'.length)}`);

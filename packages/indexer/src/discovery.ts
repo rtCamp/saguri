@@ -4,7 +4,7 @@ import { join, relative, sep } from 'node:path';
 
 /** Directories never worth walking, regardless of ignore files. */
 const ALWAYS_SKIP = new Set([
-  '.git', 'node_modules', 'vendor', 'dist', 'build', 'coverage',
+  '.git', 'node_modules', 'vendor', 'dist', 'coverage',
   '.next', '.cache', '.venv', 'venv', '__pycache__', '.saguri',
   // '.codegraph' is the pre-rename index dir: still skipped so a stale one
   // on disk is never walked as source.
@@ -49,6 +49,10 @@ export function discover(options: DiscoverOptions): Discovered {
   let truncated = false;
 
   for (const path of candidates) {
+    if(path.split('/').includes('build')) {
+      if(extra.some((re)=>re.test(path)))auxiliary.push(path);
+      continue;
+    }
     const dot = path.lastIndexOf('.');
     const claimed = dot >= 0 && extensions.has(path.slice(dot).toLowerCase());
 

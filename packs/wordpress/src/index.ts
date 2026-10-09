@@ -58,6 +58,8 @@ const provenance: readonly ProvenanceRule[] = [
     { pattern: 'wp-content/plugins/**', provenance: 'first_party' },
     { pattern: 'wp-content/themes/**', provenance: 'first_party' },
     { pattern: 'wp-content/mu-plugins/**', provenance: 'first_party' },
+    { pattern: '**/build/**', provenance: 'generated', why: 'wp-scripts build output aliases source files' },
+    { pattern: '**/*.asset.php', provenance: 'generated', why: 'asset dependency manifests are data' },
   ];
 
 export default definePack({
@@ -110,7 +112,7 @@ export default definePack({
     { id: 'filter', label: 'filter', shape: 'hexagon', description: 'A WordPress filter.' },
   ],
 
-  fileReaders: [{ id: 'wordpress:config', match: ['**/block.json', '**/theme.json', '**/*.asset.php'] }],
+  fileReaders: [{ id: 'wordpress:config', match: ['**/block.json', '**/theme.json', '**/*.asset.php', '**/*.html', '**/*.htm'] }],
   passes: [
     { id: 'wordpress:facts', run: ((context: {db:GraphDb;root:string}) => runWordPressFacts(context.db,context.root)) as never },
     {
