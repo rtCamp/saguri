@@ -15,7 +15,7 @@ Four principles hold everywhere:
 - **Code only, no LLM.** Every node and edge comes from source code, config files and git history. No LLM and no embeddings are used at index or query time.
 - **Trustworthy edges.** Every link carries a confidence. Ambiguity is labelled, never hidden.
 - **Deterministic.** Indexing the same code twice gives byte-identical output.
-- **Honest freshness.** `sgr status` never calls the index up to date while files have changed, failed to parse, or were indexed by an older parser.
+- **Honest freshness.** `sgr status` reads the last-index snapshot and checks commits since its recorded HEAD. `--verify` additionally hashes disk files and verifies the parser stamp; the default path does not detect uncommitted disk edits.
 
 ## Architecture
 
@@ -223,7 +223,7 @@ A symbol's summary is the doc comment its author wrote. If there is no doc comme
 
 ## Execution clusters
 
-saguri groups code in two ways. **Flow families** gather code paths that do the same kind of work, wherever they live: "where else do we do this?". **Communities** gather symbols that call each other heavily and touch the same entities: "what are the parts of this codebase?". Both are computed, deterministic and incremental.
+saguri groups code in two ways. **Flow families** gather code paths that do the same kind of work, wherever they live: "where else do we do this?". **Communities** gather symbols that call each other heavily and touch the same entities: "what are the parts of this codebase?". Both are computed and deterministic. Flows reuse unaffected reachability; clustering rebuilds when requested.
 
 1. **Entry points** come from packs: hook listeners, REST callbacks, WP-CLI commands, cron events, shortcodes, block render callbacks, `wp_ajax_*` handlers, whitelisted methods, doc_events, scheduled jobs, patches, JS event handlers and exported entry functions.
 2. **Flows.** From each entry point, a forward trace over edges with confidence of at least 0.5, to depth 8. The trace is stored as `flow_steps`.
@@ -231,7 +231,7 @@ saguri groups code in two ways. **Flow families** gather code paths that do the 
 4. **Flow families.** MinHash (128 fixed-seed hashes) with LSH banding finds candidate pairs in near-linear time. Exact weighted Jaccard at or above a threshold confirms them, and connected pairs form a family.
 5. **Communities.** Louvain (`graphology-communities-louvain`) over the symbol graph, with edges weighted by kind and confidence. A seeded random generator and fixed insertion order make it deterministic. A post-pass splits any community that is internally disconnected.
 6. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `media import · dam asset · attachment meta`. They are tags, not summaries.
-7. **Stable IDs.** Each run matches new clusters to the previous run's by member overlap, so a cluster keeps its ID across runs.
+7. **Canonical IDs.** Hash sorted membership, kind and flow identity. Body-only edits retain IDs; membership changes may change IDs. IDs do not depend on prior indexes.
 
 `sgr flow --families` lists families with their member flows. `sgr flow <entry>` shows one flow.
 
@@ -308,7 +308,7 @@ About 32% of WordPress core's references name something with no definition in th
 
 ## Time complexity
 
-A cold index is linear in the source. An incremental index is linear in the change. Every query has a depth cap and a row or frontier cap, so its cost depends on the size of the answer, not the size of the repo.
+Parsing and relinking are incremental. Canonical publication copies and sorts the complete graph after each index; deletions currently force a full relink because cascading deletion removes dependency evidence. Every query has a depth cap and a row or frontier cap, so its cost depends on the size of the answer, not the size of the repo.
 
 Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E** edges, **W** parse workers, **h** scope-chain depth, **d** traversal depth, **b** out-degree, **k** a result or frontier cap, **Δ** the changed files plus their dependents. A SQLite index lookup costs O(log n).
 
@@ -327,7 +327,8 @@ Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E*
 | Flows | Forward BFS from each entry point, depth ≤ 8, visited set | O(EP · min(reach, k)) for EP entry points; only flows touching Δ when incremental |
 | Flow families | MinHash (128 hashes) + LSH bands + exact weighted Jaccard inside buckets | O(Fl · \|sig\| · 128 + Σ bucket²) for Fl flows, near-linear in practice |
 | Communities | Seeded Louvain + split of disconnected parts | About O(E) per pass over a few passes, roughly O(E log S) |
-| Stable cluster IDs | Overlap counts + greedy match by Jaccard | O(S + P log P) for P overlapping pairs |
+| Canonical cluster IDs | Hash sorted membership and flow identity | O(total membership bytes) |
+| Canonical publication | Sorted SQLite copy, remapped file/scope/reference IDs, VACUUM INTO | O(graph rows · log graph rows) |
 | FTS5 build | Inverted index | O(tokens) |
 
 ### Queries
@@ -341,7 +342,7 @@ Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E*
 | `trace`, `impact` | BFS with a visited set, depth and frontier caps, confidence product | O(min(reach, k) · log E) |
 | `path` | Bidirectional BFS with visited sets | O(b^(d/2) · log E), capped by k |
 | `flow` | Indexed lookup of stored flows and clusters | O(log n + k) |
-| `status` | Counts kept at index time | O(1) |
+| `status` | Cached counts plus git HEAD comparison; rev-list only after HEAD changes | Constant graph work; changed-HEAD work depends on commit history |
 
 ## Limits and blind spots
 
@@ -356,3 +357,9 @@ saguri states what it can't see; it never hides it. `sgr status` and the visuali
 | Flow-sensitive types | A stated type holds for its whole scope. `instanceof` and `isinstance` guards are the exception, and they narrow a block |
 | Undocumented code | No summary. Its edges still show what it does |
 | Known-name or plain-text lookups | Out of scope. The skill sends these to grep |
+
+## Canonical database publication
+
+Index completion builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. Export acknowledgements stay in `.saguri/exports.json`, including migrated legacy receipts. Neither sidecar participates in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work to the update path; the densest WordPress update gate remains open (see PLAN.md).
+
+The reference-scale table above preserves the old source and resolver-only denominators. Current measurements count auxiliary manifests separately and split generic resolver edges from new pack edges; see PLAN.md for checkout commits and differences.
