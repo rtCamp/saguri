@@ -1,0 +1,358 @@
+# How saguri works
+
+As of 2026-10-09. Describes saguri as designed; [PLAN.md](../PLAN.md) says how we get there.
+
+## Overview
+
+saguri (`sgr`) is rtCamp's code map: a symbol-level graph of source code for JavaScript, TypeScript, Python and PHP, with WordPress and Frappe built in. It runs on Node.js 24 and TypeScript, parses with Tree-sitter, and stores each project's graph in one SQLite file.
+
+Its main consumer is AI coding agents. A CLI plus a skill lets Claude Code, Codex or any shell-capable agent ask structural questions instead of grepping: who calls this, what is the full call stack, what handles this hook, what breaks if I change it. Developers can use the same commands and an optional local visualizer.
+
+saguri works on one repository at a time.
+
+Four principles hold everywhere:
+
+- **Code only, no LLM.** Every node and edge comes from source code, config files and git history. No LLM and no embeddings are used at index or query time.
+- **Trustworthy edges.** Every link carries a confidence. Ambiguity is labelled, never hidden.
+- **Deterministic.** Indexing the same code twice gives byte-identical output.
+- **Honest freshness.** `sgr status` never calls the index up to date while files have changed, failed to parse, or were indexed by an older parser.
+
+## Architecture
+
+saguri is a stack of layers whose dependencies point one way, and CI enforces the direction. Language and framework knowledge lives only in packs, which are leaves.
+
+```mermaid
+flowchart TB
+  CLI["cli + skill (agents)<br/>brief, refs, trace, path, impact, hook,<br/>entity, flow, show, status; prompt hook"]
+  UI["ui (optional visualizer)<br/>impact, call path, hook flow, DocTypes,<br/>clusters, blind spots"]
+  Q["query: brief, refs, trace and path (visited-set BFS), impact, search, blind-spot accounting"]
+  F["flow: entry points, flows, flow families (MinHash), communities (seeded Louvain), stable cluster IDs"]
+  R["resolve: evidence ladder with confidence and abstention; hop linker for hooks, REST, frappe.call, cron"]
+  P["parse: Tree-sitter WASM in worker threads; scopes, symbols, bindings, refs, literals, doc comments"]
+  I["index: discover, secret scan, content hash, parse cache, incremental relink"]
+  C["core: schema, migrations, stable symbol IDs"]
+  DB[(".saguri/graph.sqlite<br/>tables and FTS5 in one file")]
+  PK["packs: php, js-ts, python, wordpress, frappe, config"]
+  CLI --> Q
+  UI --> Q
+  Q --> F --> R --> P --> I --> C --> DB
+  PK -. plug into .-> P
+  PK -. plug into .-> R
+```
+
+| Layer | Responsibility |
+| --- | --- |
+| `core` | Schema, migrations, stable IDs. No language or framework knowledge |
+| `index` | File discovery, secret scan, hashing, a content-hash parse cache, incremental writes |
+| `parse` | Tree-sitter WASM grammars in `worker_threads`, per-file extraction, doc comment parsing |
+| `resolve` | Scope and binding tables, the SQL resolver, framework hop linking. No framework knowledge: hops come from packs |
+| `flow` | Entry points, flows, execution clusters |
+| `query` | Every read: brief, refs, trace, path, impact, search, blind-spot accounting |
+| `cli` | Subcommands, the embedded skill, the hook installer |
+| `ui` | Optional local visualizer over the same query functions |
+| `packs/` | php, js-ts, python, wordpress, frappe, config |
+
+**Stack:** Node.js 24, TypeScript (ESM), `web-tree-sitter` with vendored, version-pinned grammars, and SQLite (WAL, FTS5, recursive CTEs) as the only store.
+
+## Indexing pipeline
+
+`sgr index <repo>` runs nine steps. Steps 1 to 4 are per file, parallel and cached by content hash, so an unchanged file is never parsed again. Everything after step 4 touches only what changed.
+
+1. **Discover.** `git ls-files` plus `.gitignore`. Each file gets a provenance: `first_party`, `platform`, `third_party` or `generated`.
+2. **Secret scan.** Literals that look like credentials (known token prefixes, high-entropy strings) are replaced by a fingerprint before anything is stored. The file is flagged in `status`.
+3. **Hash and cache check.** The key is the file's content hash plus a version stamp of parser, grammars and extractors. A stamp mismatch forces a re-parse.
+4. **Parse and extract.** Tree-sitter in worker threads emits scopes, symbols, bindings, references, literal arguments, doc comments, signatures and small bodies.
+5. **Resolve.** The evidence ladder links each reference to a symbol with a confidence.
+6. **Framework passes and hop linking.** Packs add hooks, entities, `hooks.py`, DocTypes and config facts, and link dispatch hops: hook fire to listener, REST call to route callback, `frappe.call` to whitelisted method.
+7. **Flows.** Forward traces from every entry point.
+8. **Clusters.** Flow families and communities, with stable IDs.
+9. **Search index.** FTS5 index and unresolved-tier counts.
+
+**Incremental runs.** The `deps` table records which files each file's resolution relied on. A change re-resolves that file, its dependents, and any file whose unresolved names it now declares. A run that changed nothing skips resolve. An incremental run gives the same bytes as a fresh index.
+
+**Performance targets:** WordPress core (2,099 files, 666k LOC) indexed cold in under 40 s on a laptop, parsing in under 2 s with 8 workers, and a one-file edit relinking only its dependents.
+
+## Data model
+
+Nodes are **symbols** and named framework entities, never files. A file is only a container. Each repository has one SQLite file, `.saguri/graph.sqlite`.
+
+| Table | Holds |
+| --- | --- |
+| `files` | Path, language, content hash, provenance |
+| `scopes` | Namespace, class, function and block tree per file. Resolution walks it upward |
+| `symbols` | ID, kind, name, qname, line and offset range, signature, small inline body, doc fields and summary |
+| `bindings` | What a name means in a scope: import, `use`, alias, typed parameter |
+| `refs` | Every reference, resolved or not, with role, receiver and confidence |
+| `edges` | Source, target, type, confidence, `source` (static or runtime), optional `condition`, exact call sites |
+| `entities` | Hooks, post types, REST routes, DocTypes, options, meta keys, literals, packages ... |
+| `flows`, `flow_steps` | Entry point and its ordered trace |
+| `clusters`, `cluster_members` | Flow families and communities, with stable IDs |
+| `deps` | File to the files its resolution relied on |
+| `symbol_fts` | FTS5 over names, qnames, paths, doc summaries, signatures and literals |
+
+**Node kinds.** Code: function, method, class, interface, trait, enum, constant, property, module. WordPress: hook, post type, taxonomy, REST route, block, shortcode, CLI command, cron event, option, transient, meta key, script or style handle, capability, table. Frappe: DocType, field, whitelisted method, doc_event, scheduled job, patch, fixture. Literals: header name, API host. Config: package `name@version`, CI workflow, dependabot, phpunit, wp-env.
+
+**Edge kinds.** `calls`, `new`, `extends`, `implements`, `uses_trait`, `imports`, `registers`, `fires` and `listens` (with priority), `dispatches`, `reads` and `writes` (meta, options, tables, DocTypes), `calls_api`, `enqueues`, `depends_on`, `links_to` (DocType Link), `step_of`, `member_of`. The vocabulary is registered by packs, so a new kind needs no migration.
+
+**Every node carries** its path, line range and the file's content hash.
+
+**Stable IDs.** A symbol ID is `hash(lang + qname + ordinal)`, so it survives edits above the symbol, reformatting and moves within a file.
+
+## The graph, visually
+
+### Nodes hold what a thing is; edges hold how two things connect
+
+```mermaid
+flowchart LR
+  S["<b>Node: a code symbol</b><br/><i>Importer::import_asset</i><br/>id = hash(lang + qname + n)<br/>kind, name, qname, lang<br/>path + line range<br/>signature<br/>doc summary + @params<br/>small body, inlined<br/>provenance<br/>file content hash"]
+  H["<b>Node: another code symbol</b><br/><i>Http::fetch</i><br/>id = hash(lang + qname + n)<br/>kind: method, lang: php<br/>path + line range<br/>signature, doc summary<br/>provenance, content hash"]
+  S -- "calls" --> H
+  E["<b>Edge: a connection</b><br/>type: calls<br/>confidence: 0.90<br/>evidence: receiver type stated<br/>sites: importer.php:131, :144<br/>weight: 2 (called twice)<br/>source: static<br/>condition: none<br/>meta: none (not ambiguous)"]
+  S ~~~ E ~~~ H
+```
+
+Files are containers, not nodes. Nodes can also be framework entities: hooks, routes, options, meta keys, DocTypes and packages.
+
+### Every edge comes from something written in the code
+
+No guessing and no LLM: a reader matches the evidence, then writes the edge with its confidence.
+
+| What the code says | Who reads it | Edge created |
+| --- | --- | --- |
+| `$this->importer->import_asset()` | resolver | `calls` · 0.90 (receiver type stated) |
+| `\Acme\Util\slugify()` | resolver | `calls` · 1.00 (fully qualified) |
+| `use Acme\Importer; new Importer()` | resolver | `new` · 0.95 (import binding) |
+| `class A extends B` | resolver | `extends` |
+| `add_action('save_post', $cb, 20)` | WordPress pack | hook → `listens` (p20) → `$cb` |
+| `do_action('acme_imported')` | WordPress pack | function → `fires` → hook |
+| `update_post_meta($id, '_acme_id')` | WordPress pack | function → `writes` → meta key |
+| `apiFetch({ path: '/acme/v1/x' })` | hop linker | JS → `calls_route` → PHP callback |
+| `frappe.call('app.api.sync')` | hop linker | JS → `calls_method` → Python function |
+| `hooks.py`: `doc_events` | Frappe pack | DocType → `doc_event` → handler |
+| An entry point and what it reaches | flow layer | `step_of`, `member_of` (clusters) |
+
+Edges under 0.5 confidence are kept as labelled candidate lists and are not followed by default.
+
+### How the graph is built
+
+References become edges once resolved; packs add entities and hops. The rounded boxes are tables in `.saguri/graph.sqlite`.
+
+```mermaid
+flowchart LR
+  SRC["Source files<br/>PHP, JS/TS, Python, JSON config"] --> P["Parse (Tree-sitter)<br/>symbols, scopes, bindings, every ref"]
+  P --> R["Resolve<br/>each ref gets a target and a confidence"]
+  R --> ED(["edges<br/>type, confidence, call sites"])
+  P --> SY(["symbols<br/>nodes: code things, with doc summaries"])
+  R -. "no target" .-> U["Unresolved refs<br/>kept with a tier label, never guessed"]
+  SY -- "literal arguments" --> FP["Framework packs (WordPress, Frappe, config)<br/>add entities + hop edges: hooks, REST, frappe.call, cron"]
+  FP --> EN(["entities<br/>hooks, routes, options, DocTypes"])
+  FP --> ED
+```
+
+## Resolution
+
+Resolution links every reference to the symbol it means, using the strongest evidence the source states. It runs as SQL, one file's references at a time, so memory stays flat regardless of repo size. Each rung only touches rows still unresolved, so a stronger answer is never overwritten.
+
+| Confidence | Evidence |
+| --- | --- |
+| 1.00 | Qualified in source: `\Foo\bar()` |
+| 0.95 | A binding in the enclosing scope chain: `use`, `import`, parameter type, `self`. The import resolves to the file it names |
+| 0.92 | A declaration in the enclosing scope chain |
+| 0.90 | A receiver with a stated type: type hint, `@param`, `new`, property type, `@var`, `instanceof` guard, typed global |
+| 0.89 | A receiver that is a call, typed by its return type |
+| 0.88 / 0.86 | A member inherited from an ancestor |
+| 0.87 | A receiver that names a class outright (`Foo::bar()`) |
+| 0.80 / 0.70 | Declared in the same file (right kind / any kind) |
+| 0.60 / 0.45 | Globally unique name (right kind / any kind) |
+| 0.25 | Ambiguous: best candidate plus the full list in meta. Not treated as an answer |
+
+**It abstains when a guess would be wrong.** An import of another package is recorded as external. A receiver whose stated type lacks the member, a call on a runtime global (`Math`, `$`, `_`), a language builtin (`substr`, `len`) and a cross-language name match all stay unresolved instead of being guessed.
+
+**Tie-breaks and inference.** Argument count only breaks ties inside an ambiguous rung. Typed rungs run to a fixpoint (up to 4 rounds) so a fluent chain resolves one link per round. Inferred types live in a temp table and never in `bindings`, so every run gives byte-identical output. A name assigned two different types in one scope is treated as untyped.
+
+**Unresolved references are classified, not hidden.** Each one lands in a tier: language builtin, runtime or external, into a dependency, declared nowhere here, or unknown. Builtin lists are generated from the real PHP, Python and JS runtimes at development time and checked in.
+
+## Call stack linking
+
+A call stack is a chain of edges, each with its own confidence. saguri treats framework dispatch as a hop like any call, so a trace keeps going where grep loses the trail: at `do_action('x')`, at `apiFetch('/route')`, at `frappe.call('a.b.c')`.
+
+| From | Hop | To |
+| --- | --- | --- |
+| Direct call, `new`, static call | `calls` | The resolved symbol, at its ladder confidence |
+| `do_action('save_post')`, `apply_filters(...)` | `fires` to `listens` | Every registered callback, in priority order. Pattern names like `save_post_{$type}` match at reduced confidence |
+| JS `apiFetch({ path: '/acme/v1/x' })` | `calls_route` | The `register_rest_route` callback, across languages |
+| JS `frappe.call('app.api.sync')` | `calls_method` | The `@frappe.whitelist` function |
+| `doc.save()` on a known DocType | `doc_event` | `hooks.py` doc_events handlers and controller methods |
+| `wp_schedule_event(..., 'acme_sync')` | `schedules` | Listeners of that cron hook |
+| Call on an untyped receiver | candidate list | Shown labelled, not followed by default (confidence below 0.5) |
+
+**Commands.**
+
+- `sgr trace <symbol>` walks callees downward. `--up` walks callers upward to the entry points that reach the symbol.
+- `sgr path <a> <b>` returns the highest-confidence chain between two symbols.
+- Both use a breadth-first search with a visited set, depth and fan-out caps, and the product of hop confidences along each path. They stop at `platform` and `third_party` code and show it as a leaf.
+
+```
+$ sgr trace Rest_Controller::import --depth 3
+Rest_Controller::import            inc/rest/class-rest-controller.php:42
+└─ 0.97 calls      Importer::import_asset      inc/media/class-importer.php:118
+   ├─ 1.00 calls_api  host dam.example.com
+   ├─ 1.00 writes     meta _acme_asset_id
+   └─ 1.00 fires      acme_asset_imported
+      ├─ p10 0.95 Cache::purge_asset   inc/cache.php:77
+      └─ p20 0.95 Search::reindex_post inc/search.php:30
+```
+
+The output above is illustrative; names and paths are made up.
+
+## Doc comment summaries
+
+A symbol's summary is the doc comment its author wrote. If there is no doc comment, there is no summary, and saguri never generates one.
+
+| Language | Doc comment read | Fields stored |
+| --- | --- | --- |
+| PHP | PHPDoc `/** */` above functions, classes and properties, and WordPress hook docblocks above `do_action` / `apply_filters` | Summary, description, `@param`, `@return`, `@throws`, `@since`, `@deprecated`, `@see` |
+| JS / TS | JSDoc and TSDoc, including on `export const fn = () =>` and object-literal members | Summary, `@param`, `@returns`, `@throws`, `@deprecated`, `@example`, `@type` |
+| Python | The docstring of a module, class or function (Google, NumPy or reST style) | Summary, Args, Returns, Raises |
+| Frappe | `description` in DocType and field JSON | DocType and field summaries |
+
+- **Summary** is the comment's first sentence (up to about 140 characters), with tags and markup stripped.
+- **Drift flag.** When a comment's `@param` names don't match the signature, the symbol is flagged `doc_drift` so an agent knows the comment may be stale.
+- **Types feed resolution.** `@param`, `@var`, `@return` and `@type` give the resolver stated types.
+- **Searchable.** Summaries are in the FTS5 index, so `sgr brief "import images from the DAM"` matches the author's own words as well as identifiers.
+
+## Execution clusters
+
+saguri groups code in two ways. **Flow families** gather code paths that do the same kind of work, wherever they live: "where else do we do this?". **Communities** gather symbols that call each other heavily and touch the same entities: "what are the parts of this codebase?". Both are computed, deterministic and incremental.
+
+1. **Entry points** come from packs: hook listeners, REST callbacks, WP-CLI commands, cron events, shortcodes, block render callbacks, `wp_ajax_*` handlers, whitelisted methods, doc_events, scheduled jobs, patches, JS event handlers and exported entry functions.
+2. **Flows.** From each entry point, a forward trace over edges with confidence of at least 0.5, to depth 8. The trace is stored as `flow_steps`.
+3. **Execution signature.** Each flow becomes a set of features: the first-party symbols it reaches, its effects (`writes:meta:_acme_asset_id`, `fires:acme_*`, `calls_api:<host>`) and its entry kind. Effects weigh more than names, so two handlers in different plugins that both check a nonce and write the same meta still match.
+4. **Flow families.** MinHash (128 fixed-seed hashes) with LSH banding finds candidate pairs in near-linear time. Exact weighted Jaccard at or above a threshold confirms them, and connected pairs form a family.
+5. **Communities.** Louvain (`graphology-communities-louvain`) over the symbol graph, with edges weighted by kind and confidence. A seeded random generator and fixed insertion order make it deterministic. A post-pass splits any community that is internally disconnected.
+6. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `media import · dam asset · attachment meta`. They are tags, not summaries.
+7. **Stable IDs.** Each run matches new clusters to the previous run's by member overlap, so a cluster keeps its ID across runs.
+
+`sgr flow --families` lists families with their member flows. `sgr flow <entry>` shows one flow.
+
+## Language and framework packs
+
+All language and framework knowledge lives in `packs/`. Core, parse and resolve never name a framework, and a CI check fails the build if they do. Adding a pack touches only `packs/<name>/` plus one registry line. A pack can contribute grammars, config resolvers, readers for non-source files, node and edge kinds, entry points, hop rules and graph-to-graph passes.
+
+| Pack | What it understands |
+| --- | --- |
+| PHP | Namespaces, `use`, traits, anonymous classes, docblock types, Composer PSR-4 and classmap, a stub vs a real function of the same name |
+| JS / TS | ES modules and CommonJS, barrels followed to the declaring file, `tsconfig` path aliases, workspace packages via `package.json` exports, object-literal members, JSX elements as calls |
+| Python | Packages, relative imports, `__init__.py` roots, third-party imports as dependencies |
+| WordPress | Hooks (`add_action`, `add_filter`, `do_action`, `apply_filters` and variants, `remove_*`) with priority, all callback forms, and pattern names. Post types, taxonomies, REST routes with callbacks and permission callbacks, `block.json` blocks, shortcodes, WP-CLI commands, cron events, options, transients, meta keys, capabilities, script and style handles with dependencies, `$wpdb` tables, template hierarchy, `theme.json`. `@wordpress/*` imports, `apiFetch` paths, header names, API hosts, `serialize_block` |
+| Frappe | `hooks.py` read as data: doc_events (including `*`), scheduler events, `override_*`, `extend_doctype_class`, fixtures, permissions, `doctype_js`, website routes. DocType JSON with fields and Link, Table and Dynamic Link edges. Controllers by convention, `@frappe.whitelist` methods and their JS callers (`frappe.call`, `frm.call`), client scripts, patches, `frappe.db` and `frappe.qb` access, override chains across apps |
+| Config | CI workflows, dependabot, phpunit, wp-env, Composer and npm manifests, vendored plugins as `name@version` package nodes |
+
+Core WordPress hooks come from a bundled catalog generated from `johnbillion/wp-hooks`, so edges into core are typed without indexing WordPress itself.
+
+To extract literals (option names, meta keys, cron events, tables), the WordPress pack uses the same vocabularies as `php-scan`, implemented as AST matchers. The `php-scan` output runs in CI as a cross-check.
+
+## Agent interface
+
+Agents use saguri through the CLI: every command answers compact text, or JSON with `--json`. A skill teaches the agent which command answers which question, and a hook makes sure the agent actually uses it. The CLI has no MCP and no daemon, so it works in any harness that can run a shell command.
+
+| Command | Answers |
+| --- | --- |
+| `brief <task>` | Start here. A token-budgeted slice for the task: seed symbols with signatures, doc summaries and small bodies, one hop of callers and callees, and the hooks or entities the task names. With no task, a repo map under 1,500 tokens |
+| `refs <symbol> [--callers\|--callees]` | Who calls this, or what it calls, with exact `file:line` call sites and provenance |
+| `trace <symbol> [--up]`, `path <a> <b>` | Call stacks across calls and framework hops |
+| `impact <symbol>` | Blast radius of a change, ranked by distance and confidence |
+| `hook <name>` | Every handler and fire site of a WordPress hook or Frappe doc_event, in priority order |
+| `entity <name>` | Post type, DocType, REST route, block, shortcode or whitelisted method, with its defining code and consumers |
+| `flow [<entry>] [--families]` | Execution flows and the clusters they belong to |
+| `show <id>` | One symbol: signature, doc, body slice and line range |
+| `status` | Freshness, parse errors, blind-spot tiers, tool-use rate |
+
+**Output rules.** Results are grouped by file, with the path printed once and one line per symbol. Short stable IDs work in follow-up calls. Long tails become counts with a cursor (`+42 more`), and `--budget` caps tokens. Every response stays well under 10k tokens, and truncation is always explicit. `refs` and `trace` return only confidence 0.5 and above by default.
+
+**Skill and hook.** `sgr install` writes the skill to `.claude/skills/` and `.agents/`, adds a short block to `AGENTS.md` or `CLAUDE.md`, and for Claude Code adds a `UserPromptSubmit` nudge on structural-looking prompts. Each part can be skipped. Settings files are parsed, backed up and merged, never overwritten, and `sgr uninstall` removes only what was added. Help text and the skill are generated from the command definitions, so they can't drift.
+
+`sgr ui` serves an optional local visualizer: impact view, call path, hook flow, DocType relationships, clusters and blind spots. It always starts from a focus node and loads a capped neighbourhood, never the whole graph.
+
+## Quality and accuracy gates
+
+Accuracy is measured in CI, not asserted. On 200 hand-labelled reference sites in WordPress core, at the 0.5 confidence floor an agent acts on, the resolver scores **precision 100%, recall 100%, abstention 100%** (118 sites that must resolve, 82 that must abstain). Labels are read off the source, never off the resolver's output.
+
+| Confidence floor | Precision | Recall | False edges |
+| --- | --- | --- | --- |
+| 0.9 | 100% | 17.8% | 0 |
+| **0.5** | **100%** | **100%** | **0** |
+| 0.2 | 91.5% | 100% | 11 |
+
+The 0.2 row is why the ambiguous rung stays a labelled candidate list: counting it adds no correct answers and 11 wrong ones.
+
+**Gates in CI:**
+
+- 54 trap fixtures across PHP, JS, TS and Python: two classes with the same member, a stub and a real function of one name, a local assigned two types, a jQuery `find` that must not reach the only `find` in the tree.
+- Labelled samples per framework: WordPress at 100% precision, and Python, TypeScript and Frappe at 98% or better.
+- Labelled cross-boundary call paths (hooks, REST, `frappe.call`, doc_events).
+- Determinism: two runs, and incremental vs fresh, must be byte-identical. Cluster IDs must be stable across runs.
+- Pack isolation: core never names a framework.
+
+| Reference scale | WordPress core | Frappe | fastapi |
+| --- | --- | --- | --- |
+| Files | 2,099 | 2,455 | 1,133 |
+| Symbols | 29,796 | 42,827 | 6,817 |
+| References | 155,532 | 126,861 | 17,672 |
+| Edges | 56,412 | 47,005 | 4,347 |
+| Confidently resolved, of references with a definition in the repo | 85.7% | 44.1% | 61.2% |
+
+About 32% of WordPress core's references name something with no definition in the repo (`isset`, `substr`, `Math.round`), so the coverage row leaves them out. Frappe's lower figure reflects how dynamic its call sites are. These ratios track one repo over time and shouldn't be compared across repos.
+
+**Agent benchmark.** saguri claims lower cost per correct answer only where a controlled benchmark shows it. The benchmark has five arms: no tool, grep-only, saguri with the skill, saguri with skill and hook, and a competitor. Each task runs 5 times, results get paired confidence intervals, and lexical tasks where grep should win are published too.
+
+## Time complexity
+
+A cold index is linear in the source. An incremental index is linear in the change. Every query has a depth cap and a row or frontier cap, so its cost depends on the size of the answer, not the size of the repo.
+
+Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E** edges, **W** parse workers, **h** scope-chain depth, **d** traversal depth, **b** out-degree, **k** a result or frontier cap, **Δ** the changed files plus their dependents. A SQLite index lookup costs O(log n).
+
+### Indexing
+
+| Task | Algorithm | Time |
+| --- | --- | --- |
+| Discover | `git ls-files` + ignore filter | O(F) |
+| Secret scan | Regex rules + entropy check per literal | O(literal bytes · rules) |
+| Hash + cache check | Content-hash lookup in the parse cache | O(F log F) |
+| Parse + extract, incl. doc comments | Tree-sitter (linear in practice) + one AST walk | O(N / W) cold, O(NΔ / W) incremental |
+| Write rows | B-tree inserts | O((S + R) log S) |
+| Resolve | Evidence ladder: a constant number of rungs, each an indexed join per reference along the scope chain. Typed rungs repeat at most 4 rounds | O(R · h · log S) cold, O(RΔ · h · log S) incremental |
+| Hook and hop linking | Index fire and listen sites by literal key, then hash join. Pattern names are matched against concrete names | O(X log X) for X sites, plus O(P · H) for P patterns and H hook names |
+| Frappe pass | Read `hooks.py` and DocType JSON as data, resolve dotted paths | O(size of those files · log S) |
+| Flows | Forward BFS from each entry point, depth ≤ 8, visited set | O(EP · min(reach, k)) for EP entry points; only flows touching Δ when incremental |
+| Flow families | MinHash (128 hashes) + LSH bands + exact weighted Jaccard inside buckets | O(Fl · \|sig\| · 128 + Σ bucket²) for Fl flows, near-linear in practice |
+| Communities | Seeded Louvain + split of disconnected parts | About O(E) per pass over a few passes, roughly O(E log S) |
+| Stable cluster IDs | Overlap counts + greedy match by Jaccard | O(S + P log P) for P overlapping pairs |
+| FTS5 build | Inverted index | O(tokens) |
+
+### Queries
+
+| Command | Algorithm | Time |
+| --- | --- | --- |
+| `refs` | Indexed edge lookup on `(dst, type)` or `(src, type)` | O(log E + k) |
+| `hook`, `entity`, `show` | Indexed lookup | O(log n + k) |
+| `search` | FTS5 term lookup + rank | O(postings of the terms + k log k) |
+| `brief` | One search, one hop each way, hook and entity lookups per term | O(search + t · log n) for t terms |
+| `trace`, `impact` | BFS with a visited set, depth and frontier caps, confidence product | O(min(reach, k) · log E) |
+| `path` | Bidirectional BFS with visited sets | O(b^(d/2) · log E), capped by k |
+| `flow` | Indexed lookup of stored flows and clusters | O(log n + k) |
+| `status` | Counts kept at index time | O(1) |
+
+## Limits and blind spots
+
+saguri states what it can't see; it never hides it. `sgr status` and the visualizer's blind-spot view list each case by tier.
+
+| Case | How saguri handles it |
+| --- | --- |
+| Wiring stored in the database: active plugins, ACF or CPT UI post types, shortcodes inside `post_content`, Frappe Client Scripts, Server Scripts, Custom Fields, Property Setters, Workflows | Edges carry a `condition`, or the case is listed as a blind spot. Fixtures committed to the repo reduce it |
+| Fully dynamic names: `$fn()`, `do_action($var)`, `frappe.get_attr(name)`, dynamic DocType names, computed `require` paths, `spl_autoload_register` | Recorded as unresolved with candidates, never guessed |
+| A call on an untyped receiver | Labelled candidate list at confidence 0.25, not followed by default |
+| A class extending a dependency's class | Inherited members abstain, because the ancestor isn't in the index |
+| Flow-sensitive types | A stated type holds for its whole scope. `instanceof` and `isinstance` guards are the exception, and they narrow a block |
+| Undocumented code | No summary. Its edges still show what it does |
+| Known-name or plain-text lookups | Out of scope. The skill sends these to grep |
