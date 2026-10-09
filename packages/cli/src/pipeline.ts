@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync } from 'node:fs';
 import { join, matchesGlob } from 'node:path';
 import { GraphDb } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
@@ -7,6 +7,7 @@ import { acquireIndexLock } from '../../indexer/src/lock.ts';
 import { resolve } from '@saguri/resolve';
 import { status, confidenceSplit, unresolvedBreakdown, reindexSearch } from '@saguri/query';
 import { updateFlows, clusterGraph } from '@saguri/flow';
+import { gitHead } from '../../indexer/src/git.ts';
 
 export async function ingest(root:string,flags:ReadonlyMap<string,string|true>) {
   const release=acquireIndexLock(root);let db:GraphDb|null=null;
@@ -16,7 +17,7 @@ export async function ingest(root:string,flags:ReadonlyMap<string,string|true>) 
     db=GraphDb.open({root,local:true});const registry=buildRegistry();
     for(const kind of registry.edgeKinds()){if(kind.control)db.db.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)',[kind.id,kind.weight]);}
     if(flags.get('clusters-only')){
-      const clusters=clusterGraph(db);phase('clusters');writeStatus(db,root,registry);
+      const clusters=clusterGraph(db);phase('clusters');writeStatus(db,root,registry,false);
       return {status:'ok',mode:'clusters-only',stamp:db.getMeta('stamp'),clusters,timings,seconds:(performance.now()-started)/1000};
     }
     const report=await index({root,db,registry,full:flags.get('full')===true,parallel:flags.get('no-parallel')===true?false:flags.has('workers')?Number(flags.get('workers')):true});phase('discover_parse_write');
@@ -42,7 +43,9 @@ export async function ingest(root:string,flags:ReadonlyMap<string,string|true>) 
     return {...report,status:report.failed.length?'partial':'ok',resolution,unresolved,passes,flows,clusters,searchIndexed,timings,verification:snapshot.verification,seconds:(performance.now()-started)/1000};
   }finally{db?.close();release();}
 }
-function writeStatus(db:GraphDb,root:string,registry:ReturnType<typeof buildRegistry>) {
-  const snapshot={...status(db),references:confidenceSplit(db),unresolved:unresolvedBreakdown(db,registry.vocabularyByLanguage()),stamp:db.getMeta('stamp'),clusters_stale:db.getMeta('clusters_stale')==='true',flows_truncated:db.getMeta('flows_truncated')==='true',verification:JSON.parse(db.getMeta('verification')??'{}'),freshness:'snapshot at last index; use --verify to inspect disk changes'};
+function writeStatus(db:GraphDb,root:string,registry:ReturnType<typeof buildRegistry>,indexed=true) {
+  const previous=join(root,'.saguri','status.json');
+  const indexedHead=indexed?gitHead(root):existsSync(previous)?JSON.parse(readFileSync(previous,'utf8')).indexed_head??null:null;
+  const snapshot={...status(db),indexed_head:indexedHead,references:confidenceSplit(db),unresolved:unresolvedBreakdown(db,registry.vocabularyByLanguage()),stamp:db.getMeta('stamp'),clusters_stale:db.getMeta('clusters_stale')==='true',flows_truncated:db.getMeta('flows_truncated')==='true',verification:JSON.parse(db.getMeta('verification')??'{}'),freshness:'snapshot at last index; use --verify to inspect disk changes'};
   const directory=join(root,'.saguri');mkdirSync(directory,{recursive:true});const path=join(directory,'status.json');writeFileSync(`${path}.tmp`,JSON.stringify(snapshot));renameSync(`${path}.tmp`,path);return snapshot;
 }

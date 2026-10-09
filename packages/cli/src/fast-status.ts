@@ -1,5 +1,6 @@
 import { readFileSync, existsSync, appendFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { commitsSince } from '../../indexer/src/git.ts';
 
 export async function fastStatus(argv:readonly string[]):Promise<number> {
   const repoAt=argv.indexOf('--repo'), inline=argv.find((arg)=>arg.startsWith('--repo='));
@@ -7,6 +8,8 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
   const path=join(root,'.saguri','status.json');
   if(!existsSync(path)){process.stderr.write(`no index for ${root}; run sgr index ${root}\n`);return 1;}
   const result=JSON.parse(readFileSync(path,'utf8'));
+  Object.assign(result,commitsSince(root,result.indexed_head??null));
+  result.stale ||= result.commits_since_index !== 0 || result.history_diverged;
   const usagePath=join(root,'.saguri','usage.json');
   const usage=existsSync(usagePath)?JSON.parse(readFileSync(usagePath,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};
   result.usage={...usage,tool_use_rate:usage.structural_prompts?usage.tasks_with_tool/usage.structural_prompts:null};
@@ -22,6 +25,7 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
       for(const file of paths){try{if(old.get(file)!==fileContentHash(readFileSync(join(root,file),'utf8')))changed.push(file);}catch{changed.push(file);}old.delete(file);}
       changed.push(...old.keys());result.changed_files=changed.sort();result.stale ||=changed.length>0;
       result.stamp_mismatch=db.getMeta('stamp')!==versionStamp(registry.packs().flatMap((pack)=>pack.languages??[]));
+      result.stale ||= result.stamp_mismatch;
       result.freshness='verified against disk';
     }finally{db.close();}
   }
