@@ -1,4 +1,4 @@
-import { mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { GraphDb } from './db.ts';
 import { Database } from './sqlite.ts';
@@ -6,6 +6,13 @@ import { Database } from './sqlite.ts';
 /** Publish sorted rows; freshness and export receipts live outside the graph. */
 export function publishCanonical(db: GraphDb): void {
   if (db.info.path === ':memory:') return;
+  const legacy=db.db.prepare('SELECT cluster_id,fingerprint FROM export_fingerprints').all() as {cluster_id:string;fingerprint:string}[];
+  if(legacy.length){
+    const path=join(dirname(db.info.path),'exports.json');
+    const receipts:Record<string,string>=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{};
+    for(const row of legacy)receipts[row.cluster_id]??=row.fingerprint;
+    writeFileSync(`${path}.tmp`,JSON.stringify(receipts));renameSync(`${path}.tmp`,path);
+  }
   const directory = mkdtempSync(join(dirname(db.info.path), '.canonical-'));
   const target = GraphDb.open({ root: db.info.root, path: join(directory, 'work.sqlite') });
   const output = join(directory, 'graph.sqlite');
@@ -42,7 +49,7 @@ export function publishCanonical(db: GraphDb): void {
     const violations = target.db.prepare('PRAGMA foreign_key_check').all();
     if (violations.length) throw new Error(`Canonical graph has ${violations.length} foreign-key violations`);
     target.db.run('VACUUM INTO ?', [output]);
-  } finally { target.close(); }
+  } catch(error) { rmSync(directory,{recursive:true,force:true});throw error; } finally { target.close(); }
   const published=new Database(output);
   try { published.exec('PRAGMA journal_mode=WAL'); } finally { published.close(); }
   db.close();

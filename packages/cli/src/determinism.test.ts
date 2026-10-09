@@ -37,3 +37,14 @@ test('framework fixture bytes survive an edit and revert', async()=>{
     assert.ok(original.equals(graph()));
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('canonical upgrade retains legacy export receipts outside the graph', async()=>{
+  const root=mkdtempSync(join(tmpdir(),'saguri-receipt-'));
+  try {
+    writeFileSync(join(root,'a.js'),'export function f(){ return 1; }');
+    const flags=new Map<string,string|true>([['no-parallel',true]]);await ingest(root,flags);
+    let db=GraphDb.open({root});const clusters=exportClusters(db);
+    for(const cluster of clusters)db.db.run('INSERT INTO export_fingerprints VALUES(?,?)',[cluster.id,cluster.fingerprint]);db.close();
+    await ingest(root,flags);db=GraphDb.open({root});try{assert.deepEqual(exportClusters(db,true),[]);assert.deepEqual(db.db.prepare('SELECT * FROM export_fingerprints').all(),[]);}finally{db.close();}
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
