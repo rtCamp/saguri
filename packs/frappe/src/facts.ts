@@ -6,7 +6,7 @@ import { DottedPathResolver } from './hooks.ts';
 
 export function runFrappeFacts(db: GraphDb, root: string) {
   const facts = new Facts(db,'frappe'); const resolver=new DottedPathResolver(db);
-  const calls = facts.calls(['call','xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','from_','into','save','submit','insert','cancel','delete']);
+  const calls = facts.calls(['call','xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
   const documents=new Map<string,string>();
   const eventTargets=db.db.prepare("SELECT id,name FROM entities WHERE framework='frappe' AND kind='doc_event' ORDER BY name").all() as {id:string;name:string}[];
   for(const call of calls) {
@@ -18,7 +18,18 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       if(!method && typeof properties==='string')method=properties.match(/\bmethod\s*:\s*['"]([^'"]+)['"]/)?.[1]??null;
       if(method){const target=resolver.resolve(method);if(target && target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line});else facts.notes.push(`${call.path}:${call.line}: ${method} unresolved`);}
     }
-    if(receiver.startsWith('frappe')&&['get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','from_','into'].includes(call.name)){
+    if(receiver === 'frappe.qb' && call.name === 'DocType') {
+      const doctype = literal(call.args[0]);
+      if (doctype) { facts.entity('doctype',doctype); if(typeof call.meta.assigns==='string')documents.set(`${call.path}:${call.owner}:${call.meta.assigns}`,doctype); }
+      else facts.notes.push(`${call.path}:${call.line}: dynamic query DocType unresolved`);
+    }
+    if(receiver === 'frappe.qb' && ['from_','into','update'].includes(call.name)) {
+      const argument = call.args[0];
+      const name = literal(argument) ?? (argument?.kind === 'expr' ? documents.get(`${call.path}:${call.owner}:${argument.value}`) ?? String(argument.value).match(/^frappe\.qb\.DocType\((['"])([^'"]+)\1\)$/)?.[2] ?? null : null);
+      if(name)facts.edge(call.owner,facts.entity('doctype',name),call.name==='from_'?'reads':'writes',1,{path:call.path,line:call.line});
+      else facts.notes.push(`${call.path}:${call.line}: query DocType unresolved`);
+    }
+    if(['frappe','frappe.db'].includes(receiver)&&['get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc'].includes(call.name)){
       const doctype=literal(call.args[0]);if(doctype){const node=facts.entity('doctype',doctype);const writes=['set_value','delete_doc','new_doc','into'].includes(call.name);facts.edge(call.owner,node,writes?'writes':'reads',1,{path:call.path,line:call.line});
         if(['get_doc','new_doc'].includes(call.name)&&typeof call.meta.assigns==='string')documents.set(`${call.path}:${call.owner}:${call.meta.assigns}`,doctype);
       }
