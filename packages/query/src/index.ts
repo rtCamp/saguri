@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { trace, shortestPath } from './traversal.ts';
 export { trace, shortestPath } from './traversal.ts';
 import type { GraphDb } from '@saguri/core';
@@ -51,10 +53,12 @@ export interface Status {
 
 export function status(db: GraphDb): Status {
   const one = (sql: string) => db.db.query<{ c: number }, []>(sql).get()?.c ?? 0;
-  const indexedAt = db.getMeta('indexed_at');
-  const resolvedAt = db.getMeta('resolved_at');
+  const path=join(dirname(db.info.path),'status.json');
+  const snapshot=db.getMeta('indexed_at')==='0' && existsSync(path)?JSON.parse(readFileSync(path,'utf8')):null;
+  const indexedAt = snapshot?.indexedAt?.toString() ?? db.getMeta('indexed_at');
+  const resolvedAt = snapshot?.resolvedAt?.toString() ?? db.getMeta('resolved_at');
   return {
-    root: db.getMeta('root'),
+    root: db.getMeta('root') ?? db.info.root,
     indexedAt: indexedAt ? Number(indexedAt) : null,
     resolvedAt: resolvedAt ? Number(resolvedAt) : null,
     files: one(`SELECT count(*) c FROM files`),
