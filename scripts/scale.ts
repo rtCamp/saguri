@@ -1,13 +1,13 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 /**
  * Index a synthetic tree at several sizes and watch peak memory.
  *
- *   bun run scripts/scale.ts                     # 4k, 12k, 40k files
- *   bun run scripts/scale.ts --files 4000,40000
- *   bun run scripts/scale.ts --keep              # leave the tree on disk
- *   bun run scripts/scale.ts --files 3000 --phases   # which pass costs what
+ *   node scripts/scale.ts                     # 4k, 12k, 40k files
+ *   node scripts/scale.ts --files 4000,40000
+ *   node scripts/scale.ts --keep              # leave the tree on disk
+ *   node scripts/scale.ts --files 3000 --phases   # which pass costs what
  *
  * The whole argument for resolving in SQL rather than in a graph held in memory
  * is that peak RSS stays bounded as the repository grows. That is a claim about
@@ -147,37 +147,6 @@ function generate(fileCount: number): { root: string; lines: number } {
   return { root, lines };
 }
 
-/**
- * Peak RSS of a child, watched from the parent with `ps`.
- *
- * Two earlier attempts at this were wrong, in ways worth keeping written down.
- * Polling `process.memoryUsage.rss()` on a timer inside the measured process
- * reported memory *falling* as the tree grew -- 359 MB at 1,000 files down to
- * 117 MB at 9,000 -- because indexing and resolving are synchronous and the
- * event loop almost never ran the timer. Switching to `process.resourceUsage()`
- * fixed the sampling and introduced a unit bug: `maxRSS` came back in bytes on
- * some runs and kilobytes on others, so the same tree printed 345 MB once and
- * 0 MB the next time.
- *
- * An outside observer settles both. The parent is idle while the child works, so
- * its timer actually fires, and `ps -o rss=` is documented in kilobytes.
- */
-function watchProcess(pid: number): { peak: () => number; stop: () => void } {
-  let peakKb = 0;
-  const sample = () => {
-    try {
-      const out = spawnSync('ps', ['-o', 'rss=', '-p', String(pid)]).stdout.toString().trim();
-      const kb = Number(out);
-      if (Number.isFinite(kb) && kb > peakKb) peakKb = kb;
-    } catch {
-      // The child exited between the check and the sample; the peak still stands.
-    }
-  };
-  sample();
-  const timer = setInterval(sample, 100);
-  return { peak: () => peakKb * 1024, stop: () => clearInterval(timer) };
-}
-
 const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
 const num = (n: number) => n.toLocaleString('en-US');
 
@@ -249,6 +218,7 @@ async function measure(fileCount: number): Promise<Run> {
       resolved: one(`SELECT count(*) c FROM refs WHERE resolved_symbol IS NOT NULL`),
       indexSeconds,
       resolveSeconds,
+      peak: process.resourceUsage().maxRSS * 1024,
     };
     db.close();
     return run;
@@ -283,17 +253,15 @@ for (const fileCount of sizes) {
       cwd: process.cwd(),
     },
   );
-  const watch = watchProcess(child.pid!);
   let out = '';
   child.stdout!.on('data', (data) => { out += data; });
   const [code] = await once(child, 'exit');
-  watch.stop();
   process.stderr.write(`\r\x1b[K`);
   if (code !== 0) {
-    console.error(`  ${num(fileCount)} files: exited ${code}`);
-    continue;
+    throw new Error(`${num(fileCount)} files: child exited ${code}`);
   }
-  const run = { ...(JSON.parse(out.trim()) as Run), peak: watch.peak() };
+  const run = JSON.parse(out.trim()) as Run;
+  if(!run.peak || run.peak <= 0) throw new Error('child peak RSS measurement unavailable');
   runs.push(run);
   // Printed as each size lands: a sweep large enough to be worth running is
   // long enough that a table withheld until the end is a table nobody watches.
@@ -313,3 +281,5 @@ if (first && last && runs.length > 1 && first.lines > 0) {
   console.log(`  ${ratio(last.resolveSeconds, first.resolveSeconds).toFixed(1)}x to resolve`);
 }
 console.log('');
+
+if(args.includes('--json'))console.log(JSON.stringify({runs,code_ratio:first&&last?last.lines/first.lines:null,rss_ratio:first?.peak&&last?.peak?last.peak/first.peak:null}));
