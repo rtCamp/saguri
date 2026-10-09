@@ -90,6 +90,7 @@ export default definePack({
   provenanceForRoot: (root) => existsSync(join(root,'wp-includes','version.php')) ? provenance.map((rule) => ({...rule,provenance:rule.provenance==='platform'?'first_party':rule.provenance})) : provenance,
 
   edgeKinds: [
+    {id:'wp:matches',label:'matches',weight:7,control:true,color:'#d946ef',description:'Matches a dynamic hook pattern to a concrete hook.'},
     ...['calls_route','schedules'].map((id) => ({id:`wordpress:${id}`,label:id,weight:8,control:true,color:'#d946ef',description:id})),
     ...['reads','writes','checks','enqueues','depends_on','calls_api','registers','dispatches'].map((id) => ({id:`wordpress:${id}`,label:id,weight:4,control:id==='dispatches',color:'#0ea5e9',description:id})),
     { id: 'wp:fires', label: 'fires', weight: 7, control: true, color: '#e11d48',

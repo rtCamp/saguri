@@ -88,7 +88,7 @@ type Arg =
   | { kind: 'int'; value: number }
   | { kind: 'array'; value: string[] }
   | { kind: 'closure'; line: number }
-  | { kind: 'pattern'; prefix: string; raw: string }
+  | { kind: 'pattern'; prefix: string; segments?: string[]; raw: string }
   | { kind: 'expr'; value: string };
 
 interface RefRow {
@@ -208,6 +208,26 @@ export function runHookPass(db: GraphDb): HookPassResult {
     }
   }
 
+  const hooks = raw.prepare("SELECT id,kind,name,meta FROM entities WHERE framework='wordpress' AND kind IN ('action','filter') ORDER BY id").all() as {id:string;kind:string;name:string;meta:string}[];
+  for (const pattern of hooks.filter((item) => JSON.parse(item.meta).pattern)) {
+    const matcher = new RegExp('^' + pattern.name.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+    for (const concrete of hooks.filter((item) => !JSON.parse(item.meta).pattern && item.kind === pattern.kind && matcher.test(item.name))) {
+      for (const [from, to] of [[pattern.id, concrete.id], [concrete.id, pattern.id]]) {
+        const firing = raw.prepare("SELECT 1 FROM edges WHERE dst=? AND type='wp:fires' LIMIT 1").get(from!);
+        const listening = raw.prepare("SELECT 1 FROM edges WHERE src=? AND type='wp:dispatches' LIMIT 1").get(to!);
+        if (firing && listening) addEdge(from!, to!, 'wp:matches', 0.7, {pattern:pattern.name});
+      }
+    }
+  }
+  raw.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', ['wp:matches', 7]);
+  for (const row of rows) {
+    const stored = raw.prepare('SELECT meta FROM refs WHERE id=?').get(row.id) as {meta:string};
+    const meta = JSON.parse(stored.meta);
+    if (!meta.dynamic_hook) continue;
+    const kind = byFn.get(row.name)!.kind;
+    const candidates = hooks.filter((item) => item.kind === kind && !JSON.parse(item.meta).pattern).map((item) => item.id);
+    raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...meta, dynamic_hook:{...meta.dynamic_hook,candidates}}),row.id]);
+  }
   raw.exec(`DROP TABLE IF EXISTS _owner`);
   return result;
 }
@@ -244,11 +264,17 @@ function handleHook(
     hookName = nameArg.value;
     confidence = 1.0;
   } else if (nameArg.kind === 'pattern') {
-    hookName = `${nameArg.prefix}*`;
-    confidence = 0.5;
+    hookName = (nameArg.segments ?? [nameArg.prefix, '*']).join('').replace(/\*+/g, '*');
+    confidence = 1.0;
     isPattern = true;
   } else {
     result.notes.push(`${row.path}:${row.line} ${row.name}: hook name is not statically known`);
+    raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...JSON.parse(row.meta),dynamic_hook:{unresolved:true,expression:nameArg,candidates:[]}}),row.id]);
+    return;
+  }
+  if (isPattern && hookName === '*') {
+    result.notes.push(`${row.path}:${row.line} ${row.name}: hook name is not statically known`);
+    raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...JSON.parse(row.meta),dynamic_hook:{unresolved:true,expression:nameArg,candidates:[]}}),row.id]);
     return;
   }
 
@@ -270,6 +296,10 @@ function handleHook(
   if (!target) {
     result.notes.push(`${row.path}:${row.line} ${row.name}: callback not resolvable`);
     return;
+  }
+
+  if (hook.role === 'listens' && target.confidence >= 0.5 && !isPattern && /^wp_ajax_(?:nopriv_)?/.test(hookName)) {
+    raw.run('INSERT OR IGNORE INTO entry_points VALUES(?,?)', [target.id, hookName.startsWith('wp_ajax_nopriv_') ? 'wordpress:ajax_public' : 'wordpress:ajax']);
   }
 
   // The edge that makes the hook graph traversable: hook -> handler.

@@ -1119,7 +1119,7 @@ function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<st
       // one would invent a hook and attach handlers to it. Emit a pattern with
       // the static prefix instead, which is what M3 matches concrete fires on.
       const pattern = interpolatedPrefix(inner);
-      if (pattern !== null) return { kind: 'pattern', prefix: pattern, raw: inner.text.slice(0, 120) };
+      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: inner.namedChildren.map((part) => LITERAL_PARTS.includes(part.type) ? part.text : '*'), raw: inner.text.slice(0, 120) };
       if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
       if (inner.type === 'array_creation_expression') {
         // `[$this, 'method']` — the common WordPress callback shape.

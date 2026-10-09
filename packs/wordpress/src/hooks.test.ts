@@ -8,6 +8,7 @@ import { GraphDb } from '@saguri/core';
 import { index } from '@saguri/indexer';
 import { buildRegistry } from '@saguri/registry/packs';
 import { resolve } from '@saguri/resolve';
+import { lookup, shortestPath } from '@saguri/query';
 
 import { runHookPass } from './hooks.ts';
 
@@ -224,4 +225,34 @@ function setup() {
       .get();
     expect(row?.qname).toBe('setup');
   });
+});
+
+test('pattern segments link both fire directions and fully variable hooks retain candidates', async () => {
+  const { db } = await build({'p.php': `<?php
+function concrete_fire() { do_action('save_post_book_done'); }
+function pattern_fire($type) { do_action("publish_{$type}_done"); }
+function dynamic_fire($hook) { do_action($hook); }
+function handler() {}
+add_action("save_post_{$type}_done", 'handler');
+add_action('publish_book_done', 'handler');
+add_action('save_post_book_wrong', 'handler');
+`});
+  try {
+    expect(entity(db, 'action', 'save_post_*_done')).toBeTruthy();
+    const matches = db.db.prepare("SELECT a.name src,b.name dst,e.confidence FROM edges e JOIN entities a ON a.id=e.src JOIN entities b ON b.id=e.dst WHERE e.type='wp:matches' ORDER BY a.name").all() as {src:string;dst:string;confidence:number}[];
+    expect(matches.length).toBe(2);
+    expect(matches.every((edge) => edge.confidence >= 0.5 && edge.confidence < 1)).toBe(true);
+    expect(matches.some((edge) => edge.dst.includes('wrong'))).toBe(false);
+    for (const name of ['concrete_fire','pattern_fire']) expect(shortestPath(db,lookup(db,name)!,lookup(db,'handler')!)!.at(-1)!.confidence).toBeGreaterThanOrEqual(0.5);
+    const dynamic = db.db.prepare("SELECT meta FROM refs WHERE name='do_action' AND json_extract(meta,'$.dynamic_hook.unresolved')=1").get() as {meta:string};
+    expect(JSON.parse(dynamic.meta).dynamic_hook.candidates.length).toBe(3);
+  } finally { db.close(); }
+});
+
+test('authenticated and public AJAX callbacks are distinct entry kinds', async () => {
+  const { db } = await build({'p.php': `<?php function authenticated() {} function public_handler() {} add_action('wp_ajax_save', 'authenticated'); add_action('wp_ajax_nopriv_save', 'public_handler');`});
+  try {
+    const entries = db.db.prepare("SELECT s.name,e.kind FROM entry_points e JOIN symbols s ON s.id=e.symbol_id ORDER BY s.name").all();
+    expect(entries).toEqual([{name:'authenticated',kind:'wordpress:ajax'},{name:'public_handler',kind:'wordpress:ajax_public'}]);
+  } finally { db.close(); }
 });
