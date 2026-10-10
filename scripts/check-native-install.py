@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='saguri-native-install-') as scratch:
   result=subprocess.run([node,str(cli),*args,'--json'],cwd=source,env={**env,'SAGURI_CACHE_DIR':str(source/'.saguri/cache')},capture_output=True,text=True,check=True)
   return json.loads(result.stdout)
  doctor=command('doctor');assert all(c['ok'] for c in doctor['checks'])
- report=command('index',str(source),'--workers','4')
+ report=command('index',str(source),'--workers','4','--source-sha','d4545fb0bf13')
  assert report['discovered']==50 and report['parsed']==50 and not report['failed'] and not report['withSyntaxErrors'] and report['parseWorkers']==4
  with sqlite3.connect(source/'.saguri/graph.sqlite') as db:
   assert not db.execute('PRAGMA foreign_key_check').fetchall()
@@ -34,5 +34,17 @@ with tempfile.TemporaryDirectory(prefix='saguri-native-install-') as scratch:
  command('flow','--repo',str(source),'--export','--out','legacy-clusters.json')
  assert json.loads((source/'.saguri/legacy-clusters.json').read_text())==contents
  assert command('consumer','export','--repo',str(source),'--changed')['items']==[]
- result={'production_only_install':True,'isolated_compiled_cli':True,'doctor':True,'parseWorkers':report['parseWorkers'],'languages':languages,'parsed':report['parsed'],'clusters':clusters,'consumer_export_verified':True}
+ graph_bytes=(source/'.saguri/graph.sqlite').read_bytes()
+ selection=('consumer','export','--repo',str(source),'--version','2','--consumer','production-check','--min-members','1','--max-members','120')
+ destination=directory/'consumer-data/clusters.ndjson'
+ receipt=command(*selection,'--format','ndjson','--out',str(destination));assert receipt['acknowledged'] is False
+ records=[json.loads(line) for line in destination.read_text().splitlines()]
+ assert records[0]['source_sha']=='d4545fb0bf13' and records[0]['source_sha_verified'] is False
+ assert records[0]['saguri_ref']==json.loads((engine/'build-info.json').read_text())['ref']
+ assert records[-1]['type']=='complete' and any(r['type']=='cluster' for r in records)
+ assert any(r['type']=='cluster' for r in command(*selection,'--changed'))
+ command('consumer','ack',str(destination),'--repo',str(source),'--consumer','production-check')
+ assert not any(r['type']=='cluster' for r in command(*selection,'--changed'))
+ assert graph_bytes==(source/'.saguri/graph.sqlite').read_bytes()
+ result={'production_only_install':True,'isolated_compiled_cli':True,'doctor':True,'parseWorkers':report['parseWorkers'],'languages':languages,'parsed':report['parsed'],'clusters':clusters,'consumer_export_verified':True,'consumer_v2_delivery_verified':True}
  (OUT/'production-install.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))

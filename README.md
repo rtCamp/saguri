@@ -41,11 +41,15 @@ npm run sgr -- path syncInvoice sync_invoice --repo demos/frappe
 - `hook <name>`: firing sites and listeners.
 - `entity [--name value] [--kind value]`: framework and config facts.
 - `flow [symbol]`: stored execution flows.
-- `consumer export [--changed]`: Consumer cluster export; integration state stays outside the graph engine.
+- `consumer export --version 2 --consumer <name> [--changed]`: filtered, streamed Consumer snapshots with explicit acknowledgement.
+- `consumer ack <export-file> --consumer <name>`: acknowledge a durably processed snapshot.
+- `consumer grep <literal> [--include-data]`: bounded source literal discovery with enclosing symbols.
 - `show <symbol>`: signature, documentation and details; `--body` includes a small body.
 - `status [--verify]`: cached health and counts; `--verify` hashes disk files and checks the current stamp.
 
-Query commands accept `--repo`, `--json`, `--budget` (estimated tokens) and `--cursor`. Stable ID prefixes of at least six characters are accepted when unique. A cursor is invalid after its result changes. Use `consumer export --out clusters.json` to write the complete export inside `.saguri/` without the response cap. The legacy `flow --export` command routes to `consumer export`. Exported pages are acknowledged after emission; `--changed` compares fingerprints to those acknowledgements.
+Query commands accept `--repo`, `--json`, `--budget` (estimated tokens) and `--cursor`. Stable ID prefixes of at least six characters are accepted when unique. A cursor is invalid after its result changes. Version 2 Consumer exports stream complete JSON/NDJSON snapshots to stdout or arbitrary `--out` paths; use filters and `--max-members` to bound summary groups. They support consumer checkpoints, deletion manifests and full payload hashes. Legacy `consumer export` and `flow --export` retain emission acknowledgements and fingerprint comparison. See [the adapter contract](packages/consumer/README.md).
+
+Use checked-in `.saguri.json` provenance rules to distinguish installed plugins/themes from client code. WordPress inventory records names, versions, authors and directory units; `entity --kind plugin` and `entity --kind theme` expose it. `index --source-sha <sha>` records caller attribution for archives, and status/export distinguish that assertion from verified Git identity. See [ownership and source identity](docs/consumer-guide.md#ownership-and-source-identity).
 
 Indexes and caches default to `<repo>/.saguri/`. Set `SAGURI_CACHE_DIR` to share sanitized parse results. Index locking exits with code 73 if another indexer holds the repo lock. A crashed process may leave `index.lock`; verify that its recorded PID is no longer running before removing it.
 
@@ -59,7 +63,7 @@ The old command spellings remain available for compatibility. The UI milestone i
 
 Saguri owns parsing, resolution, framework/config facts, queries, stored flows, clustering, tags and fingerprints. `@saguri/engine` exposes the graph pipeline to code consumers, without importing Consumer. `@saguri/consumer` consumes its cluster tables and owns export serialization and receipts. The CLI loads that module for `sgr consumer export`; normal indexing and queries use the graph packages. Historical schema tables and canonical receipt migration remain for upgrade compatibility.
 
-Commit-pinned exports, rename/history mapping and downstream acknowledgement protocols remain future Consumer integration work. Docs, issues, relevance scoring and AI summaries are outside Saguri. See [the technical guide](docs/technical-guide.md#remaining-consumer-system) for the integration boundary.
+Rename/history mapping and resumable export cursors remain future work. Docs, issues, relevance scoring and AI summaries are outside Saguri. See [the technical guide](docs/technical-guide.md#remaining-consumer-system) for the integration boundary.
 
 ## Verification status
 

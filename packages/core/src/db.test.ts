@@ -4,6 +4,11 @@ import { expect } from '../../../scripts/test-assert.ts';
 import { GraphDb } from './db.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './schema.ts';
 import { entityId, fileContentHash, symbolId } from './ids.ts';
+import { Database } from './sqlite.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
 
 const open = () => GraphDb.open({ path: ':memory:', root: '/tmp/saguri-test' });
 
@@ -25,6 +30,25 @@ describe('schema', () => {
     db.migrate();
     expect(db.userVersion()).toBe(SCHEMA_VERSION);
     db.close();
+  });
+
+  test('migration 12 preserves v11 flows and diagnostic records cascade on deletion', () => {
+    const root=mkdtempSync(join(tmpdir(),'saguri-schema-'));
+    const path=join(root,'graph.sqlite');
+    const legacy=new Database(path);
+    try{
+      for(const migration of MIGRATIONS.filter((migration)=>migration.version<=11))legacy.exec(migration.sql);
+      legacy.exec('PRAGMA user_version = 11');
+      legacy.run("INSERT INTO flows VALUES('flow','entry','listener','fingerprint')");
+    }finally{legacy.close();}
+    const db=GraphDb.open({root,path});
+    try{
+      assert.equal(db.userVersion(),SCHEMA_VERSION);
+      assert.equal((db.db.prepare("SELECT fingerprint FROM flows WHERE id='flow'").get() as {fingerprint:string}).fingerprint,'fingerprint');
+      db.db.run("INSERT INTO flow_diagnostics VALUES('flow','{}')");
+      db.db.run("DELETE FROM flows WHERE id='flow'");
+      assert.equal((db.db.prepare('SELECT count(*) n FROM flow_diagnostics').get() as {n:number}).n,0);
+    }finally{db.close();rmSync(root,{recursive:true,force:true});}
   });
 
   test('every declared table exists', () => {

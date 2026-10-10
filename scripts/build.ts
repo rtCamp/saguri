@@ -22,3 +22,5 @@ const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
 manifest.bin = { sgr: './packages/cli/src/bin.js' };
 manifest.scripts = { sgr: 'node packages/cli/src/bin.js' };
 writeFileSync('dist/package.json', JSON.stringify(manifest, null, 2) + '\n');
+const ref = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' });
+writeFileSync('dist/build-info.json', JSON.stringify({ ref: ref.status === 0 ? ref.stdout.trim() : null }) + '\n');

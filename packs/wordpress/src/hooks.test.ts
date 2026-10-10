@@ -8,7 +8,7 @@ import { GraphDb } from '@saguri/core';
 import { index } from '@saguri/indexer';
 import { buildRegistry } from '@saguri/registry/packs';
 import { resolve } from '@saguri/resolve';
-import { lookup, shortestPath } from '@saguri/query';
+import { resolveHook, lookup, shortestPath } from '@saguri/query';
 
 import { runHookPass } from './hooks.ts';
 
@@ -255,4 +255,52 @@ test('authenticated and public AJAX callbacks are distinct entry kinds', async (
     const entries = db.db.prepare("SELECT s.name,e.kind FROM entry_points e JOIN symbols s ON s.id=e.symbol_id ORDER BY s.name").all();
     expect(entries).toEqual([{name:'authenticated',kind:'wordpress:ajax'},{name:'public_handler',kind:'wordpress:ajax_public'}]);
   } finally { db.close(); }
+});
+
+test('external callbacks retain names and registration coordinates without invented definitions', async () => {
+  const {db} = await build({'footer.php': `<?php
+add_filter('nav_menu_item_id', '__return_empty_string', 20);
+remove_filter('nav_menu_item_id', '__return_empty_string', 20);
+add_filter('nav_menu_item_id', 'client_missing_handler', 30);
+`});
+  const hook = resolveHook(db,'nav_menu_item_id')[0]!;
+  expect(hook.handlers.length).toBe(2);
+  expect(hook.handlers[0]!.qname).toBe('__return_empty_string');
+  expect(hook.handlers[0]!.resolution).toBe('external');
+  expect(hook.handlers[0]!.path).toBe(null);
+  expect(hook.handlers[0]!.id).toBe(null);
+  expect(hook.handlers[0]!.registration!.line).toBe(2);
+  expect(hook.handlers[0]!.scopePair!.kind).toBe('lexical_add_remove');
+  expect(hook.handlers[0]!.scopePair!.removal_site.line).toBe(3);
+  expect(hook.handlers[1]!.resolution).toBe('unresolved');
+  expect(hook.removals.length).toBe(1);
+  expect(hook.removals[0]!.callback_name).toBe('__return_empty_string');
+});
+test('removal-only callbacks create neither a dispatch nor AJAX entry', async () => {
+  const {db} = await build({'plugin.php': `<?php
+function removed_callback() {}
+remove_action('wp_ajax_removed', 'removed_callback');
+`});
+  const hook = resolveHook(db,'wp_ajax_removed')[0]!;
+  expect(hook.handlers.length).toBe(0);
+  expect(hook.removals.length).toBe(1);
+  expect((db.db.prepare('SELECT count(*) c FROM entry_points').get() as {c:number}).c).toBe(0);
+});
+
+test('repeated callback priorities and both nested hook caps remain explicit', async () => {
+  const {db}=await build({'plugin.php': `<?php
+function callback() {}
+add_action('multiple','callback',10);
+add_action('multiple','callback',20);
+function fire_one() { do_action('multiple'); }
+function fire_two() { do_action('multiple'); }
+`});
+  const full=resolveHook(db,'multiple')[0]!;
+  expect(full.handlers.map(item=>item.priority)).toEqual([10,20]);
+  const bounded=resolveHook(db,'multiple',1)[0]!;
+  expect(bounded.handlersTotal).toBe(2);
+  expect(bounded.firedByTotal).toBe(2);
+  expect(bounded.handlers.length).toBe(1);
+  expect(bounded.firedBy.length).toBe(1);
+  expect(bounded.truncated).toBe(true);
 });

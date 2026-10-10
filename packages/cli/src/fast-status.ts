@@ -18,6 +18,7 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
     const { GraphDb,fileContentHash }=await import('@saguri/core');
     const { buildRegistry }=await import('@saguri/registry/packs');
     const { versionStamp }=await import('../../indexer/src/cache.ts');
+    const { provenanceSignature }=await import('../../indexer/src/provenance.ts');
     const registry=buildRegistry(),db=GraphDb.open({root,local:true,readonly:true});
     try{
       const old=new Map((db.db.prepare('SELECT path,content_hash FROM files').all() as {path:string;content_hash:string}[]).map((row)=>[row.path,row.content_hash]));
@@ -26,6 +27,8 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
       changed.push(...old.keys());result.changed_files=changed.sort();result.stale ||=changed.length>0;
       result.stamp_mismatch=db.getMeta('stamp')!==versionStamp(registry.packs().flatMap((pack)=>pack.languages??[]));
       result.stale ||= result.stamp_mismatch;
+      result.provenance_mismatch=db.getMeta('provenance_signature')!==provenanceSignature(root,registry);
+      result.stale ||=result.provenance_mismatch;
       result.freshness='verified against disk';
     }finally{db.close();}
   }

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { trace, shortestPath } from './traversal.ts';
 export { trace, shortestPath } from './traversal.ts';
+export type { TraceCap, TraceDiagnostics, TraceResult, TraceNode } from './traversal.ts';
 export { sourceExcerpt } from './source.ts';
 import type { GraphDb } from '@saguri/core';
 
@@ -109,6 +110,7 @@ export interface SearchHit {
   summary: string;
   docFields: string;
   docDrift: number;
+  provenance: string;
 }
 
 /**
@@ -119,7 +121,7 @@ export interface SearchHit {
  * back to OR only when AND finds nothing, so a long query still returns
  * something rather than an empty list.
  */
-export function search(db: GraphDb, query: string, limit?: number): Bounded<SearchHit> {
+export function search(db: GraphDb, query: string, limit?: number, options: {preferFirstParty?:boolean} = {}): Bounded<SearchHit> {
   const n = clamp(limit);
   const terms = query.match(/[\p{L}\p{N}_$]+/gu) ?? [];
   if (terms.length === 0) return { items: [], truncated: false, total: 0 };
@@ -129,13 +131,13 @@ export function search(db: GraphDb, query: string, limit?: number): Bounded<Sear
     try {
       return db.db
         .prepare(
-          `SELECT s.id, s.name, s.qname, s.kind, f.path, s.line_start AS line,
+          `SELECT s.id, s.name, s.qname, s.kind, f.path, f.provenance, s.line_start AS line,
                   s.signature, s.doc
              FROM symbol_fts x
              JOIN symbols s ON s.id = x.symbol_id
              JOIN files f   ON f.id = s.file_id
             WHERE symbol_fts MATCH ?
-            ORDER BY bm25(symbol_fts, 10.0, 8.0, 1.0, 2.0, 3.0)
+            ORDER BY ${options.preferFirstParty ? "CASE f.provenance WHEN 'first_party' THEN 0 ELSE 1 END," : ''} bm25(symbol_fts, 10.0, 8.0, 1.0, 2.0, 3.0)
             LIMIT ?`,
         )
         .all(expr, n + 1) as SearchHit[];
@@ -152,7 +154,7 @@ export function search(db: GraphDb, query: string, limit?: number): Bounded<Sear
   const names = [...new Set(terms.filter((term) => terms.length === 1 || term.includes('_') || /[a-z][A-Z]/.test(term)))].slice(0, 64);
   if (names.length) {
     const placeholders = names.map(() => '?').join(',');
-    const exact = db.db.prepare(`SELECT s.id, s.name, s.qname, s.kind, f.path, s.line_start AS line,
+    const exact = db.db.prepare(`SELECT s.id, s.name, s.qname, s.kind, f.path, f.provenance, s.line_start AS line,
       s.signature, s.doc FROM symbols s JOIN files f ON f.id=s.file_id
       WHERE s.kind != 'file' AND (s.name IN (${placeholders}) OR s.qname IN (${placeholders}))
       ORDER BY s.id LIMIT ?`).all(...names, ...names, n + 1) as SearchHit[];
@@ -183,6 +185,7 @@ export interface SymbolDetail {
   summary: string;
   docFields: string;
   docDrift: number;
+  provenance: string;
   /** Present for small declarations, saving a file read entirely. */
   inlineSource: string | null;
   callerCount: number;
@@ -192,7 +195,7 @@ export interface SymbolDetail {
 export function getSymbol(db: GraphDb, id: string): SymbolDetail | null {
   const row = db.db
     .prepare(
-      `SELECT s.id, s.name, s.qname, s.kind, s.lang, f.path,
+      `SELECT s.id, s.name, s.qname, s.kind, s.lang, f.path, f.provenance,
               s.line_start AS lineStart, s.line_end AS lineEnd,
               s.signature, s.doc, s.summary, s.doc_fields AS docFields, s.doc_drift AS docDrift, s.inline_source AS inlineSource,
               (SELECT count(*) FROM edges e WHERE e.dst = s.id AND e.type IN ('calls','constructs')) AS callerCount,
@@ -305,13 +308,28 @@ export const callees = (db: GraphDb, id: string, options: RelationOptions = {}) 
 
 // -------------------------------------------------------------------- hooks
 
+export interface HookRegistration {
+  callback: unknown;
+  callback_name: string;
+  target_id: string | null;
+  priority: number;
+  resolution: string;
+  external: boolean;
+  site: {path:string;line:number;col?:number;off?:number};
+  scope_pair?: {kind:'lexical_add_remove';removal_site:HookRegistration['site']};
+}
 export interface HookHandler {
-  id: string;
+  id: string | null;
   qname: string;
-  path: string;
-  line: number;
+  path: string | null;
+  line: number | null;
   priority: number;
   confidence: number;
+  external?: boolean;
+  resolution?: string;
+  callback?: unknown;
+  registration?: HookRegistration['site'];
+  scopePair?: HookRegistration['scope_pair'];
 }
 
 export interface HookInfo {
@@ -321,55 +339,54 @@ export interface HookInfo {
   pattern: boolean;
   firedBy: { qname: string; path: string; line: number }[];
   handlers: HookHandler[];
+  removals: HookRegistration[];
+  handlersTotal: number;
+  firedByTotal: number;
   truncated: boolean;
 }
 
-/**
- * Every handler of a hook, ordered by priority, plus every site that fires it.
- *
- * This is the query the project exists for. Framework-agnostic at this layer:
- * it reads the entity table, so Frappe doc_events answer the same call.
- */
+/** Resolved handlers and unresolved callback evidence, with separate registration sites. */
 export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo[] {
   const n = clamp(limit);
-  const entities = db.db
-    .prepare(`SELECT id, kind, framework, name, meta FROM entities WHERE name = ? OR name = ? || '*'`)
+  const entities = db.db.prepare(`SELECT id, kind, framework, name, meta FROM entities WHERE name = ? OR name = ? || '*'`)
     .all(name, name) as { id: string; kind: string; framework: string; name: string; meta: string }[];
-
   return entities.map((entity) => {
-    const handlers = db.db
-      .prepare(
-        `SELECT s.id, s.qname, f.path, s.line_start AS line,
-                COALESCE(json_extract(e.meta,'$.priority'), 10) AS priority, e.confidence
-           FROM edges e
-           JOIN symbols s ON s.id = e.dst
-           JOIN files f   ON f.id = s.file_id
-          WHERE e.src = ? AND e.type IN (SELECT kind FROM edge_roles WHERE role='dispatches')
-          ORDER BY priority, s.qname
-          LIMIT ?`,
-      )
-      .all(entity.id, n + 1) as HookHandler[];
-
-    const firedBy = db.db
-      .prepare(
-        `SELECT s.qname, f.path, json_extract(e.meta,'$.call_sites[0].line') AS line
-           FROM edges e
-           JOIN symbols s ON s.id = e.src
-           JOIN files f   ON f.id = s.file_id
-          WHERE e.dst = ? AND e.type IN (SELECT kind FROM edge_roles WHERE role='fires')
-          ORDER BY s.qname LIMIT ?`,
-      )
-      .all(entity.id, n) as { qname: string; path: string; line: number }[];
-
-    return {
-      name: entity.name,
-      kind: entity.kind,
-      framework: entity.framework,
-      pattern: JSON.parse(entity.meta || '{}').pattern === true,
-      firedBy,
-      handlers: handlers.slice(0, n),
-      truncated: handlers.length > n,
-    };
+    const handlers = db.db.prepare(`SELECT s.id,s.qname,f.path,s.line_start AS line,
+        COALESCE(json_extract(r.value,'$.priority'),json_extract(e.meta,'$.priority'),10) AS priority,e.confidence,e.meta,r.value AS registrationMeta
+      FROM edges e JOIN symbols s ON s.id=e.dst JOIN files f ON f.id=s.file_id
+      LEFT JOIN json_each(e.meta,'$.registrations') r
+      WHERE e.src=? AND e.type IN (SELECT kind FROM edge_roles WHERE role='dispatches')
+      ORDER BY priority,s.qname LIMIT ?`).all(entity.id,n+1) as (HookHandler & {meta:string;registrationMeta:string|null})[];
+    const resolvedTotal = (db.db.prepare(`SELECT count(*) c FROM edges e JOIN symbols s ON s.id=e.dst
+      LEFT JOIN json_each(e.meta,'$.registrations') r
+      WHERE e.src=? AND e.type IN (SELECT kind FROM edge_roles WHERE role='dispatches')`).get(entity.id) as {c:number}).c;
+    const result: HookHandler[] = handlers.map(({meta,registrationMeta,...handler}) => {
+      const data = JSON.parse(meta || '{}'), registration = registrationMeta ? JSON.parse(registrationMeta) : null;
+      return {...handler,external:false,resolution:'local',callback:registration?.callback,registration:registration?.site ?? data.call_sites?.[0],scopePair:registration?.scope_pair};
+    });
+    const registrations = db.db.prepare(`SELECT e.type,e.confidence,e.meta FROM edges e
+      WHERE e.dst=? AND e.type IN (SELECT kind FROM edge_roles WHERE role IN ('listens','removes'))
+      ORDER BY e.src,e.type`).all(entity.id) as {type:string;confidence:number;meta:string}[];
+    const removalKinds = new Set((db.db.prepare("SELECT kind FROM edge_roles WHERE role='removes'").all() as {kind:string}[]).map((row)=>row.kind));
+    const removals: HookRegistration[] = [];
+    let unresolvedTotal = 0;
+    for (const row of registrations) for (const registration of (JSON.parse(row.meta || '{}').registrations ?? []) as HookRegistration[]) {
+      if (removalKinds.has(row.type)) { removals.push(registration); continue; }
+      if (registration.target_id) continue;
+      unresolvedTotal++;
+      result.push({id:null,qname:registration.callback_name,path:null,line:null,priority:registration.priority,confidence:row.confidence,
+        external:registration.external,resolution:registration.resolution,callback:registration.callback,registration:registration.site,scopePair:registration.scope_pair});
+    }
+    result.sort((a,b)=>a.priority-b.priority || a.qname.localeCompare(b.qname));
+    const firedBy = db.db.prepare(`SELECT s.qname,f.path,json_extract(e.meta,'$.call_sites[0].line') AS line
+      FROM edges e JOIN symbols s ON s.id=e.src JOIN files f ON f.id=s.file_id
+      WHERE e.dst=? AND e.type IN (SELECT kind FROM edge_roles WHERE role='fires')
+      ORDER BY s.qname LIMIT ?`).all(entity.id,n+1) as {qname:string;path:string;line:number}[];
+    const firedByTotal = (db.db.prepare(`SELECT count(*) c FROM edges e JOIN symbols s ON s.id=e.src
+      WHERE e.dst=? AND e.type IN (SELECT kind FROM edge_roles WHERE role='fires')`).get(entity.id) as {c:number}).c;
+    return {name:entity.name,kind:entity.kind,framework:entity.framework,pattern:JSON.parse(entity.meta || '{}').pattern === true,
+      firedBy:firedBy.slice(0,n),handlers:result.slice(0,n),removals:removals.slice(0,n),handlersTotal:resolvedTotal+unresolvedTotal,firedByTotal,
+      truncated:resolvedTotal+unresolvedTotal>n || firedByTotal>n || removals.length>n};
   });
 }
 
@@ -379,6 +396,8 @@ export interface EntityHit {
   kind: string;
   name: string;
   definedBy: string | null;
+  /** Compact public facts selected by the framework pack, without manifest bodies. */
+  metadata?: Record<string,unknown>;
   path: string | null;
   line: number | null;
 }
@@ -399,14 +418,15 @@ export function findEntity(
   const rows = db.db
     .prepare(
       `SELECT en.id, en.framework, en.kind, en.name, en.defined_by AS definedBy,
-              json_extract(en.meta,'$.path') AS path, json_extract(en.meta,'$.line') AS line
+              COALESCE(json_extract(en.meta,'$.header_path'),json_extract(en.meta,'$.path')) AS path, json_extract(en.meta,'$.line') AS line,
+              json_extract(en.meta,'$.public_meta') AS publicMeta
          FROM entities en ${clause}
         ORDER BY en.kind, en.name LIMIT ?`,
     )
-    .all(...args, n + 1) as EntityHit[];
+    .all(...args, n + 1) as (EntityHit & {publicMeta:string|null})[];
 
   const total = db.db.prepare(`SELECT count(*) c FROM entities en ${clause}`).get(...args) as { c: number };
-  return bounded(rows, n, total.c);
+  return bounded(rows.map(({publicMeta,...row}) => publicMeta ? {...row,metadata:JSON.parse(publicMeta)} : row), n, total.c);
 }
 
 // ------------------------------------------------------------------- impact
@@ -469,7 +489,7 @@ export function contextPack(
   const budget = options.budget ?? 12_000;
   const limit = clamp(options.limit ?? 8);
 
-  const found = search(db, query, limit).items;
+  const found = search(db, query, limit, {preferFirstParty:true}).items;
   const words = query.match(/[\p{L}\p{N}_$]+/gu) ?? [];
   const identifiers = words.filter((word) => word.includes('_') || /[a-z][A-Z]/.test(word));
   const named = new Set(identifiers.length ? identifiers : [query.trim()]);

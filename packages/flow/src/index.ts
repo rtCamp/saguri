@@ -3,6 +3,7 @@ import Graph from 'graphology';
 import louvain from 'graphology-communities-louvain';
 import type { GraphDb } from '@saguri/core';
 import { trace } from '@saguri/query';
+import type { TraceCap, TraceDiagnostics } from '../../query/src/traversal.ts';
 
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 const rows=<T>(db:GraphDb,sql:string)=>db.db.prepare(sql).all() as T[];
@@ -10,6 +11,29 @@ interface ClusterSymbol {qname:string;content_hash:string;}
 interface Candidate {key:string;flows:string[];kind:string;members:string[];effects:string[];tags:string[];}
 function fingerprint(symbols:ReadonlyMap<string,ClusterSymbol>,members:readonly string[]):string {
   return hash([...members].sort().map((id)=>`${id}:${symbols.get(id)?.content_hash??''}`).join('\n'));
+}
+export interface FlowCompleteness {
+  flows:number;affected_entries:number;affected_flows:number;unknown_flows:number;complete:boolean;
+  reasons:{cap:TraceCap;limit:number;affected_entries:number;affected_flows:number;omitted_expansions:number}[];
+}
+/** Completeness of current persisted flows, including reused analysis. */
+export function flowCompleteness(db:GraphDb):FlowCompleteness {
+  const flows=rows<{id:string;entry_id:string;diagnostics:string|null}>(db,'SELECT f.id,f.entry_id,d.diagnostics FROM flows f LEFT JOIN flow_diagnostics d ON d.flow_id=f.id ORDER BY f.id');
+  const affected=new Set<string>(),entries=new Set<string>();let unknown=0;
+  const caps=new Map<string,{cap:TraceCap;limit:number;entries:Set<string>;flows:Set<string>;omitted:number}>();
+  for(const flow of flows){
+    if(!flow.diagnostics){unknown++;continue;}
+    const diagnostic=JSON.parse(flow.diagnostics) as TraceDiagnostics;
+    for(const cap of diagnostic.reasons){
+      affected.add(flow.id);entries.add(flow.entry_id);
+      const key=`${cap}:${diagnostic.caps[cap]}`;
+      const group=caps.get(key)??{cap,limit:diagnostic.caps[cap],entries:new Set<string>(),flows:new Set<string>(),omitted:0};
+      group.entries.add(flow.entry_id);group.flows.add(flow.id);group.omitted+=diagnostic.omitted[cap];caps.set(key,group);
+    }
+  }
+  const order=['depth','fanout','nodes'];
+  const reasons=[...caps.values()].sort((a,b)=>order.indexOf(a.cap)-order.indexOf(b.cap)||a.limit-b.limit).map((group)=>({cap:group.cap,limit:group.limit,affected_entries:group.entries.size,affected_flows:group.flows.size,omitted_expansions:group.omitted}));
+  return {flows:flows.length,affected_entries:entries.size,affected_flows:affected.size,unknown_flows:unknown,complete:affected.size===0&&unknown===0,reasons};
 }
 export function updateFlows(db:GraphDb, changedPaths?:readonly string[], changedNodes?:readonly string[]) {
   const changed=new Set<string>(changedNodes);
@@ -24,17 +48,20 @@ export function updateFlows(db:GraphDb, changedPaths?:readonly string[], changed
     for(const flow of rows<{id:string}>(db,'SELECT id FROM flows ORDER BY id'))if(!active.has(flow.id))db.db.run('DELETE FROM flows WHERE id=?',[flow.id]);
     for(const entry of entries){
       const id=hash(`${entry.kind}:${entry.symbol_id}`).slice(0,16);
-      const previous=db.db.prepare('SELECT id FROM flows WHERE id=?').get(id);
+      const previous=db.db.prepare('SELECT f.id FROM flows f JOIN flow_diagnostics d ON d.flow_id=f.id WHERE f.id=?').get(id);
       if(previous && changedPaths && !changed.has(entry.symbol_id) && !invalid.has(id))continue;
       const result=trace(db,entry.symbol_id,{depth:8,fanout:1000,limit:5000});
       db.db.run('DELETE FROM flows WHERE id=?',[id]);
       db.db.run('INSERT INTO flows VALUES(?,?,?,?)',[id,entry.symbol_id,entry.kind,hash(JSON.stringify(result.items.map((node)=>[node.id,node.confidence,node.depth])))]);
       for(const node of result.items)db.db.run('INSERT INTO flow_steps VALUES(?,?,?,?)',[id,node.id,node.depth,node.confidence]);
-      if(result.truncated)db.setMeta('flows_truncated','true');
+      db.db.run('INSERT INTO flow_diagnostics VALUES(?,?)',[id,JSON.stringify(result.diagnostics)]);
       recomputed++;
     }
+    const completeness=flowCompleteness(db);
+    db.setMeta('flows_truncated',String(completeness.affected_flows>0));
+    db.setMeta('flows_truncation',JSON.stringify(completeness));
   });
-  return {entries:entries.length,recomputed,flows:rows<{count:number}>(db,'SELECT count(*) count FROM flows')[0]!.count};
+  return {entries:entries.length,recomputed,completeness:flowCompleteness(db),flows:rows<{count:number}>(db,'SELECT count(*) count FROM flows')[0]!.count};
 }
 function signature(db:GraphDb,flow:string):Map<string,number> {
   const signature=new Map<string,number>();

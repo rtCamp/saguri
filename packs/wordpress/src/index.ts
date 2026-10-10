@@ -53,11 +53,6 @@ const provenance: readonly ProvenanceRule[] = [
     { pattern: 'wp-includes/js/twemoji*', provenance: 'third_party' },
     { pattern: 'wp-includes/blocks/**', provenance: 'platform', why: "WordPress's own, despite the neighbours" },
 
-    // A site's own code. `wp-content/*/vendor` and `node_modules` are already
-    // third-party by the generic rules.
-    { pattern: 'wp-content/plugins/**', provenance: 'first_party' },
-    { pattern: 'wp-content/themes/**', provenance: 'first_party' },
-    { pattern: 'wp-content/mu-plugins/**', provenance: 'first_party' },
     { pattern: '**/build/**', provenance: 'generated', why: 'wp-scripts build output aliases source files' },
     { pattern: '**/*.asset.php', provenance: 'generated', why: 'asset dependency manifests are data' },
   ];
@@ -70,7 +65,7 @@ export default definePack({
   vocabulary: {
     framework: 'wordpress',
     label: 'WordPress',
-    entityKinds: ['post_type', 'taxonomy', 'rest_route', 'shortcode', 'block', 'cron_event'],
+    entityKinds: ['post_type', 'taxonomy', 'rest_route', 'shortcode', 'block', 'cron_event', 'plugin', 'theme'],
     hookExample: 'save_post',
     guidance:
       'WordPress actions and filters resolve to their handlers by priority, across plugin, theme and core boundaries.',
@@ -94,7 +89,7 @@ export default definePack({
   edgeKinds: [
     {id:'wp:matches',label:'matches',weight:7,control:true,color:'#d946ef',description:'Matches a dynamic hook pattern to a concrete hook.'},
     ...['calls_route','schedules'].map((id) => ({id:`wordpress:${id}`,label:id,weight:8,control:true,color:'#d946ef',description:id})),
-    ...['reads','writes','checks','enqueues','depends_on','calls_api','registers','dispatches'].map((id) => ({id:`wordpress:${id}`,label:id,weight:4,control:id==='dispatches',color:'#0ea5e9',description:id})),
+    ...['belongs_to','reads','writes','checks','enqueues','depends_on','calls_api','registers','dispatches'].map((id) => ({id:`wordpress:${id}`,label:id,weight:4,control:id==='dispatches',color:'#0ea5e9',description:id})),
     { id: 'wp:fires', label: 'fires', weight: 7, control: true, color: '#e11d48',
       description: 'Fires an action or filter.' },
     { id: 'wp:listens', label: 'listens', weight: 7, control: false, color: '#f59e0b',
@@ -112,7 +107,7 @@ export default definePack({
     { id: 'filter', label: 'filter', shape: 'hexagon', description: 'A WordPress filter.' },
   ],
 
-  fileReaders: [{ id: 'wordpress:config', match: ['**/block.json', '**/theme.json', '**/*.asset.php', '**/*.html', '**/*.htm'] }],
+  fileReaders: [{ id: 'wordpress:config', match: ['**/block.json', '**/theme.json', '**/style.css', '**/*.asset.php', '**/*.html', '**/*.htm'] }],
   passes: [
     { id: 'wordpress:facts', run: ((context: {db:GraphDb;root:string}) => runWordPressFacts(context.db,context.root)) as never },
     {

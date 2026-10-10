@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileContentHash } from '@saguri/core';
+import type { Registry } from '@saguri/registry';
 import type { Provenance, ProvenanceRule } from '@saguri/registry';
 
 /**
@@ -69,4 +73,33 @@ function globToRegExp(pattern: string): RegExp {
     .replace(/\u0000/g, '(?:.*/)?')
     .replace(/\u0001/g, '.*');
   return new RegExp(`^${body}$`);
+}
+
+/** Ordered rules from the checked-in ownership config, followed by caller overrides. */
+export function effectiveProvenanceRules(root: string, registry: Registry, overrides: readonly ProvenanceRule[] = []): readonly ProvenanceRule[] {
+  let config: unknown;
+  try { config = JSON.parse(readFileSync(join(root, '.saguri.json'), 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`.saguri.json: ${(error as Error).message}`); }
+  if (config !== undefined && (!config || typeof config !== 'object' || Array.isArray(config))) throw new Error('.saguri.json must contain an object');
+  const configured = (config as {provenance?: unknown} | undefined)?.provenance;
+  const rules = configured === undefined ? [] : configured;
+  const validate = (value: unknown): readonly ProvenanceRule[] => {
+    if (!Array.isArray(value)) throw new Error('provenance must be an ordered array of rules');
+    for (const rule of value) {
+      if (!rule || typeof rule.pattern !== 'string' || !rule.pattern || rule.pattern.startsWith('/') || rule.pattern.includes('\\') || rule.pattern.split('/').includes('..') ||
+          !['first_party', 'third_party', 'platform', 'generated'].includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string')) {
+        throw new Error('invalid provenance rule: expected a relative glob and a valid provenance');
+      }
+    }
+    return value;
+  };
+  return [...registry.provenanceRules(root), ...validate(rules), ...validate(overrides)];
+}
+export function provenanceSignature(root: string, registry: Registry, overrides: readonly ProvenanceRule[] = []): string {
+  return provenanceRulesSignature(effectiveProvenanceRules(root, registry, overrides));
+}
+
+/** Hash the already-read effective rules so a config edit cannot split classification and stamp. */
+export function provenanceRulesSignature(rules: readonly ProvenanceRule[]): string {
+  return fileContentHash(JSON.stringify([...GENERIC, ...rules]));
 }

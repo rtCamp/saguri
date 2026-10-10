@@ -2,9 +2,9 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileContentHash, type GraphDb } from '@saguri/core';
-import { discover, type IndexReport } from '@saguri/indexer';
+import { discover, provenanceSignature, type IndexReport } from '@saguri/indexer';
 import { versionStamp } from '../../indexer/src/cache.ts';
-import type { Registry } from '@saguri/registry';
+import type { Registry, ProvenanceRule } from '@saguri/registry';
 
 export function ingestionStamp(registry: Registry): { extraction: string; pipeline: string } {
   const languages = registry.packs().flatMap((pack) => pack.languages ?? []);
@@ -18,8 +18,9 @@ export function ingestionStamp(registry: Registry): { extraction: string; pipeli
 }
 
 /** Called under the index lock on a read-only connection, before any writes. */
-export function unchangedIndex(db: GraphDb, registry: Registry, stamp: ReturnType<typeof ingestionStamp>, clusters: boolean, canonical: boolean): IndexReport | null {
+export function unchangedIndex(db: GraphDb, registry: Registry, stamp: ReturnType<typeof ingestionStamp>, clusters: boolean, canonical: boolean, provenanceRules: readonly ProvenanceRule[] = []): IndexReport | null {
   const start = performance.now();
+  if (db.getMeta('provenance_signature') !== provenanceSignature(db.info.root, registry, provenanceRules)) return null;
   if (db.userVersion() !== db.info.schemaVersion || db.getMeta('ingest_complete') !== stamp.pipeline ||
       db.getMeta('stamp') !== stamp.extraction || db.getMeta('resolved_at') === null ||
       clusters && db.getMeta('clusters_stale') !== 'false') return null;
