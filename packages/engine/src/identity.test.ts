@@ -131,3 +131,20 @@ test('caller SHA inheritance requires unchanged provenance as well as content', 
     assert.equal(identity.source_sha,null);assert.equal(identity.provenance_signature,'second');
   }finally{db.close();}
 });
+
+test('non-UTF-8 indexed files still verify against committed blobs', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'saguri-source-latin1-'));
+  const git = (...args: string[]) => {
+    const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr); return result.stdout.trim();
+  };
+  try {
+    git('init'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+    writeFileSync(join(root, 'app.js'), Buffer.concat([Buffer.from('// caf'), Buffer.from([0xe9, 0xff]), Buffer.from('\nexport function start(){return 1;}\n')]));
+    git('add', 'app.js'); git('commit', '-m', 'fixture');
+    await indexGraph(root, { parallel: false });
+    const identity = snapshot(root).snapshot_identity;
+    assert.equal(identity.snapshot_verified, true);
+    assert.equal(identity.source_sha_verified, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

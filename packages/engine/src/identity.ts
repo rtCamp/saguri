@@ -51,10 +51,13 @@ export function indexedContentHash(db: GraphDb): string {
   return fileContentHash(JSON.stringify(db.db.prepare('SELECT path,content_hash FROM files ORDER BY path').all()));
 }
 
+/** The indexer hashes UTF-8 decoded text, so non-UTF-8 bytes must be decoded the same way (lossily) to match. */
+function indexedHash(bytes: Buffer): string { return fileContentHash(bytes.toString('utf8')); }
+
 export function verifyIndexedFiles(db: GraphDb): { verified: boolean; changed: string[] } {
   const changed: string[] = [];
   for (const row of db.db.prepare('SELECT path,content_hash FROM files ORDER BY path').all() as { path: string; content_hash: string }[]) {
-    try { if (fileContentHash(readFileSync(join(db.info.root, row.path))) !== row.content_hash) changed.push(row.path); }
+    try { if (indexedHash(readFileSync(join(db.info.root, row.path))) !== row.content_hash) changed.push(row.path); }
     catch { changed.push(row.path); }
   }
   return { verified: changed.length === 0, changed };
@@ -79,7 +82,7 @@ export function verifyGitIndexedBlobs(db: GraphDb, head: string): boolean {
     if (!committed) return false;
     try {
       const bytes = readFileSync(join(db.info.root, row.path));
-      if (fileContentHash(bytes) !== row.content_hash) return false;
+      if (indexedHash(bytes) !== row.content_hash) return false;
       const oid = createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
       if (oid !== committed) return false;
     } catch { return false; }
