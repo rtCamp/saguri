@@ -302,6 +302,12 @@ CREATE INDEX idx_refs_name ON refs(name);
 CREATE INDEX idx_refs_receiver ON refs(receiver);
 CREATE INDEX idx_bind_qname ON bindings(target_qname);
 `},
+  {version:12,name:'flow-diagnostics',sql:`
+CREATE TABLE flow_diagnostics (
+  flow_id TEXT PRIMARY KEY REFERENCES flows(id) ON DELETE CASCADE,
+  diagnostics TEXT NOT NULL
+) STRICT;
+`},
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

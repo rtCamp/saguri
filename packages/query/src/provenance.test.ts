@@ -75,3 +75,27 @@ describe('the boundary in an answer', () => {
     expect(own.total).toBe(1);
   });
 });
+
+test('brief prefers client evidence while lexical search and exact dependency names remain available', async () => {
+  const root=mkdtempSync(join(tmpdir(),'sgr-brief-owner-'));dirs.push(root);
+  mkdirSync(join(root,'src'),{recursive:true});mkdirSync(join(root,'assets/libs'),{recursive:true});
+  writeFileSync(join(root,'src/client.php'),`<?php
+/** Client integration handles salesforce submission plus custom form validation and project logic. */
+function client_send() {}
+`);
+  writeFileSync(join(root,'assets/libs/bundled.php'),`<?php
+/** Salesforce submission. */
+function salesforce_submission() {}
+`);
+  const db=GraphDb.open({path:':memory:',root});
+  try {
+    await index({root,db,registry:buildRegistry()});
+    const {reindexSearch,search,contextPack}=await import('./index.ts');reindexSearch(db);
+    const lexical=search(db,'salesforce submission',1).items[0]!;
+    expect(lexical.qname).toBe('salesforce_submission');expect(lexical.provenance).toBe('third_party');
+    const brief=contextPack(db,'salesforce submission',{limit:1});
+    expect(brief.symbols[0]!.qname).toBe('client_send');expect(brief.symbols[0]!.provenance).toBe('first_party');
+    const exact=contextPack(db,'salesforce_submission',{limit:1});
+    expect(exact.symbols[0]!.qname).toBe('salesforce_submission');expect(exact.symbols[0]!.provenance).toBe('third_party');
+  } finally {db.close();}
+});

@@ -11,14 +11,16 @@ const USAGE = `saguri ${VERSION} — an offline code graph
 usage: sgr <command> [options]
 
   index <repo>          update graph, flows and clusters
-  consumer export          export clusters for Consumer (--changed, --out)
+  consumer export          export clusters for Consumer (--version 2, --changed, --out)
+  consumer ack             acknowledge a persisted version-2 export
+  consumer grep            find literal text for Consumer with source coordinates
   install <repo>        install skill, marked instructions and prompt hook
   uninstall <repo>      remove owned installation additions
   skill                 print the generated agent skill
   doctor                verify runtime, database and packs
   version               print the version
 
-Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel --canonical
+Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel --canonical --source-sha <sha>
 Query options: --repo <path> --json | --compact --budget <tokens> --cursor <value> --body
 Status: --verify checks files on disk; default reads the last-index snapshot.
 Install: --no-skill --no-instructions --no-hook --pre-tool
@@ -45,6 +47,16 @@ export const VALUE_FLAGS = new Set([
   'workers',
   'cursor',
   'out',
+  'version',
+  'consumer',
+  'scope',
+  'min-members',
+  'unit',
+  'max-members',
+  'source-bytes',
+  'format',
+  'source-sha',
+  'repo-id',
   'fanout',
   'budget',
   'port',

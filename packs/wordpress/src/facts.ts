@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
+import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 
 const RULES: Record<string, [string, number, string]> = {
@@ -89,8 +90,9 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     try {const data=JSON.parse(readFileSync(join(root,file.path),'utf8'));if(typeof data.name!=='string')continue;const node=facts.entity('block',data.name,null,{...data,path:file.path});for(const key of ['editorScript','script','viewScript','viewScriptModule','style','viewStyle'])for(const handle of [data[key]].flat()){if(typeof handle==='string'&&!handle.startsWith('file:'))facts.edge(node,facts.entity(key.toLowerCase().includes('style')?'style':'script',handle),'depends_on');}}catch(error){facts.notes.push(`${file.path}: ${(error as Error).message}`);}
   }
   runAssetAliases(facts,root);
-  for(const file of facts.files('*theme.json')){try{facts.entity('theme',file.path,null,JSON.parse(readFileSync(join(root,file.path),'utf8')));}catch{facts.notes.push(`${file.path}: invalid JSON`);}}
+  for(const file of facts.files('*theme.json')){try{facts.entity('theme_config',file.path,null,JSON.parse(readFileSync(join(root,file.path),'utf8')));}catch{facts.notes.push(`${file.path}: invalid JSON`);}}
   for(const file of facts.files('*.php')){const name=file.path.split('/').at(-1)!;if(/^(?:index|single|archive|page|home|front-page|search|404|category|taxonomy|author|date)(?:-[\w-]+)?\.php$/.test(name))facts.entity('template',name,null,{path:file.path,condition:'runtime query and active theme'});}
   for(const row of db.db.prepare("SELECT DISTINCT b.source_module FROM bindings b WHERE b.source_module LIKE '@wordpress/%'").all() as {source_module:string}[])facts.entity('script',`wp-${row.source_module.slice('@wordpress/'.length)}`);
-  return {entities:facts.entities,edges:facts.edges,notes:facts.notes};
+  const inventory = runWordPressInventory(db,root);
+  return {entities:facts.entities+inventory.entities,edges:facts.edges+inventory.edges,notes:[...facts.notes,...inventory.notes]};
 }

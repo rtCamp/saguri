@@ -125,6 +125,7 @@ export function runHookPass(db: GraphDb): HookPassResult {
   raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:dispatches', 'dispatches']);
   raw.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', ['wp:dispatches', 8]);
   raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:listens', 'listens']);
+  raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:removes', 'removes']);
   const result: HookPassResult = { entities: 0, edges: 0, notes: [] };
 
   const byFn = new Map(HOOK_CALLS.map((h) => [h.fn, h]));
@@ -174,7 +175,8 @@ export function runHookPass(db: GraphDb): HookPassResult {
      VALUES (?, ?, ?, ?, 1.0, ?)
      ON CONFLICT(src, dst, type) DO UPDATE SET
        weight = weight + 1.0,
-       confidence = MAX(confidence, excluded.confidence)`,
+       confidence = MAX(confidence, excluded.confidence),
+       meta = excluded.meta`,
   );
 
   const seenEntities = new Set<string>();
@@ -190,6 +192,8 @@ export function runHookPass(db: GraphDb): HookPassResult {
     return id;
   };
   const addEdge = (src: string, dst: string, type: string, confidence: number, meta: Record<string, unknown>) => {
+    const previous = raw.prepare('SELECT meta FROM edges WHERE src=? AND dst=? AND type=?').get(src,dst,type) as {meta:string}|undefined;
+    if (previous) { const old = JSON.parse(previous.meta); meta = {...old,...meta,call_sites:[...(old.call_sites ?? []),...(meta.call_sites as unknown[] ?? [])],registrations:[...(old.registrations ?? []),...(meta.registrations as unknown[] ?? [])]}; }
     insertEdge.run(src, dst, type, confidence, JSON.stringify(meta));
     result.edges++;
   };
@@ -213,6 +217,27 @@ export function runHookPass(db: GraphDb): HookPassResult {
       handleHook(row, args, hook, owner, addEntity, addEdge, raw, result);
     } else if (entity) {
       handleEntity(row, args, entity, owner, addEntity, addEdge, result);
+    }
+  }
+
+  // A lexical add/remove pair is evidence of a temporary registration, not a
+  // claim that both calls execute on every runtime path.
+  for (const edge of raw.prepare("SELECT src,dst,meta FROM edges WHERE type='wp:listens'").all() as {src:string;dst:string;meta:string}[]) {
+    const removal = raw.prepare("SELECT meta FROM edges WHERE src=? AND dst=? AND type='wp:removes'").get(edge.src,edge.dst) as {meta:string}|undefined;
+    if (!removal) continue;
+    const removed = JSON.parse(removal.meta).registrations ?? [];
+    const meta = JSON.parse(edge.meta);
+    let changed = false;
+    for (const registration of meta.registrations ?? []) {
+      const pair = removed.find((item:any) => item.callback_name === registration.callback_name && item.priority === registration.priority && item.site.path === registration.site.path && item.site.off > registration.site.off);
+      if (pair) { registration.scope_pair = {kind:'lexical_add_remove',removal_site:pair.site}; changed = true; }
+    }
+    if (changed) {
+      raw.run("UPDATE edges SET meta=? WHERE src=? AND dst=? AND type='wp:listens'",[JSON.stringify(meta),edge.src,edge.dst]);
+      for (const registration of meta.registrations ?? []) if (registration.target_id && registration.scope_pair) {
+        const dispatched = raw.prepare("SELECT meta FROM edges WHERE src=? AND dst=? AND type='wp:dispatches'").get(edge.dst,registration.target_id) as {meta:string}|undefined;
+        if (dispatched) { const data=JSON.parse(dispatched.meta); for(const item of data.registrations ?? []) if(item.site.path===registration.site.path && item.site.off===registration.site.off)item.scope_pair=registration.scope_pair; raw.run("UPDATE edges SET meta=? WHERE src=? AND dst=? AND type='wp:dispatches'",[JSON.stringify(data),edge.dst,registration.target_id]); }
+      }
     }
   }
 
@@ -290,17 +315,21 @@ function handleHook(
   const site = { path: row.path, line: row.line, col: row.col, off: row.off };
 
   const edgeType = hook.role === 'fires' ? 'wp:fires' : hook.role === 'listens' ? 'wp:listens' : 'wp:removes';
-  addEdge(owner, entity, edgeType, confidence, { call_sites: [site] });
-
-  if (hook.callbackArg === undefined) return;
+  if (hook.callbackArg === undefined) { addEdge(owner,entity,edgeType,confidence,{call_sites:[site]}); return; }
 
   const callbackArg = args[hook.callbackArg];
-  if (!callbackArg) return;
+  if (!callbackArg) { addEdge(owner,entity,edgeType,confidence,{call_sites:[site]}); return; }
 
   const priority = hook.priorityArg !== undefined ? args[hook.priorityArg] : undefined;
   const priorityValue = priority?.kind === 'int' ? priority.value : 10;
 
   const target = resolveCallback(callbackArg, row, raw);
+  const callbackName = callbackArg.kind === 'string' ? callbackArg.value : callbackArg.kind === 'array' ? callbackArg.value.join('::') : callbackArg.kind === 'closure' ? '{closure}' : callbackArg.kind === 'expr' ? callbackArg.value : callbackArg.kind === 'pattern' ? callbackArg.raw : String(callbackArg.value);
+  const external = !target && callbackArg.kind === 'string';
+  const resolution = target ? 'local' : external && /^__return_(?:true|false|null|empty_array|empty_string|zero)$/.test(callbackName) ? 'external' : 'unresolved';
+  const registration = {callback:callbackArg,callback_name:callbackName,target_id:target?.id ?? null,priority:priorityValue,resolution,external,site};
+  addEdge(owner,entity,edgeType,confidence,{call_sites:[site],registrations:[registration]});
+  if (hook.role === 'removes') return;
   if (!target) {
     result.notes.push(`${row.path}:${row.line} ${row.name}: callback not resolvable`);
     return;
@@ -314,6 +343,7 @@ function handleHook(
   addEdge(entity, target.id, 'wp:dispatches', target.confidence * confidence, {
     priority: priorityValue,
     call_sites: [site],
+    registrations: [registration],
   });
 }
 

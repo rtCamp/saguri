@@ -1,5 +1,32 @@
 import { createHash } from 'node:crypto';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0,12);
+const isHook=(item:any)=>Array.isArray(item?.handlers)&&Array.isArray(item?.firedBy);
+
+function inventoryText(item:any):string {
+  if(!['plugin','theme'].includes(item.kind)||!item.metadata)return '';
+  const meta=item.metadata;
+  return ` version=${meta.version??'unknown'}${meta.provenance?' provenance='+meta.provenance:''}${meta.unit_path?' unit='+meta.unit_path:''}${meta.author?' author='+JSON.stringify(meta.author):''}`;
+}
+
+function hookText(item:any):string {
+  const lines=[`${item.framework?item.framework+' ':''}${item.kind} ${item.name}${item.id?' id='+String(item.id).slice(0,8):''}${item.pattern?' (pattern)':''}`];
+  const location=(record:any)=>record.path?`${record.path}:${record.line??record.lineStart??'?'}`:record.external?'external':'unresolved';
+  for(const field of ['handlers','firedBy','removals']){
+    if(!Array.isArray(item[field]))continue;
+    const records=item[field];const page=item.pages?.[field];
+    const label=field==='handlers'?'Handlers':field==='removals'?'Removals':'Fired by';
+    const total=item[field+'Total'];
+    lines.push(`${label}: ${records.length}${page?` shown, offset=${page.offset}, total=${page.total}${page.truncated?' (more on next page)':''}`:total!==undefined?` of ${total}`:''}`);
+    for(const record of records){
+      const name=record.qname??record.callback_name??record.callbackName??record.callback??record.name??'(unknown callback)';
+      const attributes=field==='handlers'?` priority=${record.priority??10}${record.confidence!==undefined?' confidence='+record.confidence:''}${record.resolution?' resolution='+record.resolution:''}`:'';
+      lines.push(`  ${location(record)} ${name}${record.id?' id='+String(record.id).slice(0,8):''}${attributes}`);
+      for(const site of record.registrations??(record.registration?[record.registration]:record.site?[record.site]:[]))lines.push(`    registered at ${site.path??'?'}:${site.line??'?'}${site.scoped?' (scoped)':''}`);
+    }
+  }
+  if(item.truncated)lines.push('Hook query truncated; increase --limit or refine the hook query.');
+  return lines.join('\n');
+}
 
 /** Repeated record keys and constant values appear once; row values stay intact. */
 function compactRecords(items:any[]):any {
@@ -54,10 +81,12 @@ function textResult(result:any, body:boolean):string {
     if(missing.length)text+=`\nBodies not stored: ${missing.join(',')}. Use sgr source <id> --find "term|term" or --tail.`;
     if(result.hooks?.length)text+='\nHooks: '+JSON.stringify(compactRecords(result.hooks));
     if(result.entities?.length)text+='\nEntities: '+JSON.stringify(compactRecords(result.entities));
+  }else if(items.every(isHook)) {
+    text=items.map(hookText).join('\n\n');
   }else {
     const groups=new Map<string,any[]>();
     for(const item of items){const path=item.path??'(graph)';groups.set(path,[...(groups.get(path)??[]),item]);}
-    text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
+    text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
   }
   if(result.error)text+='\n'+result.error;
   if(result.truncated)text+=`\n+more, cursor=${result.cursor??'narrow-query'}`;
@@ -80,10 +109,10 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
       const item=list[index];const next=Array.isArray(value)?{items:[...response,item],total:list.length}:{...value,[key!]:[...response,item]};
       // Export receipts cover the structured cluster, even when its text
       // summary is small. Preserve member paging before acknowledging it.
-      const size=Array.isArray(item?.members)||options.json?JSON.stringify(next).length:options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
+      const size=Array.isArray(item?.members)||options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
       if(Object.keys(parts).length||size>cap-256){
-        if(!response.length&&item&&Array.isArray(item.members)){
-          const page=nestedPage(item,parts,cap-512);
+        if(!response.length&&item&&(Array.isArray(item.members)||isHook(item))){
+          const page=nestedPage(item,parts,cap-320);
           if(page){response.push(page.page);if(page.complete){emitted.push(item);nextOffset=index+1;}else{nextOffset=index;nextParts=page.next;}}
         }
         break;
@@ -109,12 +138,13 @@ function nestedPage(item:any, positions:Record<string,number>, cap:number) {
     if(!Number.isInteger(offset)||offset<0||offset>item[field].length)throw new Error('invalid nested cursor');
     next[field]=offset;page[field]=[];page.pages[field]={offset,total:item[field].length,truncated:offset<item[field].length};
   }
-  if(JSON.stringify(page).length>cap)return null;
+  const size=()=>Math.max(JSON.stringify(page).length,isHook(page)?hookText(page).length:0);
+  if(size()>cap)return null;
   let added=0;
   for(const field of fields) {
     for(let index=next[field]!;index<item[field].length;index++) {
       page[field].push(item[field][index]);
-      if(JSON.stringify(page).length>cap){page[field].pop();break;}
+      if(size()>cap){page[field].pop();break;}
       next[field]=index+1;added++;
     }
     page.pages[field].truncated=next[field]!<item[field].length;

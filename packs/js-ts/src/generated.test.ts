@@ -16,7 +16,7 @@ test('generated documentation needs renderer evidence; ordinary docs code remain
   assert.ok(db.db.prepare("SELECT id FROM symbols WHERE name='custom'").get());
   assert.equal(db.db.prepare("SELECT id FROM symbols WHERE name='renderer'").get(),null);
   writeFileSync(join(root,'docs/index.html'),'Handwritten docs again');
-  report=await index({root,db,registry:buildRegistry()});assert.equal(report.parsed,2);assert.deepEqual(report.generated,[]);
+  report=await index({root,db,registry:buildRegistry()});assert.equal(report.parsed,1);assert.equal(report.unchanged,1);assert.deepEqual(report.generated,[]);
   assert.ok(db.db.prepare("SELECT id FROM symbols WHERE name='renderer'").get());
  }finally{db.close();rmSync(root,{recursive:true,force:true});}
 });

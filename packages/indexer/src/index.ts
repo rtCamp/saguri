@@ -6,15 +6,15 @@ import { setImmediate as yieldToWorkers } from 'node:timers/promises';
 
 import { type GraphDb, fileContentHash } from '@saguri/core';
 import { FileParser, ParserPool, type ParseOutcome } from '@saguri/parse';
-import type { Registry } from '@saguri/registry';
+import type { Registry, ProvenanceRule } from '@saguri/registry';
 
 import { discover, statFile } from './discovery.ts';
-import { provenanceClassifier, type Provenance } from './provenance.ts';
+import { provenanceClassifier, effectiveProvenanceRules, provenanceRulesSignature, type Provenance } from './provenance.ts';
 import { Writer, type WriteStats } from './writer.ts';
 import type { ResolutionChanges } from './impact.ts';
 
 export { discover, statFile } from './discovery.ts';
-export { provenanceClassifier } from './provenance.ts';
+export { provenanceClassifier, effectiveProvenanceRules, provenanceSignature } from './provenance.ts';
 export { Writer, type WriteStats } from './writer.ts';
 
 const POOL_WORKER_URL = new URL(import.meta.url.endsWith('.ts') ? './pool-worker.ts' : './pool-worker.js', import.meta.url);
@@ -35,6 +35,8 @@ export interface IndexOptions {
    * threaded behavior they always had unless they opt in.
    */
   parallel?: boolean | number;
+  /** Ordered ownership overrides, after checked-in .saguri.json rules. */
+  provenanceRules?: readonly ProvenanceRule[];
 }
 
 export interface IndexReport {
@@ -163,21 +165,21 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   // are the old code's. Comparing a signature of the extractors themselves is
   // what makes that impossible -- and reparsing WordPress core costs 3.5s, which
   // is not a price worth being wrong for.
-  const provenanceRules=registry.provenanceRules(root);
+  const provenanceRules=effectiveProvenanceRules(root, registry, options.provenanceRules);
   const classify = provenanceClassifier(provenanceRules);
-  const provenanceSignature=fileContentHash(JSON.stringify(provenanceRules));
+  const provenanceSignature=provenanceRulesSignature(provenanceRules);
   const signature = options.extractionStamp ?? versionStamp(languages);
   const cache = new ParseCache(root);
   const stamped = db.getMeta('extractor_signature');
   // A fresh index has nothing to invalidate, and saying "reparsed everything" on
   // a first run is noise rather than news.
   const extractorsChanged = stamped !== null && stamped !== signature;
-  const full = options.full === true || extractorsChanged ||
-    (db.getMeta('provenance_signature')!==null && db.getMeta('provenance_signature')!==provenanceSignature);
+  const ownershipChanged = db.getMeta('provenance_signature') !== provenanceSignature;
+  const full = options.full === true || extractorsChanged;
 
   const failedBefore = new Set<string>((JSON.parse(db.getMeta('verification') ?? '{}').failed ?? []).map((failure:{path:string}) => failure.path));
-  const unchangedPaths=new Set<string>();const dirtySources=new Map<string,{source:string;hash:string}>();
-  const dirtyPaths=found.paths.filter((path)=>{if(full||!previous.has(path)||failedBefore.has(path))return true;try{const source=readFileSync(join(root,path),'utf8'),hash=fileContentHash(source);if(previous.get(path)===hash){unchangedPaths.add(path);return false;}if(dirtySources.size<64&&source.length<2_000_000)dirtySources.set(path,{source,hash});return true;}catch{return true;}});
+  const unchangedPaths=new Set<string>();const ownershipTransitions=new Set<string>();const dirtySources=new Map<string,{source:string;hash:string}>();
+  const dirtyPaths=found.paths.filter((path)=>{if(full||!previous.has(path)||failedBefore.has(path))return true;try{if (ownershipChanged) { const old = db.db.prepare('SELECT provenance,lang FROM files WHERE path=?').get(path) as {provenance:string;lang:string|null}; if ((old.provenance === 'generated') !== (classify(path) === 'generated')) { ownershipTransitions.add(path); return true; } } const source=readFileSync(join(root,path),'utf8'),hash=fileContentHash(source);if(previous.get(path)===hash){unchangedPaths.add(path);return false;}if(dirtySources.size<64&&source.length<2_000_000)dirtySources.set(path,{source,hash});return true;}catch{return true;}});
   const dirtyCount=dirtyPaths.length;
   const sourcePaths=dirtyPaths.filter((path)=>classify(path)!=='generated'&&!/\.min\.[a-z]+$|[.-](bundle|packed|compiled)\.[a-z]+$/i.test(path));
   const languageIds=[...new Set(sourcePaths.map((path)=>registry.languageForPath(path)?.id).filter((id):id is string=>!!id))];
@@ -336,7 +338,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     }
 
     const hash = fileContentHash(source);
-    if (!full && !failedBefore.has(path) && previous.get(path) === hash) {
+    if (!full && !ownershipTransitions.has(path) && !failedBefore.has(path) && previous.get(path) === hash) {
       prepared[slot] = { kind: 'unchanged' };
       tick();
       continue;
@@ -453,6 +455,12 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       }
     }
 
+    if (ownershipChanged) for (const row of db.db.prepare('SELECT path,provenance FROM files').all() as {path:string;provenance:string}[]) {
+      const provenance = classify(row.path);
+      // Preserve content-based generated detection when ownership did not explicitly change it.
+      if (row.provenance === 'generated' && provenance !== 'generated') continue;
+      if (provenance !== row.provenance) { db.db.run('UPDATE files SET provenance=? WHERE path=?', [provenance,row.path]); if (!report.changedPaths.includes(row.path)) report.changedPaths.push(row.path); }
+    }
     db.setMeta('indexed_at', String(Date.now()));
     db.setMeta('root', root);
     db.setMeta('extractor_signature', signature);
