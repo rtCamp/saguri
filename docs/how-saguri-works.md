@@ -1,6 +1,6 @@
 # How saguri works
 
-As of 2026-10-09. Describes saguri as designed; [PLAN.md](../PLAN.md) says how we get there.
+As of 2026-10-10. Describes saguri as designed; [PLAN.md](../PLAN.md) says how we get there.
 
 ## Overview
 
@@ -14,7 +14,7 @@ Four principles hold everywhere:
 
 - **Code only, no LLM.** Every node and edge comes from source code, config files and git history. No LLM and no embeddings are used at index or query time.
 - **Trustworthy edges.** Every link carries a confidence. Ambiguity is labelled, never hidden.
-- **Deterministic.** Indexing the same code twice gives byte-identical output.
+- **Deterministic.** Logical graph answers are independent of indexing history. `index --canonical` also produces byte-identical database artifacts.
 - **Honest freshness.** `sgr status` reads the last-index snapshot and checks commits since its recorded HEAD. `--verify` additionally hashes disk files and verifies the parser stamp; the default path does not detect uncommitted disk edits.
 
 ## Architecture
@@ -28,7 +28,7 @@ flowchart TB
   Q["query: brief, refs, trace and path (visited-set BFS), impact, search, blind-spot accounting"]
   F["flow: entry points, flows, flow families (MinHash), communities (seeded Louvain), stable cluster IDs"]
   R["resolve: evidence ladder with confidence and abstention; hop linker for hooks, REST, frappe.call, cron"]
-  P["parse: Tree-sitter WASM in worker threads; scopes, symbols, bindings, refs, literals, doc comments"]
+  P["parse: native Tree-sitter in worker threads; scopes, symbols, bindings, refs, literals, doc comments"]
   I["index: discover, secret scan, content hash, parse cache, incremental relink"]
   C["core: schema, migrations, stable symbol IDs"]
   DB[(".saguri/graph.sqlite<br/>tables and FTS5 in one file")]
@@ -44,7 +44,7 @@ flowchart TB
 | --- | --- |
 | `core` | Schema, migrations, stable IDs. No language or framework knowledge |
 | `index` | File discovery, secret scan, hashing, a content-hash parse cache, incremental writes |
-| `parse` | Tree-sitter WASM grammars in `worker_threads`, per-file extraction, doc comment parsing |
+| `parse` | Pinned native Tree-sitter grammars in `worker_threads`, optional custom WASM grammars, per-file extraction, doc comment parsing |
 | `resolve` | Scope and binding tables, the SQL resolver, framework hop linking. No framework knowledge: hops come from packs |
 | `flow` | Entry points, flows, execution clusters |
 | `query` | Every read: brief, refs, trace, path, impact, search, blind-spot accounting |
@@ -52,7 +52,7 @@ flowchart TB
 | `ui` | Optional local visualizer over the same query functions |
 | `packs/` | php, js-ts, python, wordpress, frappe, config |
 
-**Stack:** Node.js 24, TypeScript (ESM), `web-tree-sitter` with vendored, version-pinned grammars, and SQLite (WAL, FTS5, recursive CTEs) as the only store.
+**Stack:** Node.js 24, TypeScript (ESM), pinned native Tree-sitter bindings for the built-in packs, and SQLite (WAL, FTS5, recursive CTEs) as the only store. Vendored `web-tree-sitter` grammars remain available for custom packs. The parse pool currently caps at four workers; small dirty batches use the main thread. See [the current frozen-baseline comparison](final-optimization.md) for the reason, measurements and install/platform limits.
 
 ## Indexing pipeline
 
@@ -166,9 +166,9 @@ Resolution links every reference to the symbol it means, using the strongest evi
 | 0.60 / 0.45 | Globally unique name (right kind / any kind) |
 | 0.25 | Ambiguous: best candidate plus the full list in meta. Not treated as an answer |
 
-**It abstains when a guess would be wrong.** An import of another package is recorded as external. A receiver whose stated type lacks the member, a call on a runtime global (`Math`, `$`, `_`), a language builtin (`substr`, `len`) and a cross-language name match all stay unresolved instead of being guessed.
+**It abstains when a guess would be wrong.** Bare function and type names in ES modules and Python modules do not become trusted cross-module links without import evidence. An import of another package is recorded as external. A receiver whose stated type lacks the member, a call on a runtime global (`Math`, `$`, `_`), a language builtin (`substr`, `len`) and a cross-language name match all stay unresolved instead of being guessed.
 
-**Tie-breaks and inference.** Argument count only breaks ties inside an ambiguous rung. Typed rungs run to a fixpoint (up to 4 rounds) so a fluent chain resolves one link per round. Inferred types live in a temp table and never in `bindings`, so every run gives byte-identical output. A name assigned two different types in one scope is treated as untyped.
+**Tie-breaks and inference.** Argument count only breaks ties inside an ambiguous rung. Typed rungs run to a fixpoint (up to 4 rounds) so a fluent chain resolves one link per round. Inferred types live in a temp table and never in `bindings`, so inference does not persist history-dependent binding state. A name assigned two different types in one scope is treated as untyped.
 
 **Unresolved references are classified, not hidden.** Each one lands in a tier: language builtin, runtime or external, into a dependency, declared nowhere here, or unknown. Builtin lists are generated from the real PHP, Python and JS runtimes at development time and checked in.
 
@@ -276,7 +276,7 @@ Agents use saguri through the CLI: every command answers compact text, or JSON w
 
 ## Quality and accuracy gates
 
-Accuracy is measured in CI, not asserted. On 200 hand-labelled reference sites in WordPress core, at the 0.5 confidence floor an agent acts on, the resolver scores **precision 100%, recall 100%, abstention 100%** (118 sites that must resolve, 82 that must abstain). Labels are read off the source, never off the resolver's output.
+The 200-site WordPress numbers below are historical measurements (118 positive sites and 82 abstentions). They are not verified for the current checkout: 90 labelled locations are absent. Current CI scores 54 corrected trap labels; the additional 23-site paired corpus and its limits are recorded in [optimization-results.md](optimization-results.md). Labels are read off source and intended semantics, never inferred from resolver output.
 
 | Confidence floor | Precision | Recall | False edges |
 | --- | --- | --- | --- |
@@ -286,12 +286,12 @@ Accuracy is measured in CI, not asserted. On 200 hand-labelled reference sites i
 
 The 0.2 row is why the ambiguous rung stays a labelled candidate list: counting it adds no correct answers and 11 wrong ones.
 
-**Gates in CI:**
+**Validation targets:**
 
 - 54 trap fixtures across PHP, JS, TS and Python: two classes with the same member, a stub and a real function of one name, a local assigned two types, a jQuery `find` that must not reach the only `find` in the tree.
 - Labelled samples per framework: WordPress at 100% precision, and Python, TypeScript and Frappe at 98% or better.
 - Labelled cross-boundary call paths (hooks, REST, `frappe.call`, doc_events).
-- Determinism: two runs, and incremental vs fresh, must be byte-identical. Cluster IDs must be stable across runs.
+- Determinism: logical answers agree across histories; canonical publication must be byte-identical across fresh and incremental builds. Cluster IDs must be stable across runs.
 - Pack isolation: core never names a framework.
 
 | Reference scale | WordPress core | Frappe | fastapi |
@@ -308,41 +308,44 @@ About 32% of WordPress core's references name something with no definition in th
 
 ## Time complexity
 
-Parsing and relinking are incremental. Canonical publication copies and sorts the complete graph after each index; deletions currently force a full relink because cascading deletion removes dependency evidence. Every query has a depth cap and a row or frontier cap, so its cost depends on the size of the answer, not the size of the repo.
+These are implementation cost models, not measured asymptotic guarantees. The [stage profile and complexity audit](build-stage-profile.md) records actual hotspots and query plans. Parsing and relinking are incremental, but discovery, shared resolver tables and cluster rebuilding still include whole-graph work. Mutable WAL storage is the default; explicit canonical publication copies and sorts the complete graph. Query output limits do not bound rows examined for sorting, counting or candidate matching. `path` has a depth limit but no node/frontier cap.
 
-Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E** edges, **W** parse workers, **h** scope-chain depth, **d** traversal depth, **b** out-degree, **k** a result or frontier cap, **Δ** the changed files plus their dependents. A SQLite index lookup costs O(log n).
+Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E** edges, **W** parse workers, **h** scope-chain depth (capped at 64), **d** traversal depth, **k** a result/frontier cap, **Δ** invalidated files plus dependents. An indexed lookup has a seek cost of O(log n), plus the cost of every matching row and any grouping/sorting. **M** denotes matching rows, not returned rows; **J** denotes materialized join rows; **A** denotes all written fact rows; **G** denotes graph rows. String/JSON byte costs are additional where relevant.
 
 ### Indexing
 
 | Task | Algorithm | Time |
 | --- | --- | --- |
-| Discover | `git ls-files` + ignore filter | O(F) |
-| Secret scan | Regex rules + entropy check per literal | O(literal bytes · rules) |
-| Hash + cache check | Content-hash lookup in the parse cache | O(F log F) |
-| Parse + extract, incl. doc comments | Tree-sitter (linear in practice) + one AST walk | O(N / W) cold, O(NΔ / W) incremental |
-| Write rows | B-tree inserts | O((S + R) log S) |
-| Resolve | Evidence ladder: a constant number of rungs, each an indexed join per reference along the scope chain. Typed rungs repeat at most 4 rounds | O(R · h · log S) cold, O(RΔ · h · log S) incremental |
-| Hook and hop linking | Index fire and listen sites by literal key, then hash join. Pattern names are matched against concrete names | O(X log X) for X sites, plus O(P · H) for P patterns and H hook names |
-| Frappe pass | Read `hooks.py` and DocType JSON as data, resolve dotted paths | O(size of those files · log S) |
-| Flows | Forward BFS from each entry point, depth ≤ 8, visited set | O(EP · min(reach, k)) for EP entry points; only flows touching Δ when incremental |
-| Flow families | MinHash (128 hashes) + LSH bands + exact weighted Jaccard inside buckets | O(Fl · \|sig\| · 128 + Σ bucket²) for Fl flows, near-linear in practice |
-| Communities | Seeded Louvain + split of disconnected parts | About O(E) per pass over a few passes, roughly O(E log S) |
-| Canonical cluster IDs | Hash sorted membership and flow identity | O(total membership bytes) |
+| Discover | Git listing or directory walk, filters, deterministic path sort | O(path bytes + F log F), plus configured pattern checks |
+| Secret scan | Full-text regex scans, literal entropy, sorted distinct secrets, replacement per secret | Scan/entropy work plus O(V · N + V log V) for V distinct detected secrets; replacement repeatedly scans text |
+| Hash + cache check | Source hashing, hashed filesystem cache key, JSON cache read/write | O(bytes hashed + cache payload bytes + F filesystem operations); no cache B-tree |
+| Parse + extract, incl. doc comments | Tree-sitter plus AST helpers, doc lookup and symbol-span hashing | Near-linear typical parsing work; helper scans and overlapping symbol spans add work. O(N/W) is an ideal latency model, not a guarantee; a completed batch overlaps one 64-file worker batch, but ordered batch barriers and one serial writer still limit latency |
+| Write rows | Indexed inserts/upserts of symbols, references, scopes, bindings and other facts | Roughly O(A log G + serialized bytes) cold; updates/deletes include affected rows and cascading work |
+| Resolve | Scope materialization, indexed candidate joins, grouping/window sorts and inference | Depends on scope rows, binding/candidate multiplicity J and temporary-index/sort work; not generally O(R h log S). Two inference phases each allow 4 rounds; binding/re-export work has separate 64-step bounds. Incremental builds also scan shared global tables |
+| Hook and hop linking | Indexed sites, scoped ownership, entity/edge upserts, pattern and dynamic-name matching | Includes O(X h) ownership rows, indexed writes, O(P · H) pattern checks and O(D · H) dynamic candidate materialization, plus string/JSON costs |
+| Frappe pass | Auxiliary/source-file scans, Python symbol maps, data parsing and dotted-path resolution | Includes O(F + S) setup, input bytes and output writes; L suffix fallback lookups can scan O(L · S) map entries |
+| Flows | Stored bounded BFS from each entry; incremental invalidation | Sum of trace costs and persisted steps over recomputed entries, plus whole-table bookkeeping scans even incrementally |
+| Flow families | 128-hash MinHash, LSH, weighted Jaccard, component grouping | O(128 · total signature bytes + bucket pair attempts + Σ unique-pair signature sizes), plus signature SQL and component grouping; buckets can be quadratic |
+| Communities | Seeded Louvain, sorted graph materialization and connectivity splitting | Depends on Louvain passes, graph sorting, connectivity work and membership sorting. Group accumulation now appends in amortized O(S); unused O(Fl · S) entry matching was removed. No general O(E log S) guarantee |
+| Canonical cluster IDs and fingerprints | Hash sorted membership/flow identity; shared symbol snapshot | One symbol snapshot shared with labels, membership sorting/bytes and map lookups per member. Membership changes change IDs; no overlap/Jaccard matching of previous clusters |
 | Canonical publication | Sorted SQLite copy, remapped file/scope/reference IDs, VACUUM INTO | O(graph rows · log graph rows) |
-| FTS5 build | Inverted index | O(tokens) |
+| FTS5 build | Inverted-index insertion plus symbol/file scan | Roughly input token bytes plus SQLite index maintenance; incremental deletes/inserts and final count have extra cost |
 
 ### Queries
 
 | Command | Algorithm | Time |
 | --- | --- | --- |
-| `refs` | Indexed edge lookup on `(dst, type)` or `(src, type)` | O(log E + k) |
-| `hook`, `entity`, `show` | Indexed lookup | O(log n + k) |
-| `search` | FTS5 term lookup + rank | O(postings of the terms + k log k) |
-| `brief` | One search, one hop each way, hook and entity lookups per term | O(search + t · log n) for t terms |
-| `trace`, `impact` | BFS with a visited set, depth and frontier caps, confidence product | O(min(reach, k) · log E) |
-| `path` | Bidirectional BFS with visited sets | O(b^(d/2) · log E), capped by k |
-| `flow` | Indexed lookup of stored flows and clusters | O(log n + k) |
-| `status` | Cached counts plus git HEAD comparison; rev-list only after HEAD changes | Constant graph work; changed-HEAD work depends on commit history |
+| `refs` | Indexed adjacency, symbol/file joins, ranking and exact count | Seek plus all matching adjacency M, joins and top-k sort work; returning k does not bound M |
+| `hook` | Name filter, indexed handler/fire adjacency and sorting | Name-only entity lookup scans the entity table with current indexes, plus matching adjacency and sorting |
+| `entity` | Substring filter, order and exact count | Leading-wildcard matching can scan all entities; optional framework/kind filters narrow it |
+| `show` | Symbol lookup plus caller/callee counts | O(log S + matching incident edges), before shared name lookup cost |
+| Shared name/short-ID lookup | Exact ID, then `substr(id,1,?)`, then qualified/name lookup | Exact ID uses the primary key; prefix scan can examine O(S) IDs even for an eventual name match |
+| `search` | FTS5 prefix MATCH, joined result ranking, AND then optional OR | Posting expansion, match joins and ranking of M matches; result cap does not cap postings/matches |
+| `brief` | Search, details, one-hop relations and per-term hook/entity lookup | Sum of those operations; per-term entity scans can add O(t · entity count) |
+| `trace`, `impact` | BFS with visited/depth/fanout/node caps and confidence products | At most k visited nodes, but each adjacency query can examine/sort the node's full matching degree; depends on examined edges, not only k |
+| `path` | Bidirectional BFS with visited sets and depth cap | Examined nodes/edges and indexed adjacency costs; no k cap, and b^(d/2) is only a balanced-search heuristic |
+| `flow` | Ordered list, entry filter, or complete cluster export | Limited ordered list is bounded; entry filter scans flows without an entry_id index; complete export grows with clusters, memberships and matching effects |
+| `status` | CLI snapshot plus git HEAD/history check | Constant graph work for ordinary CLI snapshot; `--verify` reads/hashes files. Query API `status(db)` counts graph rows and unresolved refs |
 
 ## Limits and blind spots
 
@@ -360,6 +363,8 @@ saguri states what it can't see; it never hides it. `sgr status` and the visuali
 
 ## Canonical database publication
 
-Index completion builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. Export acknowledgements stay in `.saguri/exports.json`, including migrated legacy receipts. Neither sidecar participates in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work to the update path; the densest WordPress update gate remains open (see PLAN.md).
+The default index updates its working SQLite database in place. A read-only preflight verifies source hashes, discovery, schema, pipeline stamps, previous completion and requested cluster state before skipping unchanged work. Declaration fingerprints exclude body hashes and coordinates, allowing body-only edits to avoid relinking unrelated callers. Changed names revisit successful, ambiguous and negative lookups; module/global binding changes conservatively relink the whole graph.
+
+`index --canonical` additionally builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. Export acknowledgements stay in `.saguri/exports.json`, including migrated legacy receipts. Neither sidecar participates in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work when requested. Mutable and canonical history tests compare the final canonical artifacts; [optimization results](optimization-results.md) record performance and limits.
 
 The reference-scale table above preserves the old source and resolver-only denominators. Current measurements count auxiliary manifests separately and split generic resolver edges from new pack edges; see PLAN.md for checkout commits and differences.

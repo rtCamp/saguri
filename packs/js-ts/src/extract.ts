@@ -91,6 +91,7 @@ export function extractJsTs(input: ExtractInput): ExtractResult {
     name: input.path.split('/').pop() ?? input.path,
     qname: input.path,
     opensScopeLocalId: fileScope,
+    meta: { module: input.root.namedChildren.some((node) => node.type === 'import_statement' || node.type === 'export_statement') },
     ...positionOf(input.root),
   });
 

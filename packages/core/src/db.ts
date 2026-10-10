@@ -52,6 +52,10 @@ export class GraphDb {
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = NORMAL');
       db.exec('PRAGMA busy_timeout = 5000');
+      // Resolver scratch tables are rebuilt for each run; avoid repeatedly
+      // spilling their indexed joins to temporary files. Bound the main pager.
+      db.exec('PRAGMA temp_store = MEMORY');
+      db.exec('PRAGMA cache_size = -32768');
     }
     db.exec('PRAGMA foreign_keys = ON');
 
@@ -109,6 +113,10 @@ export class GraphDb {
   /** Wrap work in a single immediate transaction. */
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
+  }
+
+  transactionAsync<T>(fn: () => Promise<T>): Promise<T> {
+    return this.db.transactionAsync(fn);
   }
 
   close(): void {

@@ -8,7 +8,7 @@ import { ingest } from '../packages/cli/src/pipeline.ts';
 
 const root=mkdtempSync(join(tmpdir(),'saguri-determinism-'));
 const roots=[root];const original='export function first() { return second(); }';
-const flags=new Map<string,string|true>([['no-parallel',true]]);
+const flags=new Map<string,string|true>([['no-parallel',true],['canonical',true]]);
 const tables=['files','scopes','symbols','bindings','refs','edges','meta','flows','flow_steps','clusters','cluster_members'];
 const snapshot=()=>{const db=GraphDb.open({root,readonly:true});try{return Object.fromEntries(tables.map((table)=>[table,db.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));}finally{db.close();}};
 const bytes=()=>readFileSync(join(root,'.saguri','graph.sqlite'));

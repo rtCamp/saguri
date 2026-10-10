@@ -72,16 +72,27 @@ export function status(db: GraphDb): Status {
 
 // ------------------------------------------------------------------- search
 
-export function reindexSearch(db: GraphDb): number {
+export function reindexSearch(db: GraphDb, changedPaths?: readonly string[], removedSymbols: readonly string[] = []): number {
   const raw = db.db;
-  raw.exec(`DELETE FROM symbol_fts`);
+  db.transaction(() => {
+  if (changedPaths) {
+    raw.exec('CREATE TEMP TABLE IF NOT EXISTS _search_files(id INTEGER PRIMARY KEY); DELETE FROM _search_files; CREATE TEMP TABLE IF NOT EXISTS _search_symbols(id TEXT PRIMARY KEY); DELETE FROM _search_symbols');
+    const file = raw.prepare('INSERT OR IGNORE INTO _search_files SELECT id FROM files WHERE path=?');
+    for (const path of changedPaths) file.run(path);
+    raw.exec('INSERT OR IGNORE INTO _search_symbols SELECT id FROM symbols WHERE file_id IN(SELECT id FROM _search_files)');
+    const removed = raw.prepare('INSERT OR IGNORE INTO _search_symbols VALUES(?)');
+    for (const id of removedSymbols) removed.run(id);
+    raw.exec('DELETE FROM symbol_fts WHERE symbol_id IN(SELECT id FROM _search_symbols)');
+  } else raw.exec(`DELETE FROM symbol_fts`);
   raw.exec(`
     INSERT INTO symbol_fts (symbol_id, name, qname, path, doc, source)
     SELECT s.id, s.name, replace(s.qname, '\\', ' '), f.path,
            s.summary || ' ' || COALESCE(s.doc, ''), COALESCE(s.signature, '')
       FROM symbols s JOIN files f ON f.id = s.file_id
-     WHERE s.kind != 'file'
+     WHERE s.kind != 'file' ${changedPaths ? 'AND s.file_id IN(SELECT id FROM _search_files)' : ''}
   `);
+  if (changedPaths) raw.exec('DROP TABLE _search_files; DROP TABLE _search_symbols');
+  });
   return raw.query<{ c: number }, []>(`SELECT count(*) c FROM symbol_fts`).get()?.c ?? 0;
 }
 

@@ -9,7 +9,8 @@ const grammarPath = fileURLToPath(new URL('../../../grammars/tree-sitter-php.was
 import { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';
 import { PHP_INTERNAL } from './builtins.generated.ts';
 import { composerModuleMap } from './composer.ts';
-import { extractPhp } from './extract.ts';
+import { lazyExtractor } from '../../support/src/extractor.ts';
+export const extractPhp=lazyExtractor(new URL(import.meta.url.endsWith('.ts')?'./extract.ts':'./extract.js',import.meta.url),'extractPhp');
 
 export default definePack({
   id: 'php',
@@ -20,6 +21,7 @@ export default definePack({
       id: 'php',
       extensions: ['.php', '.php5', '.php7', '.phtml', '.inc'],
       grammarPath,
+      nativeGrammar: {module: 'tree-sitter-php',bindingRoot:'../..',export: 'php'},
       extract: extractPhp,
       // The hand-written list first, then everything the interpreter itself
       // reports. Both, because the curated one carries names the interpreter on
@@ -31,6 +33,6 @@ export default definePack({
   resolvers: [{ id: 'composer', moduleMap: composerModuleMap }],
 });
 
-export { extractPhp } from './extract.ts';
+
 export { PHP_BUILTINS, PHP_GLOBALS } from './builtins.ts';
 export { PHP_INTERNAL } from './builtins.generated.ts';

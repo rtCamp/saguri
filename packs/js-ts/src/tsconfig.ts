@@ -25,7 +25,7 @@ interface TsConfig {
 const CANDIDATES = ['tsconfig.json', 'jsconfig.json'] as const;
 
 /** Directories that are never this repository's own configuration. */
-const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.git|\.next|coverage)(\/|$)/;
+const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.saguri|graphify-out|\.git|\.next|coverage)(\/|$)/;
 
 /**
  * Every config in the tree, not only the one at the root.
@@ -46,7 +46,7 @@ async function configPaths(root: string): Promise<string[]> {
     const pattern = `**/${name}`;
     // Dot-directories are walked, because the indexer walks them: a config in
     // one governs files that are in the index.
-    for await (const path of glob(pattern, { cwd: root })) {
+    for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
       if (SKIP.test(path)) continue;
       found.push(path);
     }

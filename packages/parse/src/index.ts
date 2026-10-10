@@ -4,7 +4,7 @@ export { ParserPool, type ParserPoolOptions } from './pool.ts';
 import { ParserSet, type LanguageSpec } from './grammar.ts';
 import { emptyResult, type ExtractResult, type Extractor, type Node } from './types.ts';
 
-export { loadLanguage, ParserSet, type LanguageSpec } from './grammar.ts';
+export { loadLanguage, ParserSet, type LanguageSpec, type NativeGrammar } from './grammar.ts';
 export * from './walk.ts';
 export * from './types.ts';
 
@@ -46,6 +46,7 @@ export class FileParser {
     const extractors = new Map(languages.map((l) => [l.id, l.extract]));
     return new FileParser(parsers, extractors);
   }
+  close(): void { this.#parsers.close(); }
 
   /**
    * Parse and hand the root node to a callback, disposing the tree afterwards.

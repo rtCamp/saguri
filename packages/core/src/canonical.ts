@@ -3,8 +3,8 @@ import { dirname, join } from 'node:path';
 import { GraphDb } from './db.ts';
 import { Database } from './sqlite.ts';
 
-/** Publish sorted rows; freshness and export receipts live outside the graph. */
-export function publishCanonical(db: GraphDb): void {
+/** Move legacy receipts out of the graph without dropping acknowledgements. */
+export function migrateExportReceipts(db: GraphDb): void {
   if (db.info.path === ':memory:') return;
   const legacy=db.db.prepare('SELECT cluster_id,fingerprint FROM export_fingerprints').all() as {cluster_id:string;fingerprint:string}[];
   if(legacy.length){
@@ -12,7 +12,14 @@ export function publishCanonical(db: GraphDb): void {
     const receipts:Record<string,string>=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{};
     for(const row of legacy)receipts[row.cluster_id]??=row.fingerprint;
     writeFileSync(`${path}.tmp`,JSON.stringify(receipts));renameSync(`${path}.tmp`,path);
+    db.db.exec('DELETE FROM export_fingerprints');
   }
+}
+
+/** Publish sorted rows; freshness and export receipts live outside the graph. */
+export function publishCanonical(db: GraphDb): void {
+  if (db.info.path === ':memory:') return;
+  migrateExportReceipts(db);
   const directory = mkdtempSync(join(dirname(db.info.path), '.canonical-'));
   const target = GraphDb.open({ root: db.info.root, path: join(directory, 'work.sqlite') });
   const output = join(directory, 'graph.sqlite');

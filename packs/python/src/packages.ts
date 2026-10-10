@@ -31,13 +31,13 @@ import { glob, readFile } from 'node:fs/promises';
 import type { ModuleMapping } from '@saguri/registry';
 
 /** Directories that are never this repository's own packages. */
-const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.git|\.venv|venv|site-packages|third_party|\.tox|\.eggs)(\/|$)/;
+const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.saguri|graphify-out|\.git|\.venv|venv|site-packages|third_party|\.tox|\.eggs)(\/|$)/;
 
 export async function pythonModuleMap(root: string): Promise<ModuleMapping[]> {
   const packageDirs = new Set<string>();
 
   const pattern = '**/__init__.py';
-  for await (const path of glob(pattern, { cwd: root })) {
+  for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
     if (SKIP.test(path)) continue;
     packageDirs.add(path.slice(0, path.lastIndexOf('/') === -1 ? 0 : path.lastIndexOf('/')));
   }

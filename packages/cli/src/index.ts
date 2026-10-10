@@ -17,7 +17,7 @@ usage: sgr <command> [options]
   doctor                verify runtime, database and packs
   version               print the version
 
-Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel
+Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel --canonical
 Query options: --repo <path> --json --budget <tokens> --cursor <value> --body
 Status: --verify checks files on disk; default reads the last-index snapshot.
 Install: --no-skill --no-instructions --no-hook --pre-tool

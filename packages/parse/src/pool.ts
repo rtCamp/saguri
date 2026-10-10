@@ -1,8 +1,9 @@
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
+import { getCompileCacheDir } from 'node:module';
 import type { ParseOutcome, ParseRequest } from './index.ts';
 
-export interface ParserPoolOptions { size?: number; }
+export interface ParserPoolOptions { size?: number; languageIds?: readonly string[]; }
 interface Task { request: ParseRequest; resolve: (outcome: ParseOutcome) => void; reject: (error: Error) => void; }
 
 export class ParserPool {
@@ -31,7 +32,8 @@ export class ParserPool {
   static async create(url: string | URL, options: ParserPoolOptions = {}): Promise<ParserPool> {
     const size = options.size ?? Math.min(8, Math.max(1, availableParallelism() - 1));
     if (!Number.isInteger(size) || size < 1 || size > 64) throw new Error('workers must be an integer between 1 and 64');
-    const workers = Array.from({ length: size }, () => new Worker(url));
+    const cache=getCompileCacheDir();
+    const workers = Array.from({ length: size }, () => new Worker(url,{workerData:{languageIds:options.languageIds},...(cache?{env:{...process.env,NODE_COMPILE_CACHE:cache}}:{})}));
     try {
       await Promise.all(workers.map((worker) => new Promise<void>((resolve, reject) => {
         const ready = (data: { type: string; error?: string }) => {

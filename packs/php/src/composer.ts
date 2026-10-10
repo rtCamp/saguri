@@ -2,7 +2,6 @@ import { glob, readFile } from 'node:fs/promises';
 import { relative as relativePath, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FileParser } from '@saguri/parse';
-import { extractPhp } from './extract.ts';
 /**
  * PSR-4 autoload prefixes, from the repository's own composer.json.
  *
@@ -31,7 +30,7 @@ interface ComposerJson {
 }
 
 /** Directories that are never this repository's own configuration. */
-const SKIP = /(^|\/)(vendor|node_modules|dist|build|\.git)(\/|$)/;
+const SKIP = /(^|\/)(vendor|node_modules|dist|build|\.saguri|graphify-out|\.git)(\/|$)/;
 
 export async function composerModuleMap(root: string): Promise<ModuleMapping[]> {
   const out: ModuleMapping[] = [];
@@ -39,10 +38,11 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
 
   const pattern = '**/composer.json';
   const paths: string[] = [];
-  for await (const path of glob(pattern, { cwd: root })) {
+  for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
     if (!SKIP.test(path)) paths.push(path);
   }
 
+  try {
   for (const relative of paths.sort()) {
     // Everything an autoload map says is relative to the config's own directory.
     const base = relative.includes('/') ? `${relative.slice(0, relative.lastIndexOf('/'))}/` : '';
@@ -65,7 +65,10 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
         const matches=new Set<string>();
         for(const candidate of [pattern,`${pattern}/**/*.php`])for await(const path of glob(candidate,{cwd:root}))if(/\.php$/i.test(path))matches.add(path);
         if(!matches.size)continue;
-        parser ??= await FileParser.create([{id:'php',grammarPath:fileURLToPath(new URL('../../../grammars/tree-sitter-php.wasm',import.meta.url)),extract:extractPhp}]);
+        if(!parser){
+          const {extractPhp}=await import('./extract.ts');
+          parser=await FileParser.create([{id:'php',grammarPath:fileURLToPath(new URL('../../../grammars/tree-sitter-php.wasm',import.meta.url)),nativeGrammar:{bindingRoot:'../..',module:'tree-sitter-php',export:'php'},extract:extractPhp}]);
+        }
         for(const path of [...matches].sort()) {
           const outcome=parser.parse({path,languageId:'php',source:await readFile(join(root,path),'utf8')});
           for(const symbol of outcome.result.symbols)if(['class','interface','trait','enum'].includes(symbol.kind))out.push({prefix:symbol.qname,directory:path,sourceRoot:base});
@@ -85,6 +88,7 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
   }
 
   return out;
+  } finally { parser?.close(); }
 }
 
 /** `./src/` and `src` both mean the same directory. */

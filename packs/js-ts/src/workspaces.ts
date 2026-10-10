@@ -39,7 +39,7 @@ interface PackageJson {
 }
 
 /** Directories that are never this repository's own packages. */
-const SKIP = /(^|\/)(node_modules|vendor|dist|build|out|\.git|\.next|coverage)(\/|$)/;
+const SKIP = /(^|\/)(node_modules|vendor|dist|build|out|\.saguri|graphify-out|\.git|\.next|coverage)(\/|$)/;
 
 /**
  * Condition keys, in the order a bundler would try them. `types` last: it names
@@ -52,7 +52,7 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
 
   const paths: string[] = [];
   const pattern = '**/package.json';
-  for await (const path of glob(pattern, { cwd: root })) {
+  for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
     if (!SKIP.test(path)) paths.push(path);
   }
 

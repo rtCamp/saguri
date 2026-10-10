@@ -1,1 +1,4 @@
 .team-memory/store/**/*.ndjson merge=union
+
+# Unified diffs require a space prefix even on empty context lines.
+docs/measurements/*.patch -whitespace

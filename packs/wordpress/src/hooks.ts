@@ -80,8 +80,16 @@ export const ENTITY_CALLS: readonly EntityCall[] = [
 ];
 
 const FRAMEWORK = 'wordpress';
-const catalog = JSON.parse(readFileSync(new URL('./core-hooks.json',import.meta.url),'utf8')) as {version:string;hooks:{name:string;kind:string;summary:string;description:string;args:number}[]};
-const coreHooks = new Map(catalog.hooks.map((hook)=>[hook.kind+':'+hook.name,hook]));
+type Catalog = {version:string;hooks:{name:string;kind:string;summary:string;description:string;args:number}[]};
+let catalog:Catalog|undefined;
+let coreHooks:Map<string,Catalog['hooks'][number]>|undefined;
+function coreHook(kind:string,name:string) {
+  if(!coreHooks){
+    catalog=JSON.parse(readFileSync(new URL('./core-hooks.json',import.meta.url),'utf8')) as Catalog;
+    coreHooks=new Map(catalog.hooks.map((hook)=>[hook.kind+':'+hook.name,hook]));
+  }
+  return coreHooks.get(kind+':'+name);
+}
 
 type Arg =
   | { kind: 'string'; value: string }
@@ -127,10 +135,11 @@ export function runHookPass(db: GraphDb): HookPassResult {
   // by line. A top-level add_action() in a plugin bootstrap has no enclosing
   // declaration, so `owner` is null there and the file itself carries the edge.
   raw.exec(`DROP TABLE IF EXISTS _owner`);
-  raw.exec(`
+  const placeholders = names.map(() => '?').join(',');
+  raw.run(`
     CREATE TEMP TABLE _owner AS
     WITH RECURSIVE up(scope_id, cur, depth) AS (
-      SELECT id, id, 0 FROM scopes
+      SELECT DISTINCT scope_id, scope_id, 0 FROM refs WHERE name IN (${placeholders}) AND scope_id IS NOT NULL
       UNION ALL
       SELECT u.scope_id, s.parent_id, u.depth + 1
         FROM up u JOIN scopes s ON s.id = u.cur
@@ -140,10 +149,9 @@ export function runHookPass(db: GraphDb): HookPassResult {
       FROM up u JOIN scopes sc ON sc.id = u.cur
      WHERE sc.symbol_id IS NOT NULL
      GROUP BY u.scope_id
-  `);
+  `, names);
   raw.exec(`CREATE UNIQUE INDEX _owner_sid ON _owner(scope_id)`);
 
-  const placeholders = names.map(() => '?').join(',');
   const rows = raw
     .prepare(
       `SELECT r.id, r.name, r.meta, r.file_id, f.path, r.line, r.col, r.off,
@@ -172,8 +180,8 @@ export function runHookPass(db: GraphDb): HookPassResult {
   const seenEntities = new Set<string>();
   const addEntity = (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => {
     const id = entityId(FRAMEWORK, kind, name);
-    const core = coreHooks.get(kind+':'+name);
-    if(core)meta={catalog_version:catalog.version,summary:core.summary,description:core.description,accepted_args:core.args,...meta};
+    const core = coreHook(kind,name);
+    if(core)meta={catalog_version:catalog!.version,summary:core.summary,description:core.description,accepted_args:core.args,...meta};
     if (!seenEntities.has(id)) {
       seenEntities.add(id);
       result.entities++;

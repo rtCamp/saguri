@@ -124,7 +124,7 @@ export function scoreResolution(db: GraphDb, labels: readonly Label[], options: 
 /** A one-line-per-failure summary, for a test that needs to say what broke. */
 export function explainFailures(score: Score): string {
   return score.sites
-    .filter((s) => s.outcome === 'wrong' || s.outcome === 'overreached' || s.outcome === 'absent')
+    .filter((s) => s.outcome === 'wrong' || s.outcome === 'overreached' || s.outcome === 'absent' || s.outcome === 'missed')
     .map((s) => `  ${s.outcome}: ${s.at}\n    expected ${s.expect ?? 'no target'}, got ${s.got ?? 'no target'}` +
       (s.why ? `\n    (${s.why})` : ''))
     .join('\n');

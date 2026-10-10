@@ -296,6 +296,12 @@ CREATE TABLE file_health (path TEXT PRIMARY KEY, syntax_errors INTEGER NOT NULL,
   },
   {version:9,name:'cluster-entry-membership',sql:`CREATE TABLE IF NOT EXISTS cluster_flows (cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,flow_id TEXT NOT NULL,PRIMARY KEY(cluster_id,flow_id));`},
   {version:10,name:'source-aliases',sql:`CREATE TABLE aliases (alias TEXT NOT NULL,target TEXT NOT NULL,kind TEXT NOT NULL,meta TEXT NOT NULL,PRIMARY KEY(alias,kind));`},
+  {version:11,name:'resolution-surfaces',sql:`
+CREATE TABLE file_shapes (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, shape TEXT NOT NULL);
+CREATE INDEX idx_refs_name ON refs(name);
+CREATE INDEX idx_refs_receiver ON refs(receiver);
+CREATE INDEX idx_bind_qname ON bindings(target_qname);
+`},
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

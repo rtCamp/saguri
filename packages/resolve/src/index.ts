@@ -52,6 +52,8 @@ export interface ResolveOptions {
   db: GraphDb;
   /** Resolve only these files and everything depending on them. Omit for all. */
   files?: readonly string[];
+  /** Compared parse facts, collected before deletion can erase dependencies. */
+  changes?: { names: readonly {lang:string;name:string;qname:string}[]; dependents: readonly string[]; global: boolean };
   /**
    * Language id -> interop group, from `Registry.languageInterop()`.
    *
@@ -93,6 +95,7 @@ export interface ResolveOptions {
 }
 
 export interface ResolveReport {
+  paths: string[];
   filesResolved: number;
   refsConsidered: number;
   resolved: number;
@@ -176,7 +179,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
   const progress = (phase: string) => options.onProgress?.(phase);
 
   const report: ResolveReport = {
-    filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0, external: 0,
+    paths: [], filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0, external: 0,
     receiverExternal: 0, runtimeReceiver: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
   };
 
@@ -185,7 +188,8 @@ export function resolve(options: ResolveOptions): ResolveReport {
     // interop-group rule the resolution rungs use.
     buildLanguageGroups(raw, options.interop);
 
-    scopeToFiles(raw, options.files);
+    scopeToFiles(raw, options.files, options.changes);
+    report.paths = (raw.prepare('SELECT f.path FROM files f JOIN _target_files t ON t.file_id=f.id ORDER BY f.path').all() as {path:string}[]).map((row) => row.path);
     report.filesResolved = count(raw, `SELECT count(*) c FROM _target_files`);
     report.refsConsidered = count(
       raw, `SELECT count(*) c FROM refs WHERE file_id IN (SELECT file_id FROM _target_files)`,
@@ -237,6 +241,8 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('enclosing scopes');
     resolveInScope(raw);
+    buildCallShapes(raw);
+    buildStaticCandidates(raw);
 
     // The typed rungs run to a fixpoint, because a type can arrive from the
     // round before it: `$carry10 = $s10->shiftRight(21)` types `$carry10` only
@@ -307,47 +313,48 @@ export function resolve(options: ResolveOptions): ResolveReport {
  * never had: its "incremental" index deletes and rebuilds every non-containment
  * edge on every run.
  */
-function scopeToFiles(raw: Raw, files: readonly string[] | undefined): void {
+function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: ResolveOptions['changes']): void {
   raw.exec(`DROP TABLE IF EXISTS _target_files`);
   raw.exec(`CREATE TEMP TABLE _target_files (file_id INTEGER PRIMARY KEY)`);
 
-  if (files && files.length > 0) {
+  if (files && files.length > 0 && !changes?.global) {
     const insert = raw.prepare(
       `INSERT OR IGNORE INTO _target_files (file_id) SELECT id FROM files WHERE path = ?`,
     );
     for (const path of files) insert.run(path);
+    raw.exec('DROP TABLE IF EXISTS _changed_names');
+    raw.exec('CREATE TEMP TABLE _changed_names(lang TEXT,name TEXT,qname TEXT,PRIMARY KEY(lang,name,qname))');
+    if (changes) {
+      for (const path of changes.dependents) insert.run(path);
+      const add = raw.prepare('INSERT OR IGNORE INTO _changed_names VALUES(?,?,?)');
+      for (const name of changes.names) add.run(name.lang,name.name,name.qname);
+    } else {
+      // Embedders without a parse delta get conservative file-level expansion.
+      raw.exec(`INSERT OR IGNORE INTO _changed_names SELECT s.lang,s.name,s.qname FROM symbols s JOIN _target_files t ON t.file_id=s.file_id WHERE s.kind!='file'`);
+      raw.exec(`WITH RECURSIVE affected(id) AS (
+        SELECT file_id FROM _target_files UNION SELECT d.file_id FROM deps d JOIN affected a ON d.depends_on=a.id
+      ) INSERT OR IGNORE INTO _target_files SELECT id FROM affected`);
+    }
+    // Candidate populations affect successful and ambiguous lookups too, not
+    // just names previously marked undeclared. Include receivers and binding
+    // names so a new type can change member resolution without a direct call.
+    raw.exec('DROP TABLE IF EXISTS _lookup_files; CREATE TEMP TABLE _lookup_files(file_id INTEGER PRIMARY KEY)');
     raw.exec(`
-      INSERT OR IGNORE INTO _target_files (file_id)
-      SELECT d.file_id FROM deps d JOIN _target_files t ON d.depends_on = t.file_id
+      INSERT OR IGNORE INTO _lookup_files (file_id)
+      SELECT DISTINCT r.file_id FROM _changed_names n JOIN refs r ON r.name=n.name
+      JOIN _filegrp g ON g.file_id=r.file_id JOIN _langgroup l ON l.lang=n.lang AND l.grp=g.grp;
+      INSERT OR IGNORE INTO _lookup_files (file_id)
+      SELECT DISTINCT r.file_id FROM _changed_names n JOIN refs r ON r.receiver IN(n.name,n.qname)
+      JOIN _filegrp g ON g.file_id=r.file_id JOIN _langgroup l ON l.lang=n.lang AND l.grp=g.grp;
+      INSERT OR IGNORE INTO _lookup_files (file_id)
+      SELECT DISTINCT sc.file_id FROM _changed_names n JOIN bindings b ON b.target_qname IN(n.name,n.qname)
+      JOIN scopes sc ON sc.id=b.scope_id JOIN _filegrp g ON g.file_id=sc.file_id JOIN _langgroup l ON l.lang=n.lang AND l.grp=g.grp
     `);
-    // `deps` records where an answer was found, so it cannot describe a file
-    // that had no answer. A declaration appearing for the first time -- a new
-    // file, or a rename that introduces a name -- is invisible to every
-    // reference that was blind to it, and those references stay unresolved until
-    // something else forces a full resolve.
-    //
-    // The references that a *new* name can newly explain are exactly the ones
-    // the last run marked `$.undeclared`: nothing in the index declared that
-    // name at all. A reference whose name was already declared has already been
-    // weighed by every rung, and another declaration of it can only move it
-    // within the ambiguous tier, which is a candidate list either way. Matching
-    // the unresolved population as a whole was measured and rejected: one JS
-    // file in WordPress core declares enough common method names to drag 919 of
-    // 2,099 files into the batch, at 9.6s against a 14.3s full resolve, which
-    // gives up incrementality to fix a corner of it. The interop group is part
-    // of the condition for the same reason it is part of every rung: a PHP
-    // reference is not waiting on a JavaScript declaration of the same name.
-    raw.exec(`
-      INSERT OR IGNORE INTO _target_files (file_id)
-      SELECT DISTINCT r.file_id
-        FROM refs r
-        JOIN symbols s ON s.name = r.name
-        JOIN _target_files t ON t.file_id = s.file_id
-      JOIN _filegrp rg ON rg.file_id = r.file_id
-      JOIN _filegrp sg ON sg.file_id = s.file_id AND sg.grp = rg.grp
-       WHERE r.resolved_symbol IS NULL
-         AND json_extract(r.meta, '$.undeclared') IS NOT NULL
-    `);
+    // A lookup change can alter an exported return type or a re-export. Follow
+    // its existing dependents as well, without expanding from every edited file.
+    raw.exec(`WITH RECURSIVE affected(id) AS (
+      SELECT file_id FROM _lookup_files UNION SELECT d.file_id FROM deps d JOIN affected a ON d.depends_on=a.id
+    ) INSERT OR IGNORE INTO _target_files SELECT id FROM affected`);
   } else {
     raw.exec(`INSERT INTO _target_files (file_id) SELECT id FROM files`);
   }
@@ -365,6 +372,10 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined): void {
       confidence = 0.0,
       meta = json_remove(meta, '$.external', '$.runtime', '$.undeclared', '$.candidates', '$.ambiguous', '$.candidateKind')
     WHERE file_id IN (SELECT file_id FROM _target_files)
+      AND (resolved_symbol IS NOT NULL OR confidence != 0
+        OR json_type(meta,'$.external') IS NOT NULL OR json_type(meta,'$.runtime') IS NOT NULL
+        OR json_type(meta,'$.undeclared') IS NOT NULL OR json_type(meta,'$.candidates') IS NOT NULL
+        OR json_type(meta,'$.ambiguous') IS NOT NULL OR json_type(meta,'$.candidateKind') IS NOT NULL)
   `);
   raw.exec(`DELETE FROM deps WHERE file_id IN (SELECT file_id FROM _target_files)`);
   // Binding targets are resolver output too. Reset the bindings owned by this
@@ -372,7 +383,7 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined): void {
   // one; resolveBindings reaches its own fixpoint below.
   raw.exec(`
     UPDATE bindings SET target_symbol = NULL
-     WHERE scope_id IN (
+     WHERE target_symbol IS NOT NULL AND scope_id IN (
        SELECT sc.id FROM scopes sc JOIN _target_files t ON t.file_id = sc.file_id
      )
   `);
@@ -401,6 +412,14 @@ function buildScopeTables(raw: Raw): void {
   `);
   raw.exec(`CREATE INDEX _chain_ref ON _chain(ref_id, depth)`);
   raw.exec(`CREATE INDEX _chain_scope ON _chain(scope_id)`);
+  // Receiver spellings are source facts. Materialize just their scope chains
+  // once; inference changes binding types, not these keys or enclosing scopes.
+  raw.exec('DROP TABLE IF EXISTS _receiver_chain');
+  raw.exec(`CREATE TEMP TABLE _receiver_chain AS
+    SELECT c.ref_id,c.scope_id,c.depth,r.receiver,
+      json_extract(r.meta,'$.containerReceiver') container
+    FROM _chain c JOIN refs r ON r.id=c.ref_id WHERE r.receiver IS NOT NULL`);
+  raw.exec('CREATE INDEX _receiver_chain_ref ON _receiver_chain(ref_id,depth)');
 
   // Every scope paired with its ancestors, for resolving bindings.
   raw.exec(`DROP TABLE IF EXISTS _sc`);
@@ -424,8 +443,14 @@ function buildScopeTables(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _scope_owner`);
   raw.exec(`
     CREATE TEMP TABLE _scope_owner AS
+    WITH RECURSIVE owners(scope_id,cur,depth) AS (
+      SELECT id,id,0 FROM scopes WHERE file_id IN (SELECT file_id FROM _target_files)
+        OR id IN (SELECT scope_id FROM refs WHERE role='return-type')
+      UNION ALL SELECT o.scope_id,s.parent_id,o.depth+1 FROM owners o JOIN scopes s ON s.id=o.cur
+        WHERE s.parent_id IS NOT NULL AND o.depth<${MAX_CHAIN_DEPTH}
+    )
     SELECT u.scope_id AS scope_id, sc.symbol_id AS symbol_id, MIN(u.depth) AS depth
-      FROM _sc u JOIN scopes sc ON sc.id = u.anc
+      FROM owners u JOIN scopes sc ON sc.id = u.cur
      WHERE sc.symbol_id IS NOT NULL
      GROUP BY u.scope_id
   `);
@@ -458,7 +483,8 @@ function buildLanguageGroups(raw: Raw, interop: ReadonlyMap<string, string> | un
   raw.exec(`DROP TABLE IF EXISTS _filegrp`);
   raw.exec(`
     CREATE TEMP TABLE _filegrp AS
-    SELECT f.id AS file_id, COALESCE(g.grp, f.lang) AS grp
+    SELECT f.id AS file_id, COALESCE(g.grp, f.lang) AS grp,
+      (f.lang='python' OR f.id IN (SELECT file_id FROM symbols WHERE kind='file' AND json_extract(meta,'$.module')=1)) AS is_module
       FROM files f LEFT JOIN _langgroup g ON g.lang = f.lang
   `);
   raw.exec(`CREATE UNIQUE INDEX _filegrp_file ON _filegrp(file_id)`);
@@ -476,7 +502,7 @@ function buildSymbolTable(raw: Raw): void {
   raw.exec(`
     CREATE TEMP TABLE _sym AS
     SELECT symbols.id, symbols.file_id, symbols.name, symbols.qname, symbols.lang, symbols.meta,
-           symbols.scope_id, fg.grp AS grp,
+           symbols.scope_id, fg.grp AS grp, fg.is_module AS is_module,
            CASE symbols.kind
              WHEN 'function'  THEN 'function'
              WHEN 'method'    THEN 'method'
@@ -757,12 +783,24 @@ function resolveBindingRound(raw: Raw): void {
 
   followBarrels(raw);
 
+  // A type annotation naming an imported alias inherits that import's actual
+  // target, including JS/TS interop. A same-name global is weaker evidence.
+  applyBindingPass(raw, `
+    SELECT b.rowid rid,u.target_symbol sym,MIN(c.depth) d FROM bindings b
+    JOIN _sc c ON c.scope_id=b.scope_id JOIN bindings u ON u.scope_id=c.anc AND u.local_name=b.target_qname
+    WHERE b.target_symbol IS NULL AND b.kind NOT IN('import','use') AND u.kind IN('import','use') AND u.target_symbol IS NOT NULL
+    GROUP BY b.rowid
+  `);
+
   raw.exec(`
     UPDATE bindings SET target_symbol = (
       SELECT s.id FROM symbols s
         JOIN scopes bsc ON bsc.id = bindings.scope_id
         JOIN files bf   ON bf.id = bsc.file_id
+        JOIN _filegrp bg ON bg.file_id=bf.id
+        JOIN _filegrp sg ON sg.file_id=s.file_id
        WHERE s.qname = bindings.target_qname AND s.lang = bf.lang
+         AND (s.file_id=bf.id OR (bg.is_module=0 AND sg.is_module=0))
        ORDER BY s.id LIMIT 1
     )
     WHERE target_symbol IS NULL AND target_qname IS NOT NULL
@@ -793,9 +831,11 @@ function resolveBindingRound(raw: Raw): void {
       JOIN scopes bsc ON bsc.id = b.scope_id
       JOIN files bf   ON bf.id = bsc.file_id
       JOIN _sym s ON s.name = b.target_qname AND s.klass = 'type' AND s.lang = bf.lang
+      JOIN _filegrp bg ON bg.file_id=bf.id
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
        AND ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED}
+       AND (s.file_id=bf.id OR (bg.is_module=0 AND s.is_module=0))
      GROUP BY b.rowid HAVING count(DISTINCT s.id) = 1
   `);
 }
@@ -838,23 +878,21 @@ function buildReceivers(raw: Raw): void {
     CREATE TEMP TABLE _recv AS
     WITH nearest AS (
       SELECT c.ref_id AS ref_id, MIN(c.depth) AS depth
-        FROM _chain c
-        JOIN refs r ON r.id = c.ref_id AND r.receiver IS NOT NULL
+        FROM _receiver_chain c
         JOIN _bind b ON b.scope_id = c.scope_id
-                    AND b.local_name IN (r.receiver, json_extract(r.meta, '$.containerReceiver'))
+                    AND b.local_name IN (c.receiver, c.container)
        GROUP BY c.ref_id
     )
     SELECT ref_id, target_symbol, target_qname FROM (
       SELECT n.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname,
              ROW_NUMBER() OVER (
                PARTITION BY n.ref_id
-               ORDER BY (b.local_name != r.receiver), (b.target_qname IS NULL), b.inferred
+               ORDER BY (b.local_name != c.receiver), (b.target_qname IS NULL), b.inferred
              ) AS rn
         FROM nearest n
-        JOIN _chain c ON c.ref_id = n.ref_id AND c.depth = n.depth
-        JOIN refs r   ON r.id = n.ref_id
+        JOIN _receiver_chain c ON c.ref_id = n.ref_id AND c.depth = n.depth
         JOIN _bind b  ON b.scope_id = c.scope_id
-                     AND b.local_name IN (r.receiver, json_extract(r.meta, '$.containerReceiver'))
+                     AND b.local_name IN (c.receiver, c.container)
     ) WHERE rn = 1
   `);
   raw.exec(`CREATE UNIQUE INDEX _recv_ref ON _recv(ref_id)`);
@@ -998,6 +1036,7 @@ function resolveTypeNames(raw: Raw): void {
       JOIN _sym s ON s.name = r.name AND s.klass = 'type' AND s.grp = fg.grp
      WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
        AND json_extract(r.meta, '$.external') IS NULL
+       AND (s.file_id=r.file_id OR (s.is_module=0 AND fg.is_module=0))
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
   `, 0.55);
 }
@@ -1111,40 +1150,48 @@ function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean)
  * interop group. Two classes of that name and this abstains, because picking one
  * is exactly the guess the ladder below already makes worse.
  */
-function buildStaticReceivers(raw: Raw): void {
-  raw.exec(`DROP TABLE IF EXISTS _recvtype`);
+function buildStaticCandidates(raw: Raw): void {
+  raw.exec('DROP TABLE IF EXISTS _static_candidates');
   raw.exec(`
-    CREATE TEMP TABLE _recvtype AS
-    SELECT ref_id, sym FROM (
-      SELECT r.id AS ref_id, MIN(t.id) AS sym, count(DISTINCT t.id) AS n,
-             (SELECT count(DISTINCT t2.id) FROM _sym t2
-               WHERE t2.klass = 'type' AND t2.file_id = r.file_id
-                 AND (t2.name = r.receiver OR t2.qname = ltrim(r.receiver, '\\'))) AS local_n
+    CREATE TEMP TABLE _static_candidates AS
+    WITH candidates AS (
+      SELECT r.id ref_id, t.id sym, t.file_id = r.file_id local
         FROM refs r
         JOIN _target_files tf ON tf.file_id = r.file_id
         JOIN _filegrp fg ON fg.file_id = r.file_id
         JOIN _sym t ON t.klass = 'type' AND t.grp = fg.grp
-                   AND (t.name = r.receiver OR t.qname = ltrim(r.receiver, '\\'))
-       WHERE r.resolved_symbol IS NULL
-         AND r.receiver IS NOT NULL
-         AND r.id NOT IN (SELECT ref_id FROM _recv)
-         AND json_extract(r.meta, '$.external') IS NULL
-       GROUP BY r.id
-    ) WHERE n = 1 OR local_n = 1
+                   AND t.name = r.receiver
+                   AND (t.file_id=r.file_id OR (t.is_module=0 AND fg.is_module=0))
+       WHERE r.receiver IS NOT NULL
+      UNION ALL
+      SELECT r.id ref_id, t.id sym, t.file_id = r.file_id local
+        FROM refs r
+        JOIN _target_files tf ON tf.file_id = r.file_id
+        JOIN _filegrp fg ON fg.file_id = r.file_id
+        JOIN _sym t ON t.klass = 'type' AND t.grp = fg.grp
+                   AND t.qname = ltrim(r.receiver, '\\')
+                   AND (t.file_id=r.file_id OR (t.is_module=0 AND fg.is_module=0))
+       WHERE r.receiver IS NOT NULL
+    )
+    SELECT ref_id,
+      CASE WHEN count(DISTINCT CASE WHEN local THEN sym END) = 1
+           THEN MIN(CASE WHEN local THEN sym END) ELSE MIN(sym) END sym
+      FROM candidates GROUP BY ref_id
+    HAVING count(DISTINCT sym) = 1 OR count(DISTINCT CASE WHEN local THEN sym END) = 1
   `);
-  // A name declared once in this file wins over the same name elsewhere, which
-  // is what `local_n = 1` above keeps: the group-wide count may be several.
+  raw.exec('CREATE UNIQUE INDEX _static_candidates_ref ON _static_candidates(ref_id)');
+}
+
+function buildStaticReceivers(raw: Raw): void {
+  // Declaration names and module reachability stay fixed during inference.
+  // Only binding shadowing and the unresolved worklist change between rounds.
+  raw.exec('DROP TABLE IF EXISTS _recvtype');
   raw.exec(`
-    UPDATE _recvtype SET sym = (
-      SELECT MIN(t.id) FROM _sym t JOIN refs r ON r.id = _recvtype.ref_id
-       WHERE t.klass = 'type' AND t.file_id = r.file_id
-         AND (t.name = r.receiver OR t.qname = ltrim(r.receiver, '\\'))
-    )
-    WHERE EXISTS (
-      SELECT 1 FROM _sym t JOIN refs r ON r.id = _recvtype.ref_id
-       WHERE t.klass = 'type' AND t.file_id = r.file_id
-         AND (t.name = r.receiver OR t.qname = ltrim(r.receiver, '\\'))
-    )
+    CREATE TEMP TABLE _recvtype AS
+    SELECT c.ref_id, c.sym FROM _static_candidates c CROSS JOIN refs r ON r.id=c.ref_id
+    WHERE r.resolved_symbol IS NULL
+      AND r.id NOT IN (SELECT ref_id FROM _recv)
+      AND json_extract(r.meta, '$.external') IS NULL
   `);
   raw.exec(`CREATE UNIQUE INDEX _recvtype_ref ON _recvtype(ref_id)`);
 }
@@ -1185,33 +1232,43 @@ function resolveStaticReceivers(raw: Raw): void {
  * an answer, which is why both live inside the fixpoint loop. A fluent chain
  * resolves one link per round.
  */
+/** These source facts stay fixed while targets evolve through inference. */
+function buildCallShapes(raw: Raw): void {
+  raw.exec('DROP TABLE IF EXISTS _call_shape');
+  raw.exec(`CREATE TEMP TABLE _call_shape AS
+    SELECT r.id ref_id, r.scope_id, json_extract(r.meta,'$.assigns') assigns,
+      json_extract(r.meta,'$.receiverRefOff') receiver_off
+    FROM refs r JOIN _target_files t ON t.file_id=r.file_id
+    WHERE json_extract(r.meta,'$.assigns') IS NOT NULL
+      OR json_extract(r.meta,'$.receiverRefOff') IS NOT NULL`);
+  raw.exec('CREATE UNIQUE INDEX _call_shape_ref ON _call_shape(ref_id)');
+}
+
 function resolveChainedReceivers(raw: Raw): void {
   applyPass(raw, `
     SELECT o.id AS ref_id, MIN(s.id) AS sym
-      FROM refs o
-      JOIN _target_files tf ON tf.file_id = o.file_id
-      JOIN refs i      ON i.file_id = o.file_id
-                      AND i.off = json_extract(o.meta, '$.receiverRefOff')
+      FROM _call_shape c
+      CROSS JOIN refs o ON o.id=c.ref_id
+      CROSS JOIN refs i ON i.file_id=o.file_id AND i.off=c.receiver_off
       JOIN _rettype rt ON rt.sym = i.resolved_symbol
       JOIN scopes csc  ON csc.symbol_id = rt.type_sym
       JOIN _sym s      ON s.scope_id = csc.id AND s.name = o.name
      WHERE o.resolved_symbol IS NULL
-       AND json_extract(o.meta, '$.receiverRefOff') IS NOT NULL
+       AND c.receiver_off IS NOT NULL
      GROUP BY o.id
   `, 0.89);
 
   applyPass(raw, `
     SELECT o.id AS ref_id, s.id AS sym, MIN(a.depth) AS d
-      FROM refs o
-      JOIN _target_files tf ON tf.file_id = o.file_id
-      JOIN refs i       ON i.file_id = o.file_id
-                       AND i.off = json_extract(o.meta, '$.receiverRefOff')
+      FROM _call_shape c
+      CROSS JOIN refs o ON o.id=c.ref_id
+      CROSS JOIN refs i ON i.file_id=o.file_id AND i.off=c.receiver_off
       JOIN _rettype rt  ON rt.sym = i.resolved_symbol
       JOIN _ancestors a ON a.child = rt.type_sym
       JOIN scopes asc   ON asc.symbol_id = a.ancestor
       JOIN _sym s       ON s.scope_id = asc.id AND s.name = o.name
      WHERE o.resolved_symbol IS NULL
-       AND json_extract(o.meta, '$.receiverRefOff') IS NOT NULL
+       AND c.receiver_off IS NOT NULL
      GROUP BY o.id
   `, 0.89);
 }
@@ -1261,16 +1318,15 @@ function propagateReturnTypes(raw: Raw): number {
   raw.exec(`DROP TABLE IF EXISTS _flow`);
   raw.exec(`
     CREATE TEMP TABLE _flow AS
-    SELECT r.scope_id AS scope_id,
-           json_extract(r.meta, '$.assigns') AS local_name,
+    SELECT c.scope_id AS scope_id,
+           c.assigns AS local_name,
            MIN(rt.type_sym) AS type_sym,
            MIN(rt.type_qname) AS type_qname
-      FROM refs r
-      JOIN _target_files tf ON tf.file_id = r.file_id
-      JOIN _rettype rt ON rt.sym = r.resolved_symbol
-     WHERE json_extract(r.meta, '$.assigns') IS NOT NULL
-       AND r.scope_id IS NOT NULL
-     GROUP BY r.scope_id, json_extract(r.meta, '$.assigns')
+      FROM _call_shape c
+      CROSS JOIN refs r ON r.id=c.ref_id
+      CROSS JOIN _rettype rt ON rt.sym=r.resolved_symbol
+     WHERE c.assigns IS NOT NULL AND c.scope_id IS NOT NULL
+     GROUP BY c.scope_id, c.assigns
     HAVING count(DISTINCT rt.type_sym) = 1
   `);
   raw.exec(`CREATE UNIQUE INDEX _flow_key ON _flow(scope_id, local_name)`);
@@ -1301,7 +1357,7 @@ function buildWorklist(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _want`);
   raw.exec(`
     CREATE TEMP TABLE _want AS
-    SELECT r.id AS ref_id, r.file_id AS file_id, r.name AS name, fg.grp AS grp,
+    SELECT r.id AS ref_id, r.file_id AS file_id, r.name AS name, fg.grp AS grp,fg.is_module AS is_module,
            CASE WHEN r.role = 'call' THEN json_extract(r.meta, '$.argc') END AS argc,
            CASE
              WHEN r.role IN ('new','extends','implements','return-type') THEN 'type'
@@ -1393,7 +1449,7 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
   const passes = [
     { label: 'same file', confidence: 0.80, where: `s.file_id = w.file_id AND s.klass = w.klass` },
     { label: 'same file (any kind)', confidence: 0.70, where: `s.file_id = w.file_id` },
-    { label: 'global unique', confidence: 0.60, where: `s.klass = w.klass` },
+    { label: 'global unique', confidence: 0.60, where: `s.klass = w.klass AND s.is_module=0 AND w.is_module=0` },
     { label: 'global unique (any kind)', confidence: 0.45, where: `1 = 1` },
   ] as const;
 
@@ -2056,6 +2112,8 @@ function dropTemp(raw: Raw): void {
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
     '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
+    '_changed_names',
+    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

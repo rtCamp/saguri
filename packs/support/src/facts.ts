@@ -36,9 +36,10 @@ export class Facts {
   calls(names: readonly string[]): Call[] {
     if (!names.length) return [];
     const rows = this.db.db.prepare(`WITH RECURSIVE owners(scope_id,cur,depth) AS (
-      SELECT id,id,0 FROM scopes UNION ALL SELECT o.scope_id,s.parent_id,o.depth+1 FROM owners o JOIN scopes s ON s.id=o.cur WHERE s.parent_id IS NOT NULL AND o.depth<64
+      SELECT DISTINCT scope_id,scope_id,0 FROM refs WHERE name IN (${names.map(() => '?').join(',')}) AND scope_id IS NOT NULL
+      UNION ALL SELECT o.scope_id,s.parent_id,o.depth+1 FROM owners o JOIN scopes s ON s.id=o.cur WHERE s.parent_id IS NOT NULL AND o.depth<64
     ), nearest AS (SELECT o.scope_id, sc.symbol_id, MIN(o.depth) depth FROM owners o JOIN scopes sc ON sc.id=o.cur WHERE sc.symbol_id IS NOT NULL GROUP BY o.scope_id)
-    SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names) as any[];
+    SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names, ...names) as any[];
     return rows.map((row) => { const meta = JSON.parse(row.meta); return { ...row, meta, args: meta.args ?? [] }; });
   }
   files(pattern: string): {path:string}[] { return this.db.db.prepare('SELECT path FROM files WHERE path GLOB ? ORDER BY path').all(pattern) as {path:string}[]; }

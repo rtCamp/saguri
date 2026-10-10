@@ -3,13 +3,17 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileContentHash } from '@saguri/core';
 import type { ParseOutcome } from '@saguri/parse';
+import type { NativeGrammar } from '@saguri/parse';
 
-export function versionStamp(languages: readonly { id: string; grammarPath: string; extract: unknown }[]): string {
+export function versionStamp(languages: readonly { id: string; grammarPath: string; nativeGrammar?: NativeGrammar; extract: unknown }[]): string {
   const base = fileURLToPath(new URL('../../../', import.meta.url));
-  const code = ['packages/parse/src/**/*.ts', 'packs/*/src/**/*.ts', 'packages/parse/src/**/*.js', 'packs/*/src/**/*.js', 'packs/*/src/*.json'].flatMap((pattern) => globSync(pattern, { cwd: base })).filter((path) => !path.endsWith('.test.ts')).sort();
+  const code = ['packages/parse/src/**/*.{ts,js}', 'packages/indexer/src/**/*.{ts,js}', 'packs/*/src/**/*.{ts,js}', 'packs/*/src/*.json'].flatMap((pattern) => globSync(pattern, { cwd: base })).filter((path) => !/\.test\.[tj]s$/.test(path)).sort();
   const parts = code.map((path) => `${path}:${fileContentHash(readFileSync(join(base, path), 'utf8'))}`);
   parts.push('web-tree-sitter:0.24.7', 'secret-rules:1');
-  for (const language of languages) parts.push(`${language.id}:${fileContentHash(readFileSync(language.grammarPath).toString('base64'))}:${fileContentHash(String(language.extract))}`);
+  // Native modules are version-pinned in the lockfile. Hash those identities
+  // without loading unused grammars or allocating base64 copies of WASM files.
+  if(languages.some((language)=>language.nativeGrammar))parts.push(fileContentHash(readFileSync(join(base,'package-lock.json'))));
+  for (const language of languages) parts.push(`${language.id}:${language.nativeGrammar?JSON.stringify(language.nativeGrammar):fileContentHash(readFileSync(language.grammarPath))}:${fileContentHash(String(language.extract))}`);
   return fileContentHash(parts.join('|'));
 }
 export class ParseCache {

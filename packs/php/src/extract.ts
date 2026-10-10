@@ -28,7 +28,7 @@ const CALLABLE: Record<string, string> = {
   method_declaration: 'method',
 };
 
-const ANONYMOUS_CALLABLE = ['anonymous_function_creation_expression', 'arrow_function'] as const;
+const ANONYMOUS_CALLABLE = ['anonymous_function_creation_expression', 'anonymous_function', 'arrow_function'] as const;
 
 /** Expressions whose value is whatever the thing they call returns. */
 const CALL_EXPRESSIONS = ['function_call_expression', 'member_call_expression', 'scoped_call_expression'];
@@ -177,6 +177,7 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'method_declaration':
       return visitCallable(node, ctx, input);
     case 'anonymous_function_creation_expression':
+    case 'anonymous_function':
     case 'arrow_function':
       return visitAnonymous(node, ctx, input);
     case 'property_declaration':
@@ -251,9 +252,9 @@ function visitUse(node: Node, ctx: Context): void {
 
     const qname = normaliseQualified(target.text);
     const alias = clause.namedChildren.find((c) => c.type === 'namespace_aliasing_clause');
-    const localName = alias
+    const localName = fieldText(clause,'alias') ?? (alias
       ? (alias.namedChildren.find((c) => c.type === 'name')?.text ?? qname.split('\\').pop()!)
-      : qname.split('\\').pop()!;
+      : qname.split('\\').pop()!);
 
     // PHP has no separate module path: `use App\Models\User` names the target
     // and its origin at once, so the namespace prefix is the source.
@@ -961,7 +962,7 @@ function visitMethodCall(node: Node, ctx: Context): void {
   // Recorded as the offset of the inner call's own reference, which the resolver
   // can join to once that reference has an answer.
   const inner = receiverNode && CALL_EXPRESSIONS.includes(receiverNode.type)
-    ? field(receiverNode, 'name')
+    ? field(receiverNode, 'name') ?? field(receiverNode, 'function')
     : null;
 
   const writtenReceiver = receiverText(receiverNode);
@@ -1006,7 +1007,9 @@ function visitObjectCreation(node: Node, ctx: Context): void {
 
 /** The body of `new class(...) { ... }`, or null for `new Foo(...)`. */
 function anonymousClassBody(node: Node): Node | null {
-  return node.namedChildren.find((c) => c.type === 'declaration_list') ?? null;
+  const children=node.namedChildren;
+  return children.find((c) => c.type === 'declaration_list') ??
+    children.find((c) => c.type === 'anonymous_class')?.childForFieldName('body') ?? null;
 }
 
 /**
@@ -1055,8 +1058,8 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
     meta: { anonymous: true },
   });
 
-  pushBaseRefs(node, ctx);
-  bindSelf(ctx, qname, node);
+  pushBaseRefs(node.namedChildren.find((c)=>c.type==='anonymous_class') ?? node, ctx);
+  bindSelf(ctx, qname, node.namedChildren.find((c)=>c.type==='anonymous_class') ?? node);
   visitChildren(body, ctx, input);
   ctx.closeScope();
   ctx.container = previousContainer;
@@ -1140,7 +1143,7 @@ function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<st
         }
         return { kind: 'array', value: parts, ...(Object.keys(properties).length ? {properties} : {}) };
       }
-      if (inner.type === 'anonymous_function_creation_expression' || inner.type === 'arrow_function') {
+      if (ANONYMOUS_CALLABLE.includes(inner.type as typeof ANONYMOUS_CALLABLE[number])) {
         return { kind: 'closure', line: inner.startPosition.row + 1 };
       }
       return { kind: 'expr', value: inner.text.slice(0, 120) };
@@ -1196,7 +1199,7 @@ function inlineOf(node: Node, input: ExtractInput): { inlineSource: string } | R
 /** The declaration line up to the body -- enough for an agent to see a call
  *  signature without fetching source. */
 function signatureOf(node: Node, input: ExtractInput, name: string): { signature: string } | Record<string, never> {
-  const body = node.namedChildren.find((c) => c.type === 'compound_statement' || c.type === 'declaration_list');
+  const body = node.namedChildren.find((c) => c.type === 'compound_statement' || c.type === 'declaration_list') ?? anonymousClassBody(node);
   const end = body ? body.startIndex : node.endIndex;
   const text = input.source.slice(node.startIndex, end).trim().replace(/\s+/g, ' ');
   if (text.length === 0 || text.length > 400) return {};
@@ -1207,7 +1210,7 @@ function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
   const value = stringLiteral(node);
   if (value !== null) return {kind:'string',value};
   if (node.type === 'integer') return {kind:'int',value:Number(node.text)};
-  if (['anonymous_function_creation_expression','arrow_function'].includes(node.type)) return {kind:'closure',line:node.startPosition.row+1};
+  if (ANONYMOUS_CALLABLE.includes(node.type as typeof ANONYMOUS_CALLABLE[number])) return {kind:'closure',line:node.startPosition.row+1};
   if (node.type === 'array_creation_expression' && depth < 8) {
     const properties: Record<string, unknown> = {};
     const values: unknown[] = [];

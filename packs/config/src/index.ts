@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { createRequire } from 'node:module';
 import { definePack } from '@saguri/registry';
 import type { GraphDb } from '@saguri/core';
 import { Facts } from '../../support/src/facts.ts';
+const require=createRequire(import.meta.url);
+let yaml:typeof import('yaml')|undefined;
+const parseYaml=(source:string)=>(yaml??=require('yaml') as typeof import('yaml')).parse(source);
 
 export function runConfigPass(db: GraphDb, root: string) {
   const facts = new Facts(db,'config');

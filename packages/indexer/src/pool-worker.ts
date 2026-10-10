@@ -1,4 +1,4 @@
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 /**
  * The worker side of the parse pool.
  *
@@ -24,7 +24,8 @@ const registry = buildRegistry();
 const languages = registry
   .packs()
   .flatMap((pack) => pack.languages ?? [])
-  .map((language) => ({ id: language.id, grammarPath: language.grammarPath, extract: language.extract }));
+  .filter((language) => !workerData?.languageIds || workerData.languageIds.includes(language.id))
+  .map((language) => ({ id: language.id, grammarPath: language.grammarPath, extract: language.extract, ...(language.nativeGrammar?{nativeGrammar:language.nativeGrammar}:{}) }));
 
 const parserPromise = FileParser.create(languages);
 

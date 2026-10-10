@@ -1,6 +1,8 @@
 node_modules/
 dist/
 *.log
+__pycache__/
+*.py[cod]
 
 # local exploration clones (prototype reference checkout) — never commit
 .explore/

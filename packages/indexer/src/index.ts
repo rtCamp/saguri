@@ -2,6 +2,7 @@ import { ParseCache, versionStamp } from './cache.ts';
 import { scanSecrets } from './secrets.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setImmediate as yieldToWorkers } from 'node:timers/promises';
 
 import { type GraphDb, fileContentHash } from '@saguri/core';
 import { FileParser, ParserPool, type ParseOutcome } from '@saguri/parse';
@@ -10,6 +11,7 @@ import type { Registry } from '@saguri/registry';
 import { discover, statFile } from './discovery.ts';
 import { provenanceClassifier, type Provenance } from './provenance.ts';
 import { Writer, type WriteStats } from './writer.ts';
+import type { ResolutionChanges } from './impact.ts';
 
 export { discover, statFile } from './discovery.ts';
 export { provenanceClassifier } from './provenance.ts';
@@ -24,9 +26,11 @@ export interface IndexOptions {
   /** Re-index everything, ignoring content hashes. */
   full?: boolean;
   onProgress?: (done: number, total: number) => void;
+  /** Signature already computed by the caller for this same registry. */
+  extractionStamp?: string;
   /**
    * Parse across a persistent worker pool instead of the main thread.
-   * `true` sizes the pool to the machine; a number pins the worker count.
+   * `true` allows up to eight workers; a number caps the worker count.
    * Off by default: existing callers (tests, embedders) get the exact single-
    * threaded behavior they always had unless they opt in.
    */
@@ -56,10 +60,13 @@ export interface IndexReport {
   extractorsChanged: boolean;
   stamp: string;
   cacheHits: number;
+  parseWorkers: number;
   added: number;
   changed: number;
   flaggedSecrets: string[];
   timings: Record<string, number>;
+  resolutionChanges?: ResolutionChanges;
+  removedSymbols?: string[];
 }
 
 /**
@@ -131,7 +138,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   const languages = registry
     .packs()
     .flatMap((pack) => pack.languages ?? [])
-    .map((language) => ({ id: language.id, grammarPath: language.grammarPath, extract: language.extract }));
+    .map((language) => ({ id: language.id, grammarPath: language.grammarPath, extract: language.extract, ...(language.nativeGrammar?{nativeGrammar:language.nativeGrammar}:{}) }));
 
   if (languages.length === 0) throw new Error('no language packs registered');
 
@@ -156,19 +163,30 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   // are the old code's. Comparing a signature of the extractors themselves is
   // what makes that impossible -- and reparsing WordPress core costs 3.5s, which
   // is not a price worth being wrong for.
-  const classify = provenanceClassifier(registry.provenanceRules(root));
-  const signature = versionStamp(languages);
+  const provenanceRules=registry.provenanceRules(root);
+  const classify = provenanceClassifier(provenanceRules);
+  const provenanceSignature=fileContentHash(JSON.stringify(provenanceRules));
+  const signature = options.extractionStamp ?? versionStamp(languages);
   const cache = new ParseCache(root);
   const stamped = db.getMeta('extractor_signature');
   // A fresh index has nothing to invalidate, and saying "reparsed everything" on
   // a first run is noise rather than news.
   const extractorsChanged = stamped !== null && stamped !== signature;
-  const full = options.full === true || extractorsChanged;
+  const full = options.full === true || extractorsChanged ||
+    (db.getMeta('provenance_signature')!==null && db.getMeta('provenance_signature')!==provenanceSignature);
 
-  const dirtyCount=found.paths.filter((path)=>{if(full||!previous.has(path))return true;try{return previous.get(path)!==fileContentHash(readFileSync(join(root,path),'utf8'));}catch{return true;}}).length;
+  const failedBefore = new Set<string>((JSON.parse(db.getMeta('verification') ?? '{}').failed ?? []).map((failure:{path:string}) => failure.path));
+  const unchangedPaths=new Set<string>();const dirtySources=new Map<string,{source:string;hash:string}>();
+  const dirtyPaths=found.paths.filter((path)=>{if(full||!previous.has(path)||failedBefore.has(path))return true;try{const source=readFileSync(join(root,path),'utf8'),hash=fileContentHash(source);if(previous.get(path)===hash){unchangedPaths.add(path);return false;}if(dirtySources.size<64&&source.length<2_000_000)dirtySources.set(path,{source,hash});return true;}catch{return true;}});
+  const dirtyCount=dirtyPaths.length;
+  const sourcePaths=dirtyPaths.filter((path)=>classify(path)!=='generated'&&!/\.min\.[a-z]+$|[.-](bundle|packed|compiled)\.[a-z]+$/i.test(path));
+  const languageIds=[...new Set(sourcePaths.map((path)=>registry.languageForPath(path)?.id).filter((id):id is string=>!!id))];
   const requested=typeof options.parallel==='number'?options.parallel:8;
-  const pool=options.parallel && dirtyCount>1 ? await ParserPool.create(POOL_WORKER_URL,{size:Math.min(requested,dirtyCount)}) : null;
-  const parser=dirtyCount>0&&!pool?await FileParser.create(languages):null;
+  if (!Number.isInteger(requested) || requested < 1 || requested > 64) throw new Error('workers must be an integer between 1 and 64');
+  const dirtyBytes=sourcePaths.reduce((total,path)=>total+(statFile(root,path)?.size??0),0);
+  const parallelWork=sourcePaths.length>1&&(sourcePaths.length>=32||dirtyBytes>=256*1024);
+  const pool=options.parallel && parallelWork ? await ParserPool.create(POOL_WORKER_URL,{size:Math.min(requested,4,Math.max(2,Math.ceil(sourcePaths.length/8))),languageIds}) : null;
+  const parser=dirtyCount>0&&!pool?await FileParser.create(languages.filter((language)=>languageIds.includes(language.id))):null;
 
   const report: IndexReport = {
     root,
@@ -179,7 +197,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     generated: [],
     provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0 },
     extractorsChanged,
-    stamp: signature, cacheHits: 0, added: 0, changed: 0, flaggedSecrets: [], timings: {},
+    stamp: signature, cacheHits: 0, parseWorkers:pool?.workers.length??0, added: 0, changed: 0, flaggedSecrets: [], timings: {},
     auxiliary: 0,
     failed: [],
     withSyntaxErrors: 0,
@@ -192,13 +210,10 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   const writer = new Writer(db);
   const present = new Set([...found.paths, ...found.auxiliary]);
 
-  // Phase 1: read, hash, and classify every file -- all cheap and
-  // synchronous -- then parse+extract, the one part worth spreading across a
-  // worker pool. Collected into `prepared`, indexed exactly like
-  // `found.paths`, so phase 2 can write in that same order regardless of which
-  // order the pool's workers actually finished in: write order is what the
-  // determinism guarantee (byte-identical output across runs) depends on, and
-  // the pool completes files out of order by design.
+  // Parse workers may finish out of order, but the single SQLite writer must
+  // consume files in discovery order. Keep one ready batch and dispatch one
+  // bounded lookahead batch before writing it. Workers then parse while the
+  // main thread writes; main-thread parsing keeps the single-batch path.
   type Prepared =
     | { kind: 'skip' }
     | { kind: 'failed'; path: string; error: string }
@@ -214,8 +229,10 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
         outcome: ParseOutcome;
       };
 
-  const prepared: Prepared[] = [];
-  const pending: Promise<void>[] = [];
+  type Batch = { prepared: Prepared[]; pending: Promise<void>[]; completion?: Promise<void>; workerTasks: number; failed?: boolean; error?: unknown };
+  const emptyBatch = (): Batch => ({ prepared: [], pending: [], workerTasks: 0 });
+  let active = emptyBatch();
+  let nextPath = 0;
   let done = 0;
   const total = found.paths.length;
   const tick = () => {
@@ -225,10 +242,19 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
 
   let writeSeconds=0;
   const parsingStarted=performance.now();
-  const writePrepared = () => {
+  const writePrepared = async (prepared: Prepared[], overlap: boolean) => {
     const writeStarted=performance.now();
-    db.transaction(() => {
+    const apply = async () => {
+    let sliceStarted = performance.now();
     for (const entry of prepared) {
+      // Worker results drive the pool's next-task dispatch on this thread.
+      // Yield between complete file writes so a long batch cannot starve that
+      // dispatch. The outer transaction stays open, each file's savepoint does
+      // not. Neither worker callbacks nor cache writes use this connection.
+      if (overlap && performance.now() - sliceStarted >= 8) {
+        await yieldToWorkers();
+        sliceStarted = performance.now();
+      }
       switch (entry.kind) {
         case 'skip':
           continue;
@@ -247,13 +273,14 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
             provenance: 'generated',
           });
           report.generated.push(entry.path);
+          report.changedPaths.push(entry.path);
+          db.db.run('DELETE FROM file_health WHERE path=?', [entry.path]);
           report.provenance.generated++;
           continue;
         case 'parsed':
           try {
             if (entry.outcome.hasErrors) report.withSyntaxErrors++;
             const provenance = classify(entry.path);
-            db.db.run('INSERT OR REPLACE INTO file_health VALUES(?,?,?)', [entry.path, Number(entry.outcome.hasErrors), JSON.stringify(report.flaggedSecrets.includes(entry.path))]);
             writer.write({
               path: entry.path,
               lang: entry.languageId,
@@ -263,6 +290,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
               result: entry.outcome.result,
               provenance,
             });
+            db.db.run('INSERT OR REPLACE INTO file_health VALUES(?,?,?)', [entry.path, Number(entry.outcome.hasErrors), JSON.stringify(report.flaggedSecrets.includes(entry.path))]);
             report.provenance[provenance]++;
             report.changedPaths.push(entry.path);
             report.parsed++;
@@ -275,31 +303,31 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       }
     }
 
-    });
+    };
+    // An unchanged/failed-only batch needs reporting, not a SQLite transaction.
+    if (prepared.some((entry) => entry.kind === 'parsed' || entry.kind === 'generated')) await db.transactionAsync(apply);
+    else await apply();
     writeSeconds+=(performance.now()-writeStarted)/1000;
     prepared.length = 0;
   };
-  db.transaction(() => {
-    for (const path of previous.keys()) if (!present.has(path)) {
-      writer.removeFile(path);
-      db.db.run('DELETE FROM file_health WHERE path=?', [path]);
-      report.changedPaths.push(path); report.removed++;
-    }
-  });
-  for (let i = 0; i < total; i++) {
+  const prepareBatch = (batch: Batch) => {
+  const { prepared, pending } = batch;
+  for (let count = 0; nextPath < total && count < 64; count++) {
     const slot = prepared.length;
-    const path = found.paths[i]!;
+    const path = found.paths[nextPath++]!;
     const language = registry.languageForPath(path);
     if (!language) {
       prepared[slot] = { kind: 'skip' };
       tick();
       continue;
     }
+    if (unchangedPaths.has(path)) { prepared[slot]={kind:'unchanged'};tick();continue; }
 
     let source: string;
     let stat;
     try {
-      source = readFileSync(join(root, path), 'utf8');
+      source = dirtySources.get(path)?.source ?? readFileSync(join(root, path), 'utf8');
+      dirtySources.delete(path);
       stat = statFile(root, path);
     } catch (error) {
       prepared[slot] = { kind: 'failed', path, error: (error as Error).message };
@@ -308,7 +336,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     }
 
     const hash = fileContentHash(source);
-    if (!full && previous.get(path) === hash) {
+    if (!full && !failedBefore.has(path) && previous.get(path) === hash) {
       prepared[slot] = { kind: 'unchanged' };
       tick();
       continue;
@@ -339,15 +367,22 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     if (cached) {
       report.cacheHits++;
       const original = cached.result.symbols.find((symbol) => symbol.kind === 'file')?.qname;
+      for (const scope of cached.result.scopes) {
+        if (scope.kind === 'file') scope.name = path;
+        else if (original && scope.name?.startsWith(original + ':')) scope.name = path + scope.name.slice(original.length);
+      }
       for (const symbol of cached.result.symbols) {
         if (symbol.kind === 'file') { symbol.name = path.split('/').pop() ?? path; symbol.qname = path; }
         else if (original && symbol.qname.startsWith(original + ':')) symbol.qname = path + symbol.qname.slice(original.length);
       }
     }
     prepared[slot] = { kind: 'skip' };
-    const parseOne = cached ? Promise.resolve(cached) : Promise.resolve().then(() => pool
+    // Dispatch now: deferring pool.parse to a microtask would leave workers
+    // idle throughout the synchronous write of the previous batch.
+    const parseOne = cached ? Promise.resolve(cached) : pool
       ? pool.parse({ path, source, languageId })
-      : parser!.parse({ path, source, languageId }));
+      : Promise.resolve().then(() => parser!.parse({ path, source, languageId }));
+    if (!cached && pool) batch.workerTasks++;
     pending.push(
       parseOne.then(
         (outcome) => {
@@ -362,12 +397,38 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
         },
       ),
     );
-    if (pending.length >= 64) { await Promise.all(pending); pending.length = 0; writePrepared(); }
   }
-
-  await Promise.all(pending);
-  writePrepared();
-  await pool?.close();
+  // Observe rejection immediately, including while the previous batch yields.
+  // Re-throw at consumption; a lookahead cache/progress failure must not become
+  // an unhandled rejection or let an incomplete batch enter the writer.
+  batch.completion = Promise.all(pending).then(() => {}, (error: unknown) => { batch.failed = true; batch.error = error; });
+  };
+  try {
+    db.transaction(() => {
+      for (const path of previous.keys()) if (!present.has(path)) {
+        writer.removeFile(path);
+        db.db.run('DELETE FROM file_health WHERE path=?', [path]);
+        report.changedPaths.push(path); report.removed++;
+      }
+    });
+    prepareBatch(active);
+    while (active.prepared.length) {
+      await active.completion;
+      if (active.failed) throw active.error;
+      const ready = active;
+      // Install the next batch before preparing it so cleanup also owns tasks
+      // dispatched before a synchronous preparation/write failure.
+      active = emptyBatch();
+      if (pool) prepareBatch(active);
+      await writePrepared(ready.prepared, !!pool && active.workerTasks > 0);
+      if (!pool) prepareBatch(active);
+    }
+  } finally {
+    const settled = Promise.allSettled(active.pending);
+    await pool?.close();
+    await settled;
+    parser?.close();
+  }
 
   db.transaction(() => {
     // Non-source files a pack asked for -- schema and configuration. Recorded
@@ -395,12 +456,15 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     db.setMeta('indexed_at', String(Date.now()));
     db.setMeta('root', root);
     db.setMeta('extractor_signature', signature);
+    db.setMeta('provenance_signature', provenanceSignature);
     db.setMeta('stamp', signature);
     db.setMeta('verification', JSON.stringify({ parse_errors: db.db.prepare('SELECT count(*) count FROM file_health WHERE syntax_errors=1').get(), failed: report.failed, flagged_secrets: db.db.prepare("SELECT path FROM file_health WHERE secrets='true' ORDER BY path").all(), zero_symbol_files: db.db.query<{count:number}, []>("SELECT count(*) count FROM files f WHERE f.lang IS NOT NULL AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.file_id=f.id AND s.kind != 'file')").get()?.count ?? 0 }));
     if (report.changedPaths.length) db.setMeta('clusters_stale', 'true');
   });
 
   report.stats = writer.stats;
+  report.resolutionChanges = writer.impact.changes;
+  report.removedSymbols = writer.removedSymbols;
   report.timings.discover=discoverySeconds;
   report.timings.write=writeSeconds;
   report.timings.read_hash_parse=(performance.now()-parsingStarted)/1000-writeSeconds;

@@ -9,6 +9,7 @@
   "dependencies": {
     "@saguri/core": "*",
     "@saguri/parse": "*",
-    "@saguri/registry": "*"
+    "@saguri/registry": "*",
+    "tree-sitter-php": "0.23.11"
   }
 }

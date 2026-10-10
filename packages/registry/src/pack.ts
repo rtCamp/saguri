@@ -1,4 +1,4 @@
-import type { Extractor } from '@saguri/parse';
+import type { Extractor, NativeGrammar } from '@saguri/parse';
 
 import type { EdgeKind, SymbolKind } from './kinds.ts';
 
@@ -23,11 +23,10 @@ export interface LanguagePack {
   readonly id: string;
   /** File extensions this language claims, lowercase and dot-prefixed. */
   readonly extensions: readonly string[];
-  /** Absolute path to the vendored grammar, supplied by the pack via a
-   *  `with { type: 'file' }` import so it embeds into the compiled binary.
-   *  WASM, not native: two or more Bun workers doing sustained NAPI allocation
-   *  panics Bun, and WASM measured fastest in a worker pool regardless. */
+  /** Vendored WASM grammar for callers that opt out of the native descriptor. */
   readonly grammarPath: string;
+  /** Node binding avoids WASM optimizing-compiler memory spikes. */
+  readonly nativeGrammar?: NativeGrammar;
   /** Builds the scope tree, symbols, bindings and refs for one parsed file. */
   readonly extract: Extractor;
   /**

@@ -30,7 +30,7 @@ npm run sgr -- path syncInvoice sync_invoice --repo demos/frappe
 
 ## Commands
 
-- `index <repo> [--no-clusters | --clusters-only] [--json]`: update the repo graph, flows and optional clusters.
+- `index <repo> [--no-clusters | --clusters-only] [--canonical] [--json]`: update the repo graph, flows and clusters by default. Consumer's cluster export needs fresh clusters.
 - `brief <task>`: budgeted context, signatures, author summaries and small bodies.
 - `refs <symbol> [--callers | --callees]`: references with coordinates.
 - `trace <symbol> [--up]`: bounded breadth-first execution trace.
@@ -45,6 +45,8 @@ npm run sgr -- path syncInvoice sync_invoice --repo demos/frappe
 Query commands accept `--repo`, `--json`, `--budget` (estimated tokens) and `--cursor`. Stable ID prefixes of at least six characters are accepted when unique. A cursor is invalid after its result changes. Use `flow --export --out clusters.json` to write the complete export inside `.saguri/` without the response cap. Exported pages are acknowledged after emission; `--changed` compares fingerprints to those acknowledgements.
 
 Indexes and caches default to `<repo>/.saguri/`. Set `SAGURI_CACHE_DIR` to share sanitized parse results. Index locking exits with code 73 if another indexer holds the repo lock. A crashed process may leave `index.lock`; verify that its recorded PID is no longer running before removing it.
+
+Indexing keeps a mutable SQLite working graph by default. Verified unchanged runs skip graph writes; edits refresh affected resolution, flows and search. Use `index <repo> --canonical` when you need a compact, byte-identical database artifact across fresh and incremental histories. Canonical publication adds whole-graph work. `--workers <n>` sets a maximum; the current pool caps at four, and small dirty batches use fewer workers and only their required grammars. Built-in packs use pinned native Tree-sitter bindings on Node; custom packs can still supply a WASM grammar. Recognized TypeDoc renderer assets remain tracked as generated files. [The frozen-baseline comparison](docs/final-optimization.md) records current clustered build times, memory and accuracy checks; [earlier optimization results](docs/optimization-results.md) retain the historical measurements.
 
 `install <repo>` writes the generated skill, a marked instruction block and a nonblocking prompt hook. `--no-skill`, `--no-instructions`, `--no-hook` skip each part; `--pre-tool` adds the optional broad-search nudge. `uninstall <repo>` removes owned additions and preserves user content. Settings are parsed as JSONC and backed up before edits. Usage stays local.
 

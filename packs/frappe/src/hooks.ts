@@ -130,10 +130,11 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
   }
 
   // -------------------------------------------------------------- hooks.py
-  const parser = await FileParser.create([
-    { id: 'python', grammarPath, extract: () => ({ scopes: [], symbols: [], bindings: [], refs: [], imports: [] }) },
-  ]);
+  const parser = allHooks.length ? await FileParser.create([
+    { id: 'python', grammarPath, nativeGrammar:{bindingRoot:'../..',module:'tree-sitter-python'}, extract: () => ({ scopes: [], symbols: [], bindings: [], refs: [], imports: [] }) },
+  ]) : null;
 
+  try {
   for (const file of allHooks) {
     let source: string;
     try {
@@ -142,7 +143,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
       continue;
     }
 
-    const assignments = parseModuleAssignments(parser, file.path, source);
+    const assignments = parseModuleAssignments(parser!, file.path, source);
     const overrideMap=assignments.override_doctype_class??{};
     const extensionMap=assignments.extend_doctype_class??{};
     for(const doctype of new Set([...Object.keys(overrideMap),...Object.keys(extensionMap)])) {
@@ -235,6 +236,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
     }
   }
 
+  } finally {parser?.close();}
   // ------------------------------------------------- whitelisted endpoints
   // `@frappe.whitelist()` marks a function as a callable API endpoint. The
   // decorator is a call reference on the function's own line range.

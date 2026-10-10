@@ -12,7 +12,7 @@ export function toSlug(value: string): string {
 }
 
 export function start(view: any): void {
-  // Untyped receiver, so this falls all the way to the globally-unique rung
-  // and crosses .ts -> .js to get there.
+  // An untyped receiver gives no evidence for the class in another module.
+  // A unique method name alone must stay below the trusted threshold.
   view.run();
 }

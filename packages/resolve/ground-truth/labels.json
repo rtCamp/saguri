@@ -56,8 +56,8 @@
     },
     {
       "at": "js/typed.ts:17:run",
-      "expect": "App.run",
-      "why": "untyped receiver, and App.run is the only `run` in the tree -- the globally-unique rung, reached across .ts -> .js"
+      "expect": null,
+      "why": "Untyped parameter in an ES module: uniqueness of a method name does not establish the receiver type; App is not exported or imported."
     },
     {
       "at": "php/src/Data/Repo.php:7:User",
@@ -171,8 +171,8 @@
     },
     {
       "at": "js/widgets.js:6:measure",
-      "expect": "measure",
-      "why": "two declarations; lib/legacy.js takes one parameter and does not read `arguments`, so it cannot be a three-argument call. Both share the bare qname, and lib/measure.js is the one this reaches"
+      "expect": null,
+      "why": "widgets.js is an ES module with no import for measure. Matching another module's exported function by argument count cannot introduce that binding into this module's scope. Keep it below the trusted floor."
     },
     {
       "at": "js/widgets.js:11:render",

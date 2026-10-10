@@ -3,7 +3,8 @@ import { scanSecrets } from './secrets.ts';
 import type { Statement } from '../../core/src/sqlite.ts';
 
 import { type GraphDb, symbolId } from '@saguri/core';
-import type { ExtractResult } from '@saguri/parse';
+import type { ExtractResult, ExtractedSymbol } from '@saguri/parse';
+import { Impact, resolutionShape } from './impact.ts';
 
 export interface FileWriteInput {
   path: string;
@@ -36,6 +37,8 @@ export interface WriteStats {
  * discriminator), which is what makes them survive edits -- see ids.ts.
  */
 export class Writer {
+  readonly impact: Impact;
+  readonly removedSymbols: string[] = [];
   readonly #db: GraphDb;
   readonly #insertFile: Statement;
   readonly #deleteFile: Statement;
@@ -43,11 +46,10 @@ export class Writer {
   readonly #insertSymbol: Statement;
   readonly #insertBinding: Statement;
   readonly #insertRef: Statement;
+  readonly #refBatches = new Map<number, Statement>();
   readonly #linkScope: Statement;
   readonly #clearRefs: Statement;
-  readonly #clearSymbols: Statement;
   readonly #clearScopes: Statement;
-  readonly #ownerOf: Statement;
 
   readonly stats: WriteStats = {
     files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0, crossFileCollisions: 0,
@@ -55,6 +57,7 @@ export class Writer {
 
   constructor(db: GraphDb) {
     this.#db = db;
+    this.impact = new Impact(db);
     const raw = db.db;
 
     this.#insertFile = raw.prepare(
@@ -72,18 +75,23 @@ export class Writer {
     // deps.depends_on cascades -- silently destroying every inbound dependency
     // and leaving dependents un-relinked after an edit.
     this.#clearRefs = raw.prepare(`DELETE FROM refs WHERE file_id = ?`);
-    this.#clearSymbols = raw.prepare(`DELETE FROM symbols WHERE file_id = ?`);
     this.#clearScopes = raw.prepare(`DELETE FROM scopes WHERE file_id = ?`);
     this.#insertScope = raw.prepare(
       `INSERT INTO scopes (file_id, parent_id, kind, name, line_start, line_end, off_start, off_end)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.#insertSymbol = raw.prepare(
       `INSERT INTO symbols (id, file_id, scope_id, kind, name, qname, lang,
          line_start, line_end, col_start, col_end, off_start, off_end,
-         doc, signature, inline_source, meta)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO NOTHING`,
+         doc, signature, inline_source, meta, content_hash, summary, doc_fields, doc_drift)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET scope_id=excluded.scope_id, kind=excluded.kind,
+         name=excluded.name,qname=excluded.qname,lang=excluded.lang,
+         line_start=excluded.line_start,line_end=excluded.line_end,col_start=excluded.col_start,col_end=excluded.col_end,
+         off_start=excluded.off_start,off_end=excluded.off_end,doc=excluded.doc,
+         signature=excluded.signature,inline_source=excluded.inline_source,meta=excluded.meta,
+         content_hash=excluded.content_hash,summary=excluded.summary,doc_fields=excluded.doc_fields,doc_drift=excluded.doc_drift
+       WHERE symbols.file_id=excluded.file_id`,
     );
     this.#insertBinding = raw.prepare(
       /*
@@ -115,7 +123,6 @@ export class Writer {
        -- what the row means: a name declared global here is a global.
        kind = CASE WHEN 'global' IN (bindings.kind, excluded.kind) THEN 'global' ELSE bindings.kind END`,
     );
-    this.#ownerOf = raw.prepare(`SELECT file_id FROM symbols WHERE id = ?`);
     this.#linkScope = raw.prepare(`UPDATE scopes SET symbol_id = ? WHERE id = ?`);
     this.#insertRef = raw.prepare(
       `INSERT INTO refs (file_id, scope_id, name, receiver, role, line, col, off,
@@ -126,7 +133,22 @@ export class Writer {
 
   /** Replaces a file's contents, preserving its id. */
   write(input: FileWriteInput): number {
-    input = { ...input, result: JSON.parse(scanSecrets(JSON.stringify(input.result)).source) };
+    const stats={...this.stats};const changes=this.impact.changes;
+    const before={names:changes.names.length,dependents:changes.dependents.length,global:changes.global,removed:this.removedSymbols.length};
+    this.#db.db.exec('SAVEPOINT write_file');
+    try {const id=this.writeFile(input);this.#db.db.exec('RELEASE write_file');return id;}
+    catch(error){
+      this.#db.db.exec('ROLLBACK TO write_file; RELEASE write_file');
+      Object.assign(this.stats,stats);changes.names.length=before.names;changes.dependents.length=before.dependents;changes.global=before.global;this.removedSymbols.length=before.removed;
+      throw error;
+    }
+  }
+
+  private writeFile(input: FileWriteInput): number {
+    const scanned=scanSecrets(JSON.stringify(input.result));
+    // Parse outcomes already obey the plain-JSON pack contract. Copy their
+    // entire object graph only when sanitization actually changed a value.
+    if(scanned.fingerprints.length)input={...input,result:JSON.parse(scanned.source)};
     const row = this.#insertFile.get(
       input.path, input.lang, input.contentHash, input.size, input.mtime, Date.now(),
       input.provenance ?? 'first_party',
@@ -134,10 +156,10 @@ export class Writer {
     if (!row) throw new Error(`failed to insert file row for ${input.path}`);
     const fileId = row.id;
 
-    // refs before symbols before scopes: refs and scopes both reference
-    // symbols, and symbols reference scopes.
+    const previous = this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(fileId) as {id:string}[];
+    // Scope deletion nulls a surviving symbol's scope pointer, not its inbound
+    // reference targets. Reattach those symbols to the new scopes below.
     this.#clearRefs.run(fileId);
-    this.#clearSymbols.run(fileId);
     this.#clearScopes.run(fileId);
     this.stats.files++;
 
@@ -145,16 +167,16 @@ export class Writer {
     // Scopes are emitted parent-before-child, so a single pass resolves parents.
     for (const scope of input.result.scopes) {
       const parent = scope.parentLocalId === null ? null : (scopeIds.get(scope.parentLocalId) ?? null);
-      const inserted = this.#insertScope.get(
+      const inserted = this.#insertScope.run(
         fileId, parent, scope.kind, scope.name,
         scope.lineStart, scope.lineEnd, scope.offStart, scope.offEnd,
-      ) as { id: number } | null;
-      if (!inserted) continue;
-      scopeIds.set(scope.localId, inserted.id);
+      );
+      scopeIds.set(scope.localId, Number(inserted.lastInsertRowid));
       this.stats.scopes++;
     }
 
     const seen = new Set<string>();
+    const ids = new Map<ExtractedSymbol, string>();
     for (const symbol of input.result.symbols) {
       let id = symbolId(input.lang, input.path, symbol.qname, symbol.discriminator);
 
@@ -174,11 +196,10 @@ export class Writer {
         if (seen.has(id)) continue;
       }
       seen.add(id);
+      ids.set(symbol, id);
 
-      const owner = this.#ownerOf.get(id) as { file_id: number } | null;
-      if (owner && owner.file_id !== fileId) this.stats.crossFileCollisions++;
-
-      this.#insertSymbol.run(
+      const fields = parseDoc(symbol.doc);
+      const inserted = this.#insertSymbol.run(
         id, fileId,
         symbol.scopeLocalId === null ? null : (scopeIds.get(symbol.scopeLocalId) ?? null),
         symbol.kind, symbol.name, symbol.qname, input.lang,
@@ -186,9 +207,9 @@ export class Writer {
         symbol.offStart, symbol.offEnd,
         symbol.doc ?? null, symbol.signature ?? null, symbol.inlineSource ?? null,
         JSON.stringify(symbol.meta ?? {}),
+        String(symbol.meta?.contentHash ?? input.contentHash),fields.summary,JSON.stringify(fields),Number(docDrift(fields,symbol.signature)),
       );
-      const fields = parseDoc(symbol.doc);
-      this.#db.db.run('UPDATE symbols SET summary=?, doc_fields=?, doc_drift=?, content_hash=? WHERE id=?', [fields.summary, JSON.stringify(fields), Number(docDrift(fields, symbol.signature)), String(symbol.meta?.contentHash ?? input.contentHash), id]);
+      if (!inserted.changes) {this.stats.crossFileCollisions++;ids.delete(symbol);continue;}
       this.stats.symbols++;
 
       // Link the scope this declaration opens back to it, so a reference can be
@@ -208,16 +229,32 @@ export class Writer {
       this.stats.bindings++;
     }
 
-    for (const ref of input.result.refs) {
+    for (let offset=0;offset<input.result.refs.length;offset+=32) {
+      const length=Math.min(32,input.result.refs.length-offset);
+      let statement=this.#refBatches.get(length);
+      if(!statement){
+        statement=length===1?this.#insertRef:this.#db.db.prepare(`INSERT INTO refs
+          (file_id,scope_id,name,receiver,role,line,col,off,resolved_symbol,confidence,meta)
+          VALUES ${Array(length).fill('(?,?,?,?,?,?,?,?,NULL,0.0,?)').join(',')}`);
+        this.#refBatches.set(length,statement);
+      }
+      const values:(string|number|null)[]=[];
+      for(let i=offset;i<offset+length;i++){
+      const ref=input.result.refs[i]!;
       const meta = { ...(ref.meta ?? {}), ...(ref.qualified ? { qualified: ref.qualified } : {}) };
-      this.#insertRef.run(
+      values.push(
         fileId,
         ref.scopeLocalId === null ? null : (scopeIds.get(ref.scopeLocalId) ?? null),
         ref.name, ref.receiver, ref.role, ref.line, ref.col, ref.off,
         JSON.stringify(meta),
       );
-      this.stats.refs++;
+      }
+      statement.run(...values);
+      this.stats.refs+=length;
     }
+
+    this.impact.update(fileId, input.lang, resolutionShape(input.result, ids));
+    for (const {id} of previous) if (!seen.has(id)) this.removeSymbol(id);
 
     return fileId;
   }
@@ -226,6 +263,13 @@ export class Writer {
   writeAuxiliary(
     input: { path: string; contentHash: string; size: number; mtime: number | null; provenance?: string },
   ): void {
+    const old = this.#db.db.prepare('SELECT id,lang FROM files WHERE path=?').get(input.path) as {id:number;lang:string|null}|null;
+    if (old?.lang) {
+      this.impact.remove(old.id);
+      for (const symbol of this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(old.id) as {id:string}[]) this.removeSymbol(symbol.id);
+      this.#clearRefs.run(old.id); this.#clearScopes.run(old.id);
+      this.#db.db.run('DELETE FROM file_shapes WHERE file_id=?', [old.id]);
+    }
     this.#insertFile.get(
       input.path, null, input.contentHash, input.size, input.mtime, Date.now(),
       input.provenance ?? 'first_party',
@@ -233,6 +277,18 @@ export class Writer {
   }
 
   removeFile(path: string): void {
+    const row = this.#db.db.prepare('SELECT id FROM files WHERE path=?').get(path) as {id:number}|null;
+    if (row) {
+      this.impact.remove(row.id);
+      for (const symbol of this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(row.id) as {id:string}[]) this.removeSymbol(symbol.id);
+    }
     this.#deleteFile.run(path);
+  }
+
+  private removeSymbol(id: string): void {
+    this.#db.db.run('DELETE FROM edges WHERE src=? OR dst=?', [id, id]);
+    this.#db.db.run('DELETE FROM entry_points WHERE symbol_id=?', [id]);
+    this.#db.db.run('DELETE FROM symbols WHERE id=?', [id]);
+    this.removedSymbols.push(id);
   }
 }
