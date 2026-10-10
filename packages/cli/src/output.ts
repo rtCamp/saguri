@@ -1,21 +1,42 @@
 import { createHash } from 'node:crypto';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0,12);
 
-function symbolText(item:any, body:boolean):string {
+/** Repeated record keys and constant values appear once; row values stay intact. */
+function compactRecords(items:any[]):any {
+  const plain=JSON.stringify(items);
+  if(items.length<2||items.some((item)=>!item||typeof item!=='object'||Array.isArray(item)))return items;
+  // Match JSON's omission of undefined object properties before tabulation.
+  items=JSON.parse(plain);
+  const keys=Object.keys(items[0]);
+  if(items.some((item)=>JSON.stringify(Object.keys(item))!==JSON.stringify(keys)))return items;
+  const common=Object.fromEntries(keys.filter((key)=>items.every((item)=>JSON.stringify(item[key])===JSON.stringify(items[0][key]))).map((key)=>[key,items[0][key]]));
+  const columns=keys.filter((key)=>!Object.hasOwn(common,key));
+  const table={common,columns,rows:items.map((item)=>columns.map((key)=>item[key]))};
+  return JSON.stringify(table).length<plain.length?table:items;
+}
+
+function compactResult(result:any):any {
+  const key=Array.isArray(result?.items)?'items':Array.isArray(result?.symbols)?'symbols':null;
+  return key?{...result,[key]:compactRecords(result[key])}:result;
+}
+
+function symbolText(item:any, body:boolean, includePath=true, bodyHint=true):string {
   const location=`${item.path}:${item.lineStart}-${item.lineEnd}`;
-  const lines=[`${location} ${item.qname??item.name} id=${String(item.id).slice(0,8)}`];
-  if(item.signature)lines.push(item.signature);
+  const lines=[`${includePath?location:`${item.lineStart}-${item.lineEnd}`} ${item.qname??item.name} id=${String(item.id).slice(0,8)}`];
+  const inline=body&&item.inlineSource;
+  const normalize=(value:string)=>value.replace(/\s+/g,' ').trim();
+  if(item.signature&&(!inline||!normalize(inline).startsWith(normalize(item.signature))))lines.push(item.signature);
   if(item.summary)lines.push(item.summary);
   if(item.why)lines.push(item.why);
   if(Array.isArray(item.windows)) {
     lines.push(`Excerpt: ${item.shownLines}/${item.totalLines} lines; ${item.totalMatches} matching lines. Omitted lines are not evidence of absence.`);
-    for(const window of item.windows){lines.push(`${item.path}:${window.lineStart}-${window.lineEnd}`);lines.push(...window.source.split('\n').map((line:string,index:number)=>`${window.lineStart+index}: ${line}`));}
+    for(const window of item.windows){lines.push(`lines ${window.lineStart}-${window.lineEnd}:`);lines.push(...window.source.split('\n').map((line:string,index:number)=>`${window.lineStart+index}: ${line}`));}
     if(!item.windows.length)lines.push(item.totalMatches?'Matching line exceeds the budget; increase --budget.':'No literal match in this declaration; try other terms.');
     if(item.truncated)lines.push('Matching context truncated; refine --find or increase --budget/--lines.');
   }
   if(body) {
     if(item.inlineSource)lines.push(...item.inlineSource.split('\n').map((line:string,index:number)=>`${item.lineStart+index}: ${line}`));
-    else lines.push(`Body not stored; sgr source ${String(item.id).slice(0,8)} --find "term|term" or --tail.`);
+    else if(bodyHint)lines.push(`Body not stored; sgr source ${String(item.id).slice(0,8)} --find "term|term" or --tail.`);
   }
   return lines.join('\n');
 }
@@ -24,12 +45,15 @@ function textResult(result:any, body:boolean):string {
   if(result?.path && result.lineStart!==undefined && result.lineEnd!==undefined)return symbolText(result,body);
   const symbols=Array.isArray(result?.symbols);
   const items=symbols?result.symbols:Array.isArray(result?.items)?result.items:null;
-  if(!items)return JSON.stringify(result,null,2);
+  if(!items)return JSON.stringify(result);
   let text:string;
   if(symbols) {
-    text=items.map((item:any)=>symbolText(item,true)).join('\n\n');
-    if(result.hooks?.length)text+='\nHooks: '+JSON.stringify(result.hooks);
-    if(result.entities?.length)text+='\nEntities: '+JSON.stringify(result.entities);
+    let previousPath:string|undefined;
+    text=items.map((item:any)=>{const path=item.path===previousPath?'':item.path+'\n';previousPath=item.path;return path+symbolText(item,true,false,false);}).join('\n\n');
+    const missing=items.filter((item:any)=>!item.inlineSource).map((item:any)=>String(item.id).slice(0,8));
+    if(missing.length)text+=`\nBodies not stored: ${missing.join(',')}. Use sgr source <id> --find "term|term" or --tail.`;
+    if(result.hooks?.length)text+='\nHooks: '+JSON.stringify(compactRecords(result.hooks));
+    if(result.entities?.length)text+='\nEntities: '+JSON.stringify(compactRecords(result.entities));
   }else {
     const groups=new Map<string,any[]>();
     for(const item of items){const path=item.path??'(graph)';groups.set(path,[...(groups.get(path)??[]),item]);}
@@ -40,7 +64,8 @@ function textResult(result:any, body:boolean):string {
   return text;
 }
 
-export function formatResult(value:any,options:{json:boolean;budget?:number;cursor?:string;body?:boolean}):{text:string;emitted:any[];truncated:boolean} {
+export function formatResult(value:any,options:{json:boolean;compact?:boolean;budget?:number;cursor?:string;body?:boolean}):{text:string;emitted:any[];truncated:boolean} {
+  if(options.json&&options.compact)throw new Error('use either --json or --compact');
   if(options.budget!==undefined&&(!Number.isFinite(options.budget)||options.budget<=0))throw new Error('--budget must be a positive number');
   const cap=Math.min(24_000,Math.max(512,Math.floor(options.budget??3000)*3));
   if(!options.body && value && !Array.isArray(value) && 'inlineSource' in value)value={...value,inlineSource:undefined};
@@ -55,7 +80,7 @@ export function formatResult(value:any,options:{json:boolean;budget?:number;curs
       const item=list[index];const next=Array.isArray(value)?{items:[...response,item],total:list.length}:{...value,[key!]:[...response,item]};
       // Export receipts cover the structured cluster, even when its text
       // summary is small. Preserve member paging before acknowledging it.
-      const size=options.json||Array.isArray(item?.members)?JSON.stringify(next).length:textResult(next,options.body===true).length;
+      const size=Array.isArray(item?.members)||options.json?JSON.stringify(next).length:options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
       if(Object.keys(parts).length||size>cap-256){
         if(!response.length&&item&&Array.isArray(item.members)){
           const page=nestedPage(item,parts,cap-512);
@@ -69,7 +94,7 @@ export function formatResult(value:any,options:{json:boolean;budget?:number;curs
     result={...(Array.isArray(value)?{}:value),[key??'items']:response,total:value?.total??list.length,truncated,cursor:nextOffset<list.length?Buffer.from(JSON.stringify({stamp,offset:nextOffset,parts:nextParts})).toString('base64url'):null};
     if(!response.length&&nextOffset<list.length)result.error='An item exceeds the response budget; increase --budget or narrow the query.';
   }
-  let text=options.json?JSON.stringify(result):textResult(result,options.body===true);
+  let text=options.json?JSON.stringify(result):options.compact?JSON.stringify(compactResult(result)):textResult(result,options.body===true);
   if(text.length>cap){result={truncated:true,error:'Result exceeds the response budget; narrow the query.',preview:text.slice(0,Math.max(100,Math.floor(cap/2)))};text=JSON.stringify(result);}
   return {text:text+'\n',emitted,truncated:result?.truncated===true};
 }

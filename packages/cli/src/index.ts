@@ -19,7 +19,7 @@ usage: sgr <command> [options]
   version               print the version
 
 Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel --canonical
-Query options: --repo <path> --json --budget <tokens> --cursor <value> --body
+Query options: --repo <path> --json | --compact --budget <tokens> --cursor <value> --body
 Status: --verify checks files on disk; default reads the last-index snapshot.
 Install: --no-skill --no-instructions --no-hook --pre-tool
 `;
@@ -284,7 +284,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       try {
         const result = tool.run(db, toolArgs(tool, positional, flags));
         const { formatResult } = await import('./output.ts');
-        const formatted = formatResult(result,{json,...(flags.has('budget')?{budget:Number(flags.get('budget'))}:{}),...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
+        const formatted = formatResult(result,{json,compact:flags.get('compact')===true,...(flags.has('budget')?{budget:Number(flags.get('budget'))}:{}),...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
         process.stdout.write(formatted.text);
         const { logCommand } = await import('./fast-status.ts');
         logCommand(queryRoot,command);

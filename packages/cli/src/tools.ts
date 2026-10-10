@@ -15,7 +15,7 @@ import type { ToolDef } from '@saguri/tools';
  */
 
 /** Flags that mean something to the CLI itself, whatever tool is running. */
-export const GLOBAL_FLAGS: readonly string[] = ['json', 'local', 'repo', 'help', 'h', 'budget', 'cursor', 'body'];
+export const GLOBAL_FLAGS: readonly string[] = ['json', 'compact', 'local', 'repo', 'help', 'h', 'budget', 'cursor', 'body'];
 
 interface Property {
   type?: string;
@@ -146,6 +146,6 @@ export function help(tool: ToolDef): string {
     const label = req.has(name) ? `<${name}>` : `--${name.replaceAll('_', '-')}`;
     lines.push(`  ${label.padEnd(18)} ${spec.description ?? ''}`);
   }
-  lines.push('', 'Answers JSON. --json puts it on one line.');
+  lines.push('', 'Default: compact text. --compact: complete records in JSON tables. --json: conventional JSON records. Choose one flag.');
   return `${lines.join('\n')}\n`;
 }
