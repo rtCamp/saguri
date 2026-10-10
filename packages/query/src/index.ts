@@ -146,6 +146,19 @@ export function search(db: GraphDb, query: string, limit?: number): Bounded<Sear
   let rows = run('AND');
   if (rows.length === 0) rows = run('OR');
 
+  // A prose query can name several functions. BM25 over their documentation
+  // can otherwise rank callers above the functions explicitly requested.
+  const names = [...new Set(terms.filter((term) => terms.length === 1 || term.includes('_') || /[a-z][A-Z]/.test(term)))].slice(0, 64);
+  if (names.length) {
+    const placeholders = names.map(() => '?').join(',');
+    const exact = db.db.prepare(`SELECT s.id, s.name, s.qname, s.kind, f.path, s.line_start AS line,
+      s.signature, s.doc FROM symbols s JOIN files f ON f.id=s.file_id
+      WHERE s.kind != 'file' AND (s.name IN (${placeholders}) OR s.qname IN (${placeholders}))
+      ORDER BY s.id LIMIT ?`).all(...names, ...names, n + 1) as SearchHit[];
+    exact.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name));
+    rows = [...new Map([...exact, ...rows].map((row) => [row.id, row])).values()].slice(0, n + 1);
+  }
+
   // Exact-name matches first: an agent searching a symbol usually knows it.
   const lowered = query.toLowerCase();
   rows.sort((a, b) => Number(b.name.toLowerCase() === lowered) - Number(a.name.toLowerCase() === lowered));
@@ -192,6 +205,7 @@ export function getSymbol(db: GraphDb, id: string): SymbolDetail | null {
 
 /** Resolve a user-supplied name or id to a symbol id. */
 export function lookup(db: GraphDb, nameOrId: string): string | null {
+  if (/^#[\da-f]{6,}$/i.test(nameOrId)) nameOrId = nameOrId.slice(1);
   const direct = db.db.prepare(`SELECT id FROM symbols WHERE id = ?`).get(nameOrId) as { id: string } | null;
   if (direct) return direct.id;
   const short = db.db.prepare("SELECT id FROM symbols WHERE substr(id,1,?)=? ORDER BY id LIMIT 2").all(nameOrId.length, nameOrId) as {id:string}[];
@@ -454,7 +468,12 @@ export function contextPack(
   const budget = options.budget ?? 12_000;
   const limit = clamp(options.limit ?? 8);
 
-  const hits = search(db, query, limit).items;
+  const found = search(db, query, limit).items;
+  const words = query.match(/[\p{L}\p{N}_$]+/gu) ?? [];
+  const identifiers = words.filter((word) => word.includes('_') || /[a-z][A-Z]/.test(word));
+  const named = new Set(identifiers.length ? identifiers : [query.trim()]);
+  const requested = found.filter((hit) => named.has(hit.name) || named.has(hit.qname));
+  const hits = requested.length ? requested : found;
   const symbols: (SymbolDetail & { why: string })[] = [];
   let size = 0;
   let truncated = false;
@@ -472,13 +491,14 @@ export function contextPack(
 
   for (const hit of hits) if (!push(hit.id, 'matched the query')) break;
 
-  // One hop out from the best match: what it calls, and who calls it.
-  const seed = hits[0];
-  if (seed && !truncated) {
-    for (const c of callees(db, seed.id, { limit: 5 }).items) {
+  // Named-function questions need their implementations and outgoing helpers,
+  // rather than unrelated callers that happened to repeat the search words.
+  for (const seed of requested.length ? hits : hits.slice(0, 1)) {
+    if(truncated)break;
+    for (const c of callees(db, seed.id, { limit: 3 }).items) {
       if (!push(c.id, `called by ${seed.name}`)) break;
     }
-    for (const c of callers(db, seed.id, { limit: 5 }).items) {
+    if(!requested.length)for (const c of callers(db, seed.id, { limit: 3 }).items) {
       if (!push(c.id, `calls ${seed.name}`)) break;
     }
   }

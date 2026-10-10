@@ -73,7 +73,7 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'context_pack',
     description:
-      'START HERE for most tasks. Given a task description, returns a token-budgeted slice of the graph: matching symbols with their signatures, docs and inline source where small, one hop of callers and callees, plus any framework hooks or entities named in the task. One call instead of eight.',
+      'START HERE for most tasks. Given a task description, returns a token-budgeted slice of the graph: matching symbols with signatures, docs and small inline source, bounded outgoing helpers for named functions, and callers for general discovery, plus matching framework hooks and entities. Reuse this evidence before making additional lookups.',
     inputSchema: schema(
       {
         query: str('What you are trying to do, in words. e.g. "change how post revisions are saved"'),

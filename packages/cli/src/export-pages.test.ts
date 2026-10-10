@@ -17,3 +17,16 @@ test('large cluster members paginate within the cap and acknowledge only complet
   } while(cursor);
   assert.deepEqual(seen,members);assert.ok(pages>1);
 });
+
+test('compact text cannot acknowledge a cluster before its structured members are paged', () => {
+  const cluster={id:'cluster',kind:'community',members:Array.from({length:1000},(_,id)=>({id:String(id),summary:'A member.'})),fingerprint:'fingerprint'};
+  let cursor:string|undefined;let pages=0;
+  do {
+    const page=formatResult([cluster],{json:false,budget:1000,...(cursor?{cursor}:{})});
+    assert.ok(page.text.length<=3000);
+    if(page.truncated){assert.deepEqual(page.emitted,[]);cursor=page.text.match(/cursor=([\w-]+)/)?.[1];assert.ok(cursor);}
+    else {assert.deepEqual(page.emitted,[cluster]);cursor=undefined;}
+    assert.ok(++pages<100);
+  }while(cursor);
+  assert.ok(pages>1);
+});

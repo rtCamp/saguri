@@ -44,6 +44,9 @@ export class GraphDb {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
 
     const db = new Database(path, options.readonly ? { readonly: true } : { create: true });
+    // Readers can briefly contend during WAL recovery or another connection's
+    // startup. Apply the timeout before any pragma, including readonly opens.
+    db.exec('PRAGMA busy_timeout = 5000');
 
     // WAL lets the visualizer and a second CLI read while an index writes.
     // NORMAL is the right durability tradeoff for a derived artifact: the
@@ -51,7 +54,6 @@ export class GraphDb {
     if (!options.readonly) {
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = NORMAL');
-      db.exec('PRAGMA busy_timeout = 5000');
       // Resolver scratch tables are rebuilt for each run; avoid repeatedly
       // spilling their indexed joins to temporary files. Bound the main pager.
       db.exec('PRAGMA temp_store = MEMORY');
