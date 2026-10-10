@@ -56,6 +56,9 @@ export const VALUE_FLAGS = new Set([
   // positional. `tools.test.ts` asserts this set still covers every tool
   // schema, so adding a parameter cannot skip this list unnoticed.
   'query',
+  'find',
+  'context',
+  'lines',
   'limit',
   'name',
   'kind',

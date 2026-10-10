@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { trace, shortestPath } from './traversal.ts';
 export { trace, shortestPath } from './traversal.ts';
+export { sourceExcerpt } from './source.ts';
 import type { GraphDb } from '@saguri/core';
 
 /**

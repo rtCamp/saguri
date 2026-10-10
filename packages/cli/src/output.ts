@@ -7,9 +7,15 @@ function symbolText(item:any, body:boolean):string {
   if(item.signature)lines.push(item.signature);
   if(item.summary)lines.push(item.summary);
   if(item.why)lines.push(item.why);
+  if(Array.isArray(item.windows)) {
+    lines.push(`Excerpt: ${item.shownLines}/${item.totalLines} lines; ${item.totalMatches} matching lines. Omitted lines are not evidence of absence.`);
+    for(const window of item.windows){lines.push(`${item.path}:${window.lineStart}-${window.lineEnd}`);lines.push(...window.source.split('\n').map((line:string,index:number)=>`${window.lineStart+index}: ${line}`));}
+    if(!item.windows.length)lines.push(item.totalMatches?'Matching line exceeds the budget; increase --budget.':'No literal match in this declaration; try other terms.');
+    if(item.truncated)lines.push('Matching context truncated; refine --find or increase --budget/--lines.');
+  }
   if(body) {
     if(item.inlineSource)lines.push(...item.inlineSource.split('\n').map((line:string,index:number)=>`${item.lineStart+index}: ${line}`));
-    else lines.push(`Body not stored; read ${location}.`);
+    else lines.push(`Body not stored; sgr source ${String(item.id).slice(0,8)} --find "term|term" or --tail.`);
   }
   return lines.join('\n');
 }

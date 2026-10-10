@@ -40,7 +40,8 @@ export function unrelatedCaller() { return namedFunction(1); }
 test('compact symbol responses preserve source coordinates and report absent bodies', () => {
   const detail={id:'abcdef1234567890',qname:'longFunction',path:'app.ts',lineStart:30,lineEnd:90,signature:'function longFunction()',summary:'A function.',doc:'x'.repeat(20_000),docFields:'x'.repeat(20_000),inlineSource:null};
   const shown=formatResult(detail,{json:false,body:true});
-  assert.match(shown.text,/Body not stored; read app\.ts:30-90/);
+  assert.match(shown.text,/Body not stored; sgr source abcdef12/);
+  assert.match(shown.text,/app\.ts:30-90/);
   assert.equal(shown.truncated,false);
   const pack=formatResult({symbols:[detail],hooks:[],entities:[],truncated:false},{json:false,budget:500});
   assert.match(pack.text,/id=abcdef12/);
