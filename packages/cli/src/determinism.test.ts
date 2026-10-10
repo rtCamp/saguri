@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, cpSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GraphDb } from '@saguri/core';
-import { acknowledgeExport, exportClusters } from '@saguri/flow';
+import { acknowledgeExport, exportClusters } from '@saguri/consumer';
 import { ingest } from './pipeline.ts';
 
 test('fresh, edit-and-revert and deletion histories publish identical graph bytes', async()=>{

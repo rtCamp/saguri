@@ -29,7 +29,10 @@ with tempfile.TemporaryDirectory(prefix='saguri-native-install-') as scratch:
   assert not db.execute('PRAGMA foreign_key_check').fetchall()
   languages=dict(db.execute('SELECT lang,count(*) FROM files WHERE lang IS NOT NULL GROUP BY lang'));assert len(languages)==5
   clusters=db.execute('SELECT count(*) FROM clusters').fetchone()[0];assert clusters>0
- export=command('flow','--repo',str(source),'--export','--out','clusters.json')
+ export=command('consumer','export','--repo',str(source),'--out','clusters.json')
  contents=json.loads((source/'.saguri/clusters.json').read_text());assert len(contents)==clusters and all(c['members'] and c['fingerprint'] for c in contents)
+ command('flow','--repo',str(source),'--export','--out','legacy-clusters.json')
+ assert json.loads((source/'.saguri/legacy-clusters.json').read_text())==contents
+ assert command('consumer','export','--repo',str(source),'--changed')['items']==[]
  result={'production_only_install':True,'isolated_compiled_cli':True,'doctor':True,'parseWorkers':report['parseWorkers'],'languages':languages,'parsed':report['parsed'],'clusters':clusters,'consumer_export_verified':True}
  (OUT/'production-install.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))

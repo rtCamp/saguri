@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import Graph from 'graphology';
 import louvain from 'graphology-communities-louvain';
 import type { GraphDb } from '@saguri/core';
@@ -8,7 +6,6 @@ import { trace } from '@saguri/query';
 
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 const rows=<T>(db:GraphDb,sql:string)=>db.db.prepare(sql).all() as T[];
-interface Member {id:string;qname:string;path:string;line_start:number;line_end:number;signature:string|null;summary:string;content_hash:string;}
 interface ClusterSymbol {qname:string;content_hash:string;}
 interface Candidate {key:string;flows:string[];kind:string;members:string[];effects:string[];tags:string[];}
 function fingerprint(symbols:ReadonlyMap<string,ClusterSymbol>,members:readonly string[]):string {
@@ -94,27 +91,4 @@ export function clusterGraph(db:GraphDb) {
     for(const flow of cluster.flows)db.db.run('INSERT INTO cluster_flows VALUES(?,?)',[id,flow]);
   }db.setMeta('clusters_stale','false');});
   return {clusters:candidates.length,seconds:(performance.now()-started)/1000};
-}
-const memoryReceipts=new WeakMap<GraphDb,Record<string,string>>();
-function receipts(db:GraphDb):Record<string,string> {
-  if(db.info.path===':memory:')return memoryReceipts.get(db)??{};
-  const path=join(dirname(db.info.path),'exports.json');
-  if(existsSync(path))return JSON.parse(readFileSync(path,'utf8'));
-  return Object.fromEntries(rows<{cluster_id:string;fingerprint:string}>(db,'SELECT * FROM export_fingerprints').map((row)=>[row.cluster_id,row.fingerprint]));
-}
-export function exportClusters(db:GraphDb,changed=false) {
-  const clusters=rows<{id:string;kind:string;tags:string;fingerprint:string}>(db,'SELECT * FROM clusters ORDER BY id');
-  const output=[];const previous=receipts(db);
-  for(const cluster of clusters){if(changed&&previous[cluster.id]===cluster.fingerprint)continue;
-    const members=db.db.prepare('SELECT s.id,s.qname,f.path,s.line_start,s.line_end,s.signature,s.summary,s.content_hash FROM cluster_members cm JOIN symbols s ON s.id=cm.symbol_id JOIN files f ON f.id=s.file_id WHERE cm.cluster_id=? ORDER BY s.id').all(cluster.id) as Member[];
-    const entries=cluster.kind==='family'?db.db.prepare('SELECT DISTINCT f.entry_id symbol_id,f.entry_kind kind FROM cluster_flows cf JOIN flows f ON f.id=cf.flow_id WHERE cf.cluster_id=? ORDER BY f.entry_id,f.entry_kind').all(cluster.id):db.db.prepare('SELECT DISTINCT ep.symbol_id,ep.kind FROM entry_points ep JOIN cluster_members cm ON cm.symbol_id=ep.symbol_id WHERE cm.cluster_id=? ORDER BY ep.symbol_id,ep.kind').all(cluster.id);
-    const effects=db.db.prepare("SELECT DISTINCT e.type,en.kind,en.name FROM cluster_members cm JOIN edges e ON e.src=cm.symbol_id JOIN entities en ON en.id=e.dst WHERE cm.cluster_id=? AND e.confidence>=0.5 AND (e.type LIKE '%:writes' OR e.type LIKE '%:fires' OR e.type LIKE '%:calls_api') ORDER BY e.type,en.kind,en.name").all(cluster.id);
-    output.push({id:cluster.id,kind:cluster.kind,tags:JSON.parse(cluster.tags),members,entry_points:entries,effects,fingerprint:cluster.fingerprint});
-  }
-  return output;
-}
-export function acknowledgeExport(db:GraphDb,clusters:readonly {id:string;fingerprint:string}[]):void {
-  const current=receipts(db);for(const cluster of clusters)current[cluster.id]=cluster.fingerprint;
-  if(db.info.path===':memory:'){memoryReceipts.set(db,current);return;}
-  const path=join(dirname(db.info.path),'exports.json');writeFileSync(`${path}.tmp`,JSON.stringify(current));renameSync(`${path}.tmp`,path);
 }

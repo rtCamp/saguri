@@ -16,8 +16,8 @@ node packages/cli/src/bin.ts trace submitInvoice --repo demos/wordpress --json
 node packages/cli/src/bin.ts impact notify_accounting --repo demos/wordpress
 node packages/cli/src/bin.ts hook invoice_saved --repo demos/wordpress --json
 node packages/cli/src/bin.ts entity --kind meta --repo demos/wordpress --json
-node packages/cli/src/bin.ts flow --export --repo demos/wordpress --json
-node packages/cli/src/bin.ts flow --export --changed --repo demos/wordpress --json
+node packages/cli/src/bin.ts consumer export --repo demos/wordpress --json
+node packages/cli/src/bin.ts consumer export --changed --repo demos/wordpress --json
 node packages/cli/src/bin.ts status --repo demos/wordpress --verify --json
 ```
 
@@ -31,7 +31,7 @@ node packages/cli/src/bin.ts path syncInvoice sync_invoice --repo demos/frappe
 node packages/cli/src/bin.ts trace syncInvoice --repo demos/frappe --json
 node packages/cli/src/bin.ts entity --kind doctype --repo demos/frappe --json
 node packages/cli/src/bin.ts hook Invoice:on_submit --repo demos/frappe --json
-node packages/cli/src/bin.ts flow --export --repo demos/frappe --json
+node packages/cli/src/bin.ts consumer export --repo demos/frappe --json
 ```
 
 The graph follows the client method string to `app.api.sync_invoice`, and records Invoice document events, scheduler handlers, controller extensions and Link/Table relationships.

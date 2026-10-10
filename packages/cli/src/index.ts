@@ -11,6 +11,7 @@ const USAGE = `saguri ${VERSION} — an offline code graph
 usage: sgr <command> [options]
 
   index <repo>          update graph, flows and clusters
+  consumer export          export clusters for Consumer (--changed, --out)
   install <repo>        install skill, marked instructions and prompt hook
   uninstall <repo>      remove owned installation additions
   skill                 print the generated agent skill
@@ -150,6 +151,11 @@ export async function run(argv: readonly string[]): Promise<number> {
       return report.ok ? 0 : 1;
     }
 
+    case 'consumer': {
+      const {runConsumer}=await import('./consumer.ts');
+      return runConsumer(positional,flags);
+    }
+
     case 'index': {
       const { ingest } = await import('./pipeline.ts');
       const report = await ingest(root, flags);
@@ -250,6 +256,10 @@ export async function run(argv: readonly string[]): Promise<number> {
     // same definitions the skill documents. Reached here rather than in a
     // case of its own because the tool list is data, not syntax.
     default: {
+      if(command==='flow'&&flags.get('export')){
+        const {runConsumer}=await import('./consumer.ts');
+        return runConsumer(['export'],flags);
+      }
       const { buildTools, toolsByName } = await import('@saguri/tools');
       const { buildCommands } = await import('@saguri/tools');
       const registry = buildRegistry();
@@ -267,22 +277,12 @@ export async function run(argv: readonly string[]): Promise<number> {
 
       const repo = flags.get('repo');
       const queryRoot = resolveRoot(typeof repo === 'string' ? repo : undefined);
-      const db = openIndexed(queryRoot, local, !(command === 'flow' && flags.get('export')));
+      const db = openIndexed(queryRoot, local);
       try {
-        let result = tool.run(db, toolArgs(tool, positional, flags));
-        if(command==='flow'&&flags.get('export')&&flags.get('changed')&&!flags.get('out')){
-          const path=join(queryRoot,'.saguri','export-page.json');
-          const fingerprint=JSON.stringify(db.db.prepare('SELECT id,fingerprint FROM clusters ORDER BY id').all());
-          if(flags.get('cursor')){if(!existsSync(path))throw new Error('export cursor snapshot missing; repeat without --cursor');const snapshot=JSON.parse(readFileSync(path,'utf8'));if(snapshot.fingerprint!==fingerprint)throw new Error('export cursor is stale; repeat without --cursor');result=snapshot.result;}
-          else writeFileSync(path,JSON.stringify({fingerprint,result}));
-        }
+        const result = tool.run(db, toolArgs(tool, positional, flags));
         const { formatResult } = await import('./output.ts');
         const formatted = formatResult(result,{json,...(flags.has('budget')?{budget:Number(flags.get('budget'))}:{}),...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
         process.stdout.write(formatted.text);
-        if(command==='flow' && flags.get('export')){
-          const { acknowledgeExport }=await import('@saguri/flow');
-          acknowledgeExport(db,formatted.emitted);
-        }
         const { logCommand } = await import('./fast-status.ts');
         logCommand(queryRoot,command);
         return 0;

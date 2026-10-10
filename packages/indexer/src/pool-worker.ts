@@ -37,6 +37,11 @@ parserPromise.then(
 
 parentPort!.on('message', async (data: unknown) => {
   const message = data as { type: string; path: string; source: string; languageId: string };
+  if (message.type === 'close') {
+    try { (await parserPromise).close(); }
+    finally { parentPort!.close(); }
+    return;
+  }
   if (message.type !== 'parse') return;
 
   try {

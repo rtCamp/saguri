@@ -8,8 +8,7 @@
   },
   "dependencies": {
     "@saguri/core": "*",
-    "@saguri/query": "*",
-    "@saguri/flow": "*"
+    "@saguri/query": "*"
   },
   "devDependencies": {
     "@saguri/indexer": "*",

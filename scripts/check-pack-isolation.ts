@@ -89,6 +89,10 @@ for await (const file of glob(CORE_GLOB, { cwd: '.' })) {
     if (/from\s+['"](\.\.\/)*packs\//.test(raw) || /require\(['"].*\/packs\//.test(raw)) {
       violations.push({ file: normalized, line: i + 1, text: raw.trim(), rule: 'core imports a pack directly' });
     }
+    if (/^packages\/(core|parse|indexer|resolve|query|engine|flow|tools)\//.test(normalized) &&
+        /(?:@saguri\/consumer\b|(?:\.\.\/)+consumer\/)/.test(raw)) {
+      violations.push({ file: normalized, line: i + 1, text: raw.trim(), rule: 'code graph depends on Consumer integration' });
+    }
   }
 }
 

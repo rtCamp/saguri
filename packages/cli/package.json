@@ -18,6 +18,7 @@
     "@saguri/tools": "*",
     "@saguri/viz": "*",
     "jsonc-parser": "^3.3.1",
-    "@saguri/flow": "*"
+    "@saguri/engine": "*",
+    "@saguri/consumer": "*"
   }
 }

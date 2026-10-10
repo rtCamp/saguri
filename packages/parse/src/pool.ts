@@ -12,12 +12,13 @@ export class ParserPool {
   readonly idle: Worker[] = [];
   readonly queue: Task[] = [];
   closed = false;
+  private closing: Promise<void> | null = null;
   private constructor(workers: Worker[]) {
     this.workers = workers;
     for (const worker of workers) {
       this.idle.push(worker);
       worker.on('message', (data) => {
-        if (data.type !== 'result') return;
+        if (this.closed || data.type !== 'result') return;
         const task = this.current.get(worker);
         this.current.delete(worker);
         if (!task) return;
@@ -65,8 +66,21 @@ export class ParserPool {
     this.current.clear(); this.idle.length = 0;
     for (const worker of this.workers) void worker.terminate();
   }
-  async close(): Promise<void> {
-    this.fail(new Error('ParserPool closed with pending tasks'));
-    await Promise.all(this.workers.map((worker) => worker.terminate()));
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    if (this.closed) {
+      return this.closing = Promise.all(this.workers.map((worker) => worker.terminate())).then(() => {});
+    }
+    this.closed = true;
+    const error = new Error('ParserPool closed with pending tasks');
+    for (const task of [...this.current.values(), ...this.queue.splice(0)]) task.reject(error);
+    this.current.clear(); this.idle.length = 0;
+    // Interrupting a native Tree-sitter callback with terminate() can abort
+    // the whole process. Finish the active parse, then release parser handles
+    // and the message port in the worker instead.
+    return this.closing = Promise.all(this.workers.map((worker) => new Promise<void>((resolve) => {
+      worker.once('exit', () => resolve());
+      worker.postMessage({ type: 'close' });
+    }))).then(() => {});
   }
 }
