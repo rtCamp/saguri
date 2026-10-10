@@ -107,7 +107,9 @@ export default definePack({
     { id: 'filter', label: 'filter', shape: 'hexagon', description: 'A WordPress filter.' },
   ],
 
-  fileReaders: [{ id: 'wordpress:config', match: ['**/block.json', '**/theme.json', '**/style.css', '**/*.asset.php', '**/*.html', '**/*.htm'] }],
+  fileReaders: [{ id: 'wordpress:config', match: ['**/block.json', '**/theme.json', '**/style.css', '**/*.asset.php', '**/*.html', '**/*.htm'],
+    inventoryMatch: ['*.php', '**/plugins/*.php', '**/plugins/*/*.php', '**/mu-plugins/*.php', '**/mu-plugins/*/*.php', 'style.css', '**/themes/*/style.css'],
+  }],
   passes: [
     { id: 'wordpress:facts', run: ((context: {db:GraphDb;root:string}) => runWordPressFacts(context.db,context.root)) as never },
     {

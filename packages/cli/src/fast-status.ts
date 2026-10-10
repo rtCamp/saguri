@@ -14,21 +14,26 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
   const usage=existsSync(usagePath)?JSON.parse(readFileSync(usagePath,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};
   result.usage={...usage,tool_use_rate:usage.structural_prompts?usage.tasks_with_tool/usage.structural_prompts:null};
   if(argv.includes('--verify')){
-    const { discover }=await import('../../indexer/src/discovery.ts');
+    const { discoverIndexInputs }=await import('../../indexer/src/selection.ts');
     const { GraphDb,fileContentHash }=await import('@saguri/core');
     const { buildRegistry }=await import('@saguri/registry/packs');
     const { versionStamp }=await import('../../indexer/src/cache.ts');
-    const { provenanceSignature }=await import('../../indexer/src/provenance.ts');
+    const { effectiveProvenanceRules, provenanceRulesSignature }=await import('../../indexer/src/provenance.ts');
     const registry=buildRegistry(),db=GraphDb.open({root,local:true,readonly:true});
     try{
       const old=new Map((db.db.prepare('SELECT path,content_hash FROM files').all() as {path:string;content_hash:string}[]).map((row)=>[row.path,row.content_hash]));
-      const found=discover({root,extensions:registry.extensions(),extraPatterns:registry.fileReaderPatterns()});const paths=[...found.paths,...found.auxiliary];const changed:string[]=[];
+      // Caller rules belong to the last index; config rules are re-read below.
+      const overrides=JSON.parse(db.getMeta('provenance_overrides')??'[]');
+      const rules=effectiveProvenanceRules(root,registry,overrides);
+      const found=discoverIndexInputs(root,registry,rules);const paths=[...found.paths,...found.auxiliary];const changed:string[]=[];
       for(const file of paths){try{if(old.get(file)!==fileContentHash(readFileSync(join(root,file),'utf8')))changed.push(file);}catch{changed.push(file);}old.delete(file);}
       changed.push(...old.keys());result.changed_files=changed.sort();result.stale ||=changed.length>0;
       result.stamp_mismatch=db.getMeta('stamp')!==versionStamp(registry.packs().flatMap((pack)=>pack.languages??[]));
       result.stale ||= result.stamp_mismatch;
-      result.provenance_mismatch=db.getMeta('provenance_signature')!==provenanceSignature(root,registry);
+      result.provenance_mismatch=db.getMeta('provenance_signature')!==provenanceRulesSignature(rules);
       result.stale ||=result.provenance_mismatch;
+      result.inventory_mismatch=db.getMeta('skipped_signature')!==found.skippedSignature;
+      result.stale ||=result.inventory_mismatch || found.truncated;
       result.freshness='verified against disk';
     }finally{db.close();}
   }

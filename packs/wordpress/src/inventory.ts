@@ -1,19 +1,21 @@
-import { readFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { entityId, type GraphDb } from '@saguri/core';
+import { readInventoryHeader, type SkippedFile } from '@saguri/indexer';
 import { scanSecrets } from '../../../packages/indexer/src/secrets.ts';
 
 /** Installed units are keyed by path, so equal display names never collapse. */
 export function runWordPressInventory(db: GraphDb, root: string): {entities:number;edges:number;notes:string[]} {
   const result = {entities:0,edges:0,notes:[] as string[]};
-  const files = db.db.prepare('SELECT id,path,provenance FROM files ORDER BY path').all() as {id:number;path:string;provenance:string}[];
+  const indexed = db.db.prepare('SELECT id,path,provenance FROM files ORDER BY path').all() as {id:number;path:string;provenance:string}[];
+  const skipped = JSON.parse(db.getMeta('skipped_files') ?? '[]') as SkippedFile[];
+  const files: {id:number|null;path:string;provenance:string}[] = [...indexed, ...skipped.map((file) => ({...file, id:null}))].sort((a,b) => a.path.localeCompare(b.path));
   const units = new Map<string,{kind:string;path:string;header:string;name:string;fields:Record<string,string>;provenance:string;headers:string[]}>();
   for (const file of files) {
     const theme = basename(file.path) === 'style.css' && (/(?:^|\/)themes\/[^/]+\/style\.css$/.test(file.path) || file.path === 'style.css');
     const plugin = file.path.endsWith('.php') && (/(?:^|\/)(?:plugins|mu-plugins)\/(?:[^/]+\/)?[^/]+\.php$/.test(file.path) || !file.path.includes('/'));
     if (!theme && !plugin) continue;
     let source: string;
-    try { source = readFileSync(join(root,file.path),'utf8').slice(0,8192); }
+    try { source = readInventoryHeader(root,file.path); }
     catch (error) { result.notes.push(`${file.path}: ${(error as Error).message}`); continue; }
     const fields: Record<string,string> = {};
     for (const label of ['Plugin Name','Theme Name','Version','Author','Author URI','Plugin URI','Theme URI','Update URI','Text Domain']) {
@@ -40,7 +42,7 @@ export function runWordPressInventory(db: GraphDb, root: string): {entities:numb
     db.db.run('INSERT INTO entities(id,framework,kind,name,defined_by,meta) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,defined_by=excluded.defined_by,meta=excluded.meta',[id,'wordpress',unit.kind,unit.name,owner?.id ?? null,JSON.stringify({...meta,public_meta:publicMeta})]);
     result.entities++;
     // File symbols make membership available without a framework-specific schema.
-    for (const file of members) for (const symbol of db.db.prepare("SELECT id FROM symbols WHERE file_id=? AND kind='file'").all(file.id) as {id:string}[]) {
+    for (const file of members.filter((file) => file.id !== null)) for (const symbol of db.db.prepare("SELECT id FROM symbols WHERE file_id=? AND kind='file'").all(file.id) as {id:string}[]) {
       db.db.run('INSERT OR REPLACE INTO edges(src,dst,type,confidence,weight,meta) VALUES(?,?,?,1,1,?)',[symbol.id,id,'wordpress:belongs_to',JSON.stringify({path:file.path,unit_path:unit.path,provenance:file.provenance})]);
       result.edges++;
     }

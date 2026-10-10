@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { GraphDb } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
 import { index, effectiveProvenanceRules, provenanceClassifier } from './index.ts';
+import { indexingClassifier, provenanceRulesSignature } from './provenance.ts';
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
 function fixture(){const root=mkdtempSync(join(tmpdir(),'sgr-ownership-'));roots.push(root);return root;}
@@ -26,6 +27,18 @@ test('invalid ownership config fails clearly',()=>{
   const root=fixture(),registry=buildRegistry();
   writeFileSync(join(root,'.saguri.json'),'{');assert.throws(()=>effectiveProvenanceRules(root,registry),/saguri.json/);
   writeFileSync(join(root,'.saguri.json'),JSON.stringify({provenance:[{pattern:'../outside/**',provenance:'mine'}]}));assert.throws(()=>effectiveProvenanceRules(root,registry),/invalid provenance/);
+});
+test('index flags are validated and the last matching rule owns the complete decision',()=>{
+  const root=fixture(),registry=buildRegistry();
+  const rules=[{pattern:'plugins/**',provenance:'third_party',index:false},{pattern:'plugins/client/**',provenance:'first_party'}] as const;
+  const classify=indexingClassifier(rules);
+  assert.equal(classify('plugins/vendor/main.php').index,false);
+  assert.equal(classify('plugins/client/main.php').index,true);
+  assert.notEqual(provenanceRulesSignature(rules),provenanceRulesSignature([{...rules[0],index:true},rules[1]]));
+  writeFileSync(join(root,'.saguri.json'),JSON.stringify({provenance:[{...rules[0],index:'false'}]}));
+  assert.throws(()=>effectiveProvenanceRules(root,registry),/invalid provenance/);
+  writeFileSync(join(root,'.saguri.json'),'{}');
+  assert.throws(()=>effectiveProvenanceRules(root,registry,[{...rules[0],index:null} as unknown as typeof rules[0]]),/invalid provenance/);
 });
 test('ownership-only incremental updates classification without reparsing unchanged source',async()=>{
   const root=fixture(),registry=buildRegistry(),path='plugins/bundled/main.php';mkdirSync(dirname(join(root,path)),{recursive:true});

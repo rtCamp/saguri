@@ -50,15 +50,25 @@ export type { Provenance } from '@saguri/registry';
 export function provenanceClassifier(
   packRules: readonly ProvenanceRule[] = [],
 ): (path: string) => Provenance {
+  const classify = indexingClassifier(packRules);
+  return (path) => classify(path).provenance;
+}
+
+/** One winning rule controls ownership and indexing, including omitted flags. */
+export function indexingClassifier(packRules: readonly ProvenanceRule[] = []): (path: string) => {
+  provenance: Provenance; index: boolean; pattern: string | null;
+} {
   const rules = [...GENERIC, ...packRules].map((rule) => ({
     test: globToRegExp(rule.pattern),
     provenance: rule.provenance,
+    index: rule.index !== false,
+    pattern: rule.pattern,
   }));
 
-  return (path: string): Provenance => {
-    let answer: Provenance = 'first_party';
+  return (path) => {
+    let answer: {provenance: Provenance; index: boolean; pattern: string | null} = {provenance: 'first_party', index: true, pattern: null};
     // Last match wins, so an exception written after a broad rule overrides it.
-    for (const rule of rules) if (rule.test.test(path)) answer = rule.provenance;
+    for (const rule of rules) if (rule.test.test(path)) answer = {provenance:rule.provenance, index:rule.index, pattern:rule.pattern};
     return answer;
   };
 }
@@ -87,8 +97,8 @@ export function effectiveProvenanceRules(root: string, registry: Registry, overr
     if (!Array.isArray(value)) throw new Error('provenance must be an ordered array of rules');
     for (const rule of value) {
       if (!rule || typeof rule.pattern !== 'string' || !rule.pattern || rule.pattern.startsWith('/') || rule.pattern.includes('\\') || rule.pattern.split('/').includes('..') ||
-          !['first_party', 'third_party', 'platform', 'generated'].includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string')) {
-        throw new Error('invalid provenance rule: expected a relative glob and a valid provenance');
+          !['first_party', 'third_party', 'platform', 'generated'].includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string') || (rule.index !== undefined && typeof rule.index !== 'boolean')) {
+        throw new Error('invalid provenance rule: expected a relative glob, valid provenance and optional boolean index');
       }
     }
     return value;

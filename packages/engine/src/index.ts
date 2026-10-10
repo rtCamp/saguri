@@ -4,7 +4,7 @@ import type { GraphIndexOptions } from './types.ts';
 import { updateFlows, clusterGraph } from '@saguri/flow';
 import { GraphDb, publishCanonical, migrateExportReceipts } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
-import { index, discover, provenanceSignature } from '@saguri/indexer';
+import { index, discoverIndexInputs, effectiveProvenanceRules, provenanceSignature } from '@saguri/indexer';
 import { acquireIndexLock } from '../../indexer/src/lock.ts';
 import { resolve } from '@saguri/resolve';
 import { status, confidenceSplit, unresolvedBreakdown, reindexSearch } from '@saguri/query';
@@ -46,13 +46,13 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
     db.db.exec('CREATE TEMP TABLE _previous_provenance AS SELECT id,provenance FROM files');
     const report=await index({root,db,registry,extractionStamp:stamp.extraction,full:options.full===true,parallel:options.parallel??true,...(options.provenanceRules?{provenanceRules:options.provenanceRules}:{})});phase('discover_parse_write');
     const changed=report.changedPaths.length>0;
-    const needsResolve=changed || report.extractorsChanged || pipelineChanged || db.getMeta('resolved_at')===null;
+    const needsResolve=changed || report.inventoryChanged || report.extractorsChanged || pipelineChanged || db.getMeta('resolved_at')===null;
     const scoped=report.unchanged>0&&!report.extractorsChanged&&!pipelineChanged&&!options.full&&report.auxiliary===0;
     const resolution=!options.skipResolve && needsResolve?resolve({db,interop:registry.languageInterop(),globals:registry.runtimeGlobals(),builtins:registry.languageVocabulary(),moduleMap:await registry.moduleMap(root),...(scoped?{files:report.changedPaths,...(report.resolutionChanges?{changes:report.resolutionChanges}:{})}:{})}):null;phase('resolve');
     const passes:{id:string;[key:string]:unknown}[]=[];
     if(!options.skipPasses&&(needsResolve||report.auxiliary>0)){
       // Framework edges are derived; reset them before replay to prevent stale facts or inflated weights.
-      const active=registry.packs().map((pack)=>({pack,passes:(pack.passes??[]).filter((pass)=>!pass.inputs||pipelineChanged||report.extractorsChanged||report.unchanged===0||report.changedPaths.some((path)=>pass.inputs!.some((pattern)=>matchesGlob(path,pattern))))})).filter((item)=>item.passes.length);
+      const active=registry.packs().map((pack)=>({pack,passes:(pack.passes??[]).filter((pass)=>!pass.inputs||report.inventoryChanged||pipelineChanged||report.extractorsChanged||report.unchanged===0||report.changedPaths.some((path)=>pass.inputs!.some((pattern)=>matchesGlob(path,pattern))))})).filter((item)=>item.passes.length);
       await db.transactionAsync(async()=>{
       db!.db.exec('DELETE FROM entry_points');for(const {pack} of active){for(const kind of pack.edgeKinds??[])db!.db.run('DELETE FROM edges WHERE type=?',[kind.id]);if(pack.vocabulary)db!.db.run('DELETE FROM entities WHERE framework=?',[pack.vocabulary.framework]);}
       for(const {pack,passes:activePasses} of active)for(const pass of activePasses){const result=await (pass.run as (context:unknown)=>any)({db,root});passes.push({id:pass.id,...result});phase(pass.id);}
@@ -68,16 +68,17 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
     const searchIndexed=needsResolve?reindexSearch(db,scoped?report.changedPaths:undefined,report.removedSymbols):0;phase('fts');
     if(!needsResolve)db.setMeta('resolved_at',db.getMeta('indexed_at')??'0');
     const verifiedFiles=verifyIndexedFiles(db);
-    const discovered=discover({root,extensions:registry.extensions(),extraPatterns:registry.fileReaderPatterns()});
+    const discovered=discoverIndexInputs(root,registry,effectiveProvenanceRules(root,registry,options.provenanceRules));
     const indexedPaths=new Set((db.db.prepare('SELECT path FROM files').all() as {path:string}[]).map((file)=>file.path));
     const present=new Set([...discovered.paths,...discovered.auxiliary]);
     const sameInputs=present.size===indexedPaths.size&&[...present].every((path)=>indexedPaths.has(path));
     const ownershipStable=db.getMeta('provenance_signature')===provenanceSignature(root,registry,options.provenanceRules);
+    const inventoryStable=db.getMeta('skipped_signature')===discovered.skippedSignature;
     const identity=snapshotIdentity(db,{before,after:observeGit(root),verified:verifiedFiles.verified&&sameInputs&&ownershipStable&&!discovered.truncated&&!report.failed.length&&!report.truncated,indexedAt:status(db).indexedAt,pipelineStamp:stamp.pipeline,...(sourceSha?{sourceSha}:{}),...(previous?.snapshot_identity?{previous:previous.snapshot_identity}:{})});
     const replayed=new Set(passes.map((pass)=>pass.id));
     const retainedDiagnostics=(Array.isArray(previous?.diagnostics)?previous.diagnostics:[]).filter((diagnostic:{pass_id?:string})=>diagnostic.pass_id&&!replayed.has(diagnostic.pass_id));
     const diagnostics=[...retainedDiagnostics,...passes.flatMap((pass)=>Array.isArray(pass.notes)&&pass.notes.length?[{pass_id:pass.id,notes:pass.notes,...(Array.isArray(pass.diagnostics)?{details:pass.diagnostics}:{})}]:[])].sort((a,b)=>a.pass_id.localeCompare(b.pass_id));
-    const snapshot=writeStatus(db,root,registry,identity,{changed_during_index:verifiedFiles.changed,discovery_changed:!sameInputs,provenance_changed_during_index:!ownershipStable,diagnostics});
+    const snapshot=writeStatus(db,root,registry,identity,{changed_during_index:verifiedFiles.changed,discovery_changed:!sameInputs,provenance_changed_during_index:!ownershipStable,inventory_changed_during_index:!inventoryStable,diagnostics});
     if(!options.skipResolve&&!options.skipPasses&&!report.failed.length&&!report.truncated&&identity.snapshot_verified)db.setMeta('ingest_complete',stamp.pipeline);
     migrateExportReceipts(db);
     if(options.canonical){db.setMeta('storage_format','canonical');publishCanonical(db);phase('canonical');}else{db.close();phase('publish');}db=null;
@@ -91,7 +92,7 @@ function writeStatus(db:GraphDb,root:string,registry:ReturnType<typeof buildRegi
   const old=existsSync(previous)?JSON.parse(readFileSync(previous,'utf8')):null;
   const snapshotIdentity=identity??old?.snapshot_identity??null;
   const indexedHead=identity?identity.git_head:old?.indexed_head??null;
-  const snapshot={...status(db),indexed_head:indexedHead,source_sha:snapshotIdentity?.source_sha??null,clean:snapshotIdentity?.clean??null,snapshot_identity:snapshotIdentity,checked_at:Date.now(),references:confidenceSplit(db),unresolved:unresolvedBreakdown(db,registry.vocabularyByLanguage()),stamp:db.getMeta('stamp'),clusters_stale:db.getMeta('clusters_stale')==='true',flows_truncated:db.getMeta('flows_truncated')==='true',flows_truncation:JSON.parse(db.getMeta('flows_truncation')??'null'),verification:JSON.parse(db.getMeta('verification')??'{}'),diagnostics:old?.diagnostics??[],freshness:'snapshot at last index; use --verify to inspect disk changes',...extra};
+  const snapshot={...status(db),skipped_by_rule:JSON.parse(db.getMeta('skipped_by_rule')??'{"files":0,"by_pattern":{}}'),indexed_head:indexedHead,source_sha:snapshotIdentity?.source_sha??null,clean:snapshotIdentity?.clean??null,snapshot_identity:snapshotIdentity,checked_at:Date.now(),references:confidenceSplit(db),unresolved:unresolvedBreakdown(db,registry.vocabularyByLanguage()),stamp:db.getMeta('stamp'),clusters_stale:db.getMeta('clusters_stale')==='true',flows_truncated:db.getMeta('flows_truncated')==='true',flows_truncation:JSON.parse(db.getMeta('flows_truncation')??'null'),verification:JSON.parse(db.getMeta('verification')??'{}'),diagnostics:old?.diagnostics??[],freshness:'snapshot at last index; use --verify to inspect disk changes',...extra};
   const directory=join(root,'.saguri');mkdirSync(directory,{recursive:true});const path=join(directory,'status.json');writeFileSync(`${path}.tmp`,JSON.stringify(snapshot));renameSync(`${path}.tmp`,path);return snapshot;
 }
 
