@@ -65,4 +65,4 @@ Commit-pinned exports, rename/history mapping and downstream acknowledgement pro
 
 [Implementation status](docs/implementation-status.md) distinguishes working features from deferred labels, human review and benchmark gates. [PLAN.md](PLAN.md) and [spec.md](spec.md) remain the full requirements. No agent-cost reduction claim has been established.
 
-The [visual Saguri / Graphify / CodeGraph comparison](docs/saguri-graphify-codegraph.md) covers architecture, call-site accuracy, cold builds, incremental updates and token usage, with matched local measurements separated from upstream claims and missing evidence.
+The [visual Saguri / Graphify / CodeGraph comparison](docs/saguri-graphify-codegraph.md) covers architecture, five-repository call-site/build/update measurements and a real Codex token pilot, including cache counts and source-reviewed answers. The pilot does not establish a general agent-cost reduction claim.
