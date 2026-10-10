@@ -120,7 +120,9 @@ export function snapshotIdentity(db: GraphDb, input: {
   const build = buildIdentity();
   return {
     repo_root: db.info.root, source_sha: sha, source_sha_origin: origin,
-    source_sha_verified: verified && clean === true && origin === 'git' && sha !== null && verifyGitIndexedBlobs(db, sha),
+    // Repository cleanliness is reported separately. Only indexed blobs must
+    // match the revision; skipped code and unrelated data do not attest source.
+    source_sha_verified: verified && origin === 'git' && sha !== null && verifyGitIndexedBlobs(db, sha),
     git_head: stableGit ? input.after.head : null, clean,
     snapshot_verified: verified, indexed_content_hash: contentHash, provenance_signature: provenanceSignature,
     indexed_at: input.indexedAt === 0 && sameSnapshot ? input.previous!.indexed_at : input.indexedAt,

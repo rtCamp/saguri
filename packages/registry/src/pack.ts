@@ -87,6 +87,9 @@ export interface FileReaderPack {
    *  a segment, `**` across segments. Matched files are recorded in the index
    *  (with no language) so a pass can find and read them. */
   readonly match: readonly string[];
+  /** Header candidates to read for inventory even when indexing is disabled.
+   * Only the first 8 KiB are observed; these are not graph/source inputs. */
+  readonly inventoryMatch?: readonly string[];
 }
 
 /**
@@ -108,6 +111,9 @@ export interface ProvenanceRule {
   /** Glob-ish, matched against repo-relative paths: `*` within a segment, `**` across. */
   readonly pattern: string;
   readonly provenance: Provenance;
+  /** False omits this file's code from the graph; omitted means true.
+   * The last matching rule controls both ownership and indexing. */
+  readonly index?: boolean;
   /** Why, for the `sgr doctor` output and for anyone reading the rule later. */
   readonly why?: string;
 }

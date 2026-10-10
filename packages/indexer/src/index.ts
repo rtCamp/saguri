@@ -8,13 +8,15 @@ import { type GraphDb, fileContentHash } from '@saguri/core';
 import { FileParser, ParserPool, type ParseOutcome } from '@saguri/parse';
 import type { Registry, ProvenanceRule } from '@saguri/registry';
 
-import { discover, statFile } from './discovery.ts';
+import { statFile } from './discovery.ts';
+import { discoverIndexInputs, type SkippedByRule } from './selection.ts';
 import { provenanceClassifier, effectiveProvenanceRules, provenanceRulesSignature, type Provenance } from './provenance.ts';
 import { Writer, type WriteStats } from './writer.ts';
 import type { ResolutionChanges } from './impact.ts';
 
 export { discover, statFile } from './discovery.ts';
 export { provenanceClassifier, effectiveProvenanceRules, provenanceSignature } from './provenance.ts';
+export { discoverIndexInputs, readInventoryHeader, type SkippedFile, type SkippedByRule } from './selection.ts';
 export { Writer, type WriteStats } from './writer.ts';
 
 const POOL_WORKER_URL = new URL(import.meta.url.endsWith('.ts') ? './pool-worker.ts' : './pool-worker.js', import.meta.url);
@@ -42,6 +44,9 @@ export interface IndexOptions {
 export interface IndexReport {
   root: string;
   discovered: number;
+  skipped_by_rule: SkippedByRule;
+  /** Discovery or inventory headers changed outside the indexed graph. */
+  inventoryChanged: boolean;
   parsed: number;
   unchanged: number;
   removed: number;
@@ -145,11 +150,8 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   if (languages.length === 0) throw new Error('no language packs registered');
 
   const discoverStarted=performance.now();
-  const found = discover({
-    root,
-    extensions: registry.extensions(),
-    extraPatterns: registry.fileReaderPatterns(),
-  });
+  const provenanceRules=effectiveProvenanceRules(root, registry, options.provenanceRules);
+  const found = discoverIndexInputs(root, registry, provenanceRules);
 
   const discoverySeconds=(performance.now()-discoverStarted)/1000;
   const previous = new Map(
@@ -165,7 +167,6 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   // are the old code's. Comparing a signature of the extractors themselves is
   // what makes that impossible -- and reparsing WordPress core costs 3.5s, which
   // is not a price worth being wrong for.
-  const provenanceRules=effectiveProvenanceRules(root, registry, options.provenanceRules);
   const classify = provenanceClassifier(provenanceRules);
   const provenanceSignature=provenanceRulesSignature(provenanceRules);
   const signature = options.extractionStamp ?? versionStamp(languages);
@@ -192,7 +193,9 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
 
   const report: IndexReport = {
     root,
-    discovered: found.paths.length,
+    discovered: found.discovered,
+    skipped_by_rule: found.skipped_by_rule,
+    inventoryChanged: db.getMeta('skipped_signature') !== found.skippedSignature,
     parsed: 0,
     unchanged: 0,
     removed: 0,
@@ -465,6 +468,10 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     db.setMeta('root', root);
     db.setMeta('extractor_signature', signature);
     db.setMeta('provenance_signature', provenanceSignature);
+    db.setMeta('provenance_overrides', JSON.stringify(options.provenanceRules ?? []));
+    db.setMeta('skipped_files', JSON.stringify(found.skipped));
+    db.setMeta('skipped_by_rule', JSON.stringify(found.skipped_by_rule));
+    db.setMeta('skipped_signature', found.skippedSignature);
     db.setMeta('stamp', signature);
     db.setMeta('verification', JSON.stringify({ parse_errors: db.db.prepare('SELECT count(*) count FROM file_health WHERE syntax_errors=1').get(), failed: report.failed, flagged_secrets: db.db.prepare("SELECT path FROM file_health WHERE secrets='true' ORDER BY path").all(), zero_symbol_files: db.db.query<{count:number}, []>("SELECT count(*) count FROM files f WHERE f.lang IS NOT NULL AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.file_id=f.id AND s.kind != 'file')").get()?.count ?? 0 }));
     if (report.changedPaths.length) db.setMeta('clusters_stale', 'true');

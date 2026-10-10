@@ -2,7 +2,7 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileContentHash, type GraphDb } from '@saguri/core';
-import { discover, provenanceSignature, type IndexReport } from '@saguri/indexer';
+import { discoverIndexInputs, effectiveProvenanceRules, provenanceSignature, type IndexReport } from '@saguri/indexer';
 import { versionStamp } from '../../indexer/src/cache.ts';
 import type { Registry, ProvenanceRule } from '@saguri/registry';
 
@@ -28,8 +28,9 @@ export function unchangedIndex(db: GraphDb, registry: Registry, stamp: ReturnTyp
   if (db.db.prepare('SELECT 1 FROM export_fingerprints LIMIT 1').get()) return null;
   const verification = JSON.parse(db.getMeta('verification') ?? '{}');
   if (!Array.isArray(verification.failed) || verification.failed.length) return null;
-  const found = discover({ root: db.info.root, extensions: registry.extensions(), extraPatterns: registry.fileReaderPatterns() });
+  const found = discoverIndexInputs(db.info.root, registry, effectiveProvenanceRules(db.info.root, registry, provenanceRules));
   if (found.truncated) return null;
+  if (db.getMeta('skipped_signature') !== found.skippedSignature) return null;
   const previous = db.db.prepare('SELECT path, content_hash FROM files').all() as { path: string; content_hash: string }[];
   const hashes = new Map(previous.map((row) => [row.path, row.content_hash]));
   const present = new Set([...found.paths, ...found.auxiliary]);
@@ -39,7 +40,7 @@ export function unchangedIndex(db: GraphDb, registry: Registry, stamp: ReturnTyp
     catch { return null; }
   }
   return {
-    root: db.info.root, discovered: found.paths.length, parsed: 0, unchanged: found.paths.length,
+    root: db.info.root, discovered: found.discovered, skipped_by_rule: found.skipped_by_rule, inventoryChanged: false, parsed: 0, unchanged: found.paths.length,
     removed: 0, auxiliary: 0, generated: [],
     provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0 },
     failed: [], withSyntaxErrors: 0,

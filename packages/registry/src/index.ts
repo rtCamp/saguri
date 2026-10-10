@@ -188,6 +188,10 @@ export class Registry {
     return this.packs().flatMap((p) => (p.fileReaders ?? []).flatMap((r) => r.match));
   }
 
+  inventoryReaderPatterns(): readonly string[] {
+    return this.packs().flatMap((p) => (p.fileReaders ?? []).flatMap((r) => r.inventoryMatch ?? []));
+  }
+
   /** Framework vocabulary contributed by packs, for agent-facing text. */
   vocabularies(): readonly NonNullable<Pack['vocabulary']>[] {
     return this.packs().flatMap((p) => (p.vocabulary ? [p.vocabulary] : []));
