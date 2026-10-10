@@ -97,7 +97,7 @@ test('source identity remains outside canonical graph bytes', async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('clean Git cannot verify ignored indexed files or tracked symlink target bytes against HEAD', async () => {
+test('clean Git refuses ignored indexed bytes and excludes tracked symlinks from discovery', async () => {
   const root=mkdtempSync(join(tmpdir(),'saguri-source-blobs-'));
   const git=(...args:string[])=>{const result=spawnSync('git',['-C',root,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);return result.stdout.trim();};
   try{
@@ -116,7 +116,10 @@ test('clean Git cannot verify ignored indexed files or tracked symlink target by
     }finally{db.close();}
     await indexGraph(root,{parallel:false});
     const identity=snapshot(root).snapshot_identity;
-    assert.equal(identity.clean,true);assert.equal(identity.snapshot_verified,true);assert.equal(identity.source_sha_verified,false);
+    assert.equal(identity.clean,true);assert.equal(identity.snapshot_verified,true);assert.equal(identity.source_sha_verified,true);
+    const indexed=GraphDb.open({root,local:true,readonly:true});
+    try { assert.ok(!indexed.db.prepare('SELECT path FROM files WHERE path=?').get('linked.js')); }
+    finally { indexed.close(); }
   }finally{rmSync(root,{recursive:true,force:true});}
 });
 

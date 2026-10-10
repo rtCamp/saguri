@@ -67,7 +67,8 @@ function signature(db:GraphDb,flow:string):Map<string,number> {
   const signature=new Map<string,number>();
   for(const row of db.db.prepare("SELECT s.id FROM flow_steps fs JOIN symbols s ON s.id=fs.node_id JOIN files f ON f.id=s.file_id WHERE fs.flow_id=? AND f.provenance='first_party' ORDER BY s.id").all(flow) as {id:string}[])signature.set(`symbol:${row.id}`,1);
   for(const row of db.db.prepare("SELECT DISTINCT e.type,en.kind,en.name FROM flow_steps fs JOIN edges e ON e.src=fs.node_id JOIN entities en ON en.id=e.dst WHERE fs.flow_id=? AND e.confidence>=0.5 AND (e.type LIKE '%:writes' OR e.type LIKE '%:fires' OR e.type LIKE '%:calls_api') ORDER BY e.type,en.kind,en.name").all(flow) as {type:string;kind:string;name:string}[])signature.set(`effect:${row.type}:${row.kind}:${row.name}`,4);
-  const entry=db.db.prepare('SELECT entry_kind FROM flows WHERE id=?').get(flow) as {entry_kind:string};signature.set(`entry:${entry.entry_kind}`,2);
+  // The entry kind is deliberately not a token: it is shared by nearly every flow
+  // of a type, so it only gates matches (see clusterGraph) and never adds similarity.
   return signature;
 }
 function jaccard(a:Map<string,number>,b:Map<string,number>):number {
@@ -93,10 +94,17 @@ export function clusterGraph(db:GraphDb) {
   // One snapshot serves labels and fingerprints; overlapping families must not
   // repeat an indexed symbol lookup for every membership occurrence.
   const symbols=new Map(rows<{id:string;qname:string;content_hash:string}>(db,'SELECT id,qname,content_hash FROM symbols ORDER BY id').map((row)=>[row.id,row]));
-  const flows=rows<{id:string;entry_id:string}>(db,'SELECT id,entry_id FROM flows ORDER BY id');
-  const signatures=new Map(flows.map((flow)=>[flow.id,signature(db,flow.id)]));const buckets=new Map<string,string[]>();const pairs:[string,string][]=[];const checked=new Set<string>();
-  for(const flow of flows){const sketch=minhash(signatures.get(flow.id)!.keys());for(let band=0;band<32;band++){const key=`${band}:${sketch.slice(band*4,band*4+4).join(',')}`;const bucket=buckets.get(key)??[];for(const other of bucket){const pair=[other,flow.id].sort().join(':');if(checked.has(pair))continue;checked.add(pair);if(jaccard(signatures.get(flow.id)!,signatures.get(other)!)>=0.65)pairs.push([other,flow.id]);}bucket.push(flow.id);buckets.set(key,bucket);}}
-  for(const group of components(flows.map((flow)=>flow.id),pairs)){const keys=new Set(group.flatMap((id)=>[...signatures.get(id)!.keys()]));candidates.push({key:group.join(','),flows:group,kind:'family',members:[...keys].filter((key)=>key.startsWith('symbol:')).map((key)=>key.slice(7)).sort(),effects:[...keys].filter((key)=>key.startsWith('effect:')).map((key)=>key.slice(7)).sort(),tags:[]});}
+  const flows=rows<{id:string;entry_id:string;entry_kind:string}>(db,'SELECT id,entry_id,entry_kind FROM flows ORDER BY id');
+  // Flows without first-party steps have no code of ours to group on; matching them
+  // would only cluster on shared effects, and would pile into one oversized bucket.
+  const signatures=new Map<string,Map<string,number>>();
+  for(const flow of flows){const sig=signature(db,flow.id);if([...sig.keys()].some((key)=>key.startsWith('symbol:')))signatures.set(flow.id,sig);}
+  const entryKind=new Map(flows.map((flow)=>[flow.id,flow.entry_kind]));
+  const matchable=flows.filter((flow)=>signatures.has(flow.id));
+  const sharesSymbol=(a:Map<string,number>,b:Map<string,number>)=>{for(const key of a.keys())if(key.startsWith('symbol:')&&b.has(key))return true;return false;};
+  const buckets=new Map<string,string[]>();const pairs:[string,string][]=[];const checked=new Set<string>();
+  for(const flow of matchable){const sketch=minhash(signatures.get(flow.id)!.keys());for(let band=0;band<32;band++){const key=`${band}:${sketch.slice(band*4,band*4+4).join(',')}`;const bucket=buckets.get(key)??[];for(const other of bucket){const pair=[other,flow.id].sort().join(':');if(checked.has(pair))continue;checked.add(pair);if(entryKind.get(flow.id)===entryKind.get(other)&&sharesSymbol(signatures.get(flow.id)!,signatures.get(other)!)&&jaccard(signatures.get(flow.id)!,signatures.get(other)!)>=0.65)pairs.push([other,flow.id]);}bucket.push(flow.id);buckets.set(key,bucket);}}
+  for(const group of components(matchable.map((flow)=>flow.id),pairs)){const keys=new Set(group.flatMap((id)=>[...signatures.get(id)!.keys()]));candidates.push({key:group.join(','),flows:group,kind:'family',members:[...keys].filter((key)=>key.startsWith('symbol:')).map((key)=>key.slice(7)).sort(),effects:[...keys].filter((key)=>key.startsWith('effect:')).map((key)=>key.slice(7)).sort(),tags:[]});}
   const graph=new Graph({type:'undirected',allowSelfLoops:false});
   for(const row of rows<{id:string}>(db,"SELECT s.id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.provenance='first_party' AND s.kind NOT IN ('file','namespace') ORDER BY s.id"))graph.addNode(row.id);
   for(const edge of rows<{src:string;dst:string;weight:number}>(db,"SELECT e.src,e.dst,e.confidence*COALESCE(k.weight,1) weight FROM edges e LEFT JOIN control_kinds k ON k.kind=e.type WHERE e.confidence>=0.5 ORDER BY e.src,e.dst,e.type")){

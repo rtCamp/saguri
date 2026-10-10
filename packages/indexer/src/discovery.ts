@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, statSync, lstatSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 /** Directories never worth walking, regardless of ignore files. */
@@ -92,7 +92,13 @@ function gitFiles(root: string): string[] | null {
     return out
       .split('\0')
       .filter((p) => p.length > 0)
-      .filter((p) => !p.split('/').some((segment) => ALWAYS_SKIP.has(segment)));
+      .filter((p) => !p.split('/').some((segment) => ALWAYS_SKIP.has(segment)))
+      // Git lists tracked symlinks; reading them hashes/parses target bytes,
+      // which can never verify against the symlink blob at HEAD.
+      .filter((p) => {
+        try { return lstatSync(join(root, p)).isFile(); }
+        catch { return false; }
+      });
   } catch {
     return null;
   }

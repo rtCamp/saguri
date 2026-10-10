@@ -59,3 +59,13 @@ test('benchmark refuses claims on incomplete data and grades lexical controls se
   const run={task:'task1',arm:'skill-hook',repeat:1,answer:'incorrect',cost:0.1,tokens:{input:10,cache_write:2,cache_read:3,output:4},turns:1,tool_calls:1,file_reads:0,seconds:1,tool_used:true};
   const report=evaluate(tasks,[run],20);assert.equal(report.status,'incomplete');assert.equal(report.arms['structural:skill-hook'].correct,0);assert.equal(report.arms['lexical:skill-hook'].runs,0);assert.ok(report.claim.startsWith('No cost-reduction'));assert.throws(()=>evaluate(tasks,[run,run]));
 });
+test('families ignore flows without first-party steps and never match on entry kind or effects alone',()=>{
+  const db=GraphDb.open({path:':memory:'});try{
+    db.db.run("INSERT INTO files(id,path,lang,content_hash,size,indexed_at,provenance) VALUES(1,'app.ts','synthetic','h',0,0,'first_party'),(2,'vendor/lib.ts','synthetic','h',0,0,'third_party')");
+    for(const [id,file] of [['a',1],['b',1],['v1',2],['v2',2]] as const)db.db.run("INSERT INTO symbols(id,file_id,kind,name,qname,lang,line_start,line_end,col_start,col_end,off_start,off_end) VALUES(?,?,'function',?,?,'synthetic',1,1,0,0,0,0)",[id,file,id,id]);
+    for(const [flow,symbol] of [['fa','a'],['fb','b'],['fv1','v1'],['fv2','v2']] as const){db.db.run('INSERT INTO flows VALUES(?,?,?,?)',[flow,symbol,'rest','h']);db.db.run('INSERT INTO flow_steps VALUES(?,?,?,?)',[flow,symbol,0,1]);}
+    clusterGraph(db);
+    const families=exportClusters(db).filter((cluster)=>cluster.kind==='family');
+    assert.equal(families.length,2);
+  }finally{db.close();}
+});
