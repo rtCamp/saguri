@@ -52,7 +52,7 @@ flowchart TB
 | `ui` | Optional local visualizer over the same query functions |
 | `packs/` | php, js-ts, python, wordpress, frappe, config |
 
-**Stack:** Node.js 24, TypeScript (ESM), pinned native Tree-sitter bindings for the built-in packs, and SQLite (WAL, FTS5, recursive CTEs) as the only store. Vendored `web-tree-sitter` grammars remain available for custom packs. The parse pool currently caps at four workers; small dirty batches use the main thread. See [the current frozen-baseline comparison](final-optimization.md) for the reason, measurements and install/platform limits.
+**Stack:** Node.js 24, TypeScript (ESM), pinned native Tree-sitter bindings for the built-in packs, and SQLite (WAL, FTS5, recursive CTEs) as the only store. Vendored `web-tree-sitter` grammars remain available for custom packs. The parse pool currently caps at four workers; small dirty batches use the main thread. See [the technical guide](technical-guide.md) for installation and platform requirements.
 
 ## Indexing pipeline
 
@@ -276,7 +276,7 @@ Agents use saguri through the CLI: every command answers compact text, or JSON w
 
 ## Quality and accuracy gates
 
-The 200-site WordPress numbers below are historical measurements (118 positive sites and 82 abstentions). They are not verified for the current checkout: 90 labelled locations are absent. Current CI scores 54 corrected trap labels; the additional 23-site paired corpus and its limits are recorded in [optimization-results.md](optimization-results.md). Labels are read off source and intended semantics, never inferred from resolver output.
+The 200-site WordPress numbers below are historical measurements (118 positive sites and 82 abstentions). They are not verified for the current checkout: 90 labelled locations are absent. Current CI scores 54 corrected trap labels; additional small diagnostic samples do not establish repository-wide accuracy. Labels are read off source and intended semantics, never inferred from resolver output.
 
 | Confidence floor | Precision | Recall | False edges |
 | --- | --- | --- | --- |
@@ -308,7 +308,7 @@ About 32% of WordPress core's references name something with no definition in th
 
 ## Time complexity
 
-These are implementation cost models, not measured asymptotic guarantees. The [stage profile and complexity audit](build-stage-profile.md) records actual hotspots and query plans. Parsing and relinking are incremental, but discovery, shared resolver tables and cluster rebuilding still include whole-graph work. Mutable WAL storage is the default; explicit canonical publication copies and sorts the complete graph. Query output limits do not bound rows examined for sorting, counting or candidate matching. `path` has a depth limit but no node/frontier cap.
+These are implementation cost models, not measured asymptotic guarantees. Parsing and relinking are incremental, but discovery, shared resolver tables and cluster rebuilding still include whole-graph work. Mutable WAL storage is the default; explicit canonical publication copies and sorts the complete graph. Query output limits do not bound rows examined for sorting, counting or candidate matching. `path` has a depth limit but no node/frontier cap.
 
 Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E** edges, **W** parse workers, **h** scope-chain depth (capped at 64), **d** traversal depth, **k** a result/frontier cap, **Δ** invalidated files plus dependents. An indexed lookup has a seek cost of O(log n), plus the cost of every matching row and any grouping/sorting. **M** denotes matching rows, not returned rows; **J** denotes materialized join rows; **A** denotes all written fact rows; **G** denotes graph rows. String/JSON byte costs are additional where relevant.
 
@@ -365,6 +365,6 @@ saguri states what it can't see; it never hides it. `sgr status` and the visuali
 
 The default index updates its working SQLite database in place. A read-only preflight verifies source hashes, discovery, schema, pipeline stamps, previous completion and requested cluster state before skipping unchanged work. Declaration fingerprints exclude body hashes and coordinates, allowing body-only edits to avoid relinking unrelated callers. Changed names revisit successful, ambiguous and negative lookups; module/global binding changes conservatively relink the whole graph.
 
-`index --canonical` additionally builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. Export acknowledgements stay in `.saguri/exports.json`, including migrated legacy receipts. Neither sidecar participates in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work when requested. Mutable and canonical history tests compare the final canonical artifacts; [optimization results](optimization-results.md) record performance and limits.
+`index --canonical` additionally builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. Export acknowledgements stay in `.saguri/exports.json`, including migrated legacy receipts. Neither sidecar participates in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work when requested. Mutable and canonical history tests compare the final canonical artifacts; [implementation status](implementation-status.md) records the remaining validation limits.
 
 The reference-scale table above preserves the old source and resolver-only denominators. Current measurements count auxiliary manifests separately and split generic resolver edges from new pack edges; see PLAN.md for checkout commits and differences.

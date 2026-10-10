@@ -49,7 +49,7 @@ Query commands accept `--repo`, `--json`, `--budget` (estimated tokens) and `--c
 
 Indexes and caches default to `<repo>/.saguri/`. Set `SAGURI_CACHE_DIR` to share sanitized parse results. Index locking exits with code 73 if another indexer holds the repo lock. A crashed process may leave `index.lock`; verify that its recorded PID is no longer running before removing it.
 
-Indexing keeps a mutable SQLite working graph by default. Verified unchanged runs skip graph writes; edits refresh affected resolution, flows and search. Use `index <repo> --canonical` when you need a compact, byte-identical database artifact across fresh and incremental histories. Canonical publication adds whole-graph work. `--workers <n>` sets a maximum; the current pool caps at four, and small dirty batches use fewer workers and only their required grammars. Built-in packs use pinned native Tree-sitter bindings on Node; custom packs can still supply a WASM grammar. Recognized TypeDoc renderer assets remain tracked as generated files. [The frozen-baseline comparison](docs/final-optimization.md) records current clustered build times, memory and accuracy checks; [earlier optimization results](docs/optimization-results.md) retain the historical measurements.
+Indexing keeps a mutable SQLite working graph by default. Verified unchanged runs skip graph writes; edits refresh affected resolution, flows and search. Use `index <repo> --canonical` when you need a compact, byte-identical database artifact across fresh and incremental histories. Canonical publication adds whole-graph work. `--workers <n>` sets a maximum; the current pool caps at four, and small dirty batches use fewer workers and only their required grammars. Built-in packs use pinned native Tree-sitter bindings on Node; custom packs can still supply a WASM grammar. Recognized TypeDoc renderer assets remain tracked as generated files. See [the architecture guide](docs/how-saguri-works.md) for the pipeline and complexity limits.
 
 `install <repo>` writes the generated skill, a marked instruction block and a nonblocking prompt hook. `--no-skill`, `--no-instructions`, `--no-hook` skip each part; `--pre-tool` adds the optional broad-search nudge. `uninstall <repo>` removes owned additions and preserves user content. Settings are parsed as JSONC and backed up before edits. Usage stays local.
 
@@ -59,10 +59,10 @@ The old command spellings remain available for compatibility. The UI milestone i
 
 Saguri owns parsing, resolution, framework/config facts, queries, stored flows, clustering, tags and fingerprints. `@saguri/engine` exposes the graph pipeline to code consumers, without importing Consumer. `@saguri/consumer` consumes its cluster tables and owns export serialization and receipts. The CLI loads that module for `sgr consumer export`; normal indexing and queries use the graph packages. Historical schema tables and canonical receipt migration remain for upgrade compatibility.
 
-Commit-pinned exports, rename/history mapping and downstream acknowledgement protocols remain future Consumer integration work. Docs, issues, relevance scoring and AI summaries are outside Saguri. See [the scoped audit](docs/consumer-code-map-audit.md).
+Commit-pinned exports, rename/history mapping and downstream acknowledgement protocols remain future Consumer integration work. Docs, issues, relevance scoring and AI summaries are outside Saguri. See [the technical guide](docs/technical-guide.md#remaining-consumer-system) for the integration boundary.
 
 ## Verification status
 
 [Implementation status](docs/implementation-status.md) distinguishes working features from deferred labels, human review and benchmark gates. [PLAN.md](PLAN.md) and [spec.md](spec.md) remain the full requirements. No agent-cost reduction claim has been established.
 
-The [visual Saguri / Graphify / CodeGraph comparison](docs/saguri-graphify-codegraph.md) covers architecture, five-repository call-site/build/update measurements and a real Codex token pilot, including cache counts and source-reviewed answers. The pilot does not establish a general agent-cost reduction claim.
+Published documentation lives in `docs/`. Internal audits, performance reports, comparison diagrams and raw measurements live locally in the gitignored `.docs/` directory. Benchmark/report scripts write their documentation outputs there.
