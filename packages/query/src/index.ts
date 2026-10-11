@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { trace, shortestPath } from './traversal.ts';
 export { trace, shortestPath } from './traversal.ts';
 export type { TraceCap, TraceDiagnostics, TraceResult, TraceNode } from './traversal.ts';
-export { sourceExcerpt } from './source.ts';
+export { sourceExcerpt, sourceOutline, type SourceOutline } from './source.ts';
 import type { GraphDb } from '@saguri/core';
 
 /**
@@ -214,10 +214,14 @@ export function lookup(db: GraphDb, nameOrId: string): string | null {
   if (direct) return direct.id;
   const short = db.db.prepare("SELECT id FROM symbols WHERE substr(id,1,?)=? ORDER BY id LIMIT 2").all(nameOrId.length, nameOrId) as {id:string}[];
   if (nameOrId.length >= 6 && short.length === 1) return short[0]!.id;
-  const byQname = db.db.prepare(`SELECT id FROM symbols WHERE qname = ? ORDER BY id LIMIT 1`).get(nameOrId) as { id: string } | null;
+  // A bare name is often ambiguous; prefer the declaration an agent means --
+  // a function or class over a same-named variable, source over tests.
+  const preferred = `ORDER BY CASE WHEN s.kind IN ('variable','constant','property','parameter','field') THEN 1 ELSE 0 END,
+    CASE WHEN f.path GLOB '*test*' OR f.path GLOB '*spec*' OR f.path GLOB '*fixture*' THEN 1 ELSE 0 END, s.id LIMIT 1`;
+  const byQname = db.db.prepare(`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.qname = ? ${preferred}`).get(nameOrId) as { id: string } | null;
   if (byQname) return byQname.id;
   const byName = db.db
-    .prepare(`SELECT id FROM symbols WHERE name = ? AND kind != 'file' ORDER BY id LIMIT 1`)
+    .prepare(`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name = ? AND s.kind != 'file' ${preferred}`)
     .get(nameOrId) as { id: string } | null;
   return byName?.id ?? null;
 }

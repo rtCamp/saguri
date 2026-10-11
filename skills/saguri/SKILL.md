@@ -1,22 +1,24 @@
 ---
 name: saguri
-description: Structural code exploration, framework hooks, call paths and impact.
+description: Explore indexed code behavior, callers, framework hooks, call paths and change impact with task-specific Saguri commands.
 ---
 
-For unfamiliar structure, start with `sgr brief <task>`; include the relevant symbol names. Brief includes small function bodies. For a known symbol, use `sgr show <name> --body` directly. Reuse returned IDs or names.
+Pick the command that answers the missing fact; there is no mandatory first step. Use text search for literal text and config values.
 
-If a body is not stored, use `sgr source <symbol> --find "identifier|other_identifier"` for short matching windows. Separate literal patterns with |; spaces and commas belong to a pattern. For final branches use `sgr source <symbol> --tail --lines 120 --budget 1200`. Read enough enclosing context to verify conditions; request more only for missing facts. Avoid whole large functions/files/docstrings and repeated evidence. Batch independent lookups in one shell call. Stop when sufficient implementation evidence is available. Check `sgr status` only when freshness is in question; `--verify` checks disk changes. If no index exists, run `sgr index <repo>`.
+- Unknown entry point only: `sgr brief <task words and names>`; returns graph context, small bodies and IDs to reuse. When the question names the symbols, skip brief and use show.
+- Direct callers: `sgr refs <symbol>`; callees: `--callees`; `--provenance first_party` for project code only.
+- Multi-hop from one symbol: `sgr trace <symbol>` (`--up` for callers); keep `--depth`/`--limit` small.
+- How A reaches B: `sgr path <from> <to>`, including framework hops.
+- What a change could affect: `sgr impact <symbol>`, including hook dispatch.
+- Handlers, priorities and firing sites of a hook: `sgr hook <name>`.
+- Framework registrations, routes, schema: `sgr entity --name|--kind|--framework`.
+- Stored execution flows: `sgr flow --symbol <entry>`.
+- Known symbols: `sgr show <a> <b> ... --body`. Batch every symbol you need in one call. Declarations that fit return full source; very large ones return an outline of branches, exits and calls with line numbers.
+- Read part of a large body: `sgr source <symbol> --lines <start>-<end>` for lines picked from the outline, `--find "identifier|other"` for matching windows, or `--tail`.
+- Freshness: `sgr status` (`--verify` checks disk); no index: `sgr index <repo>`.
 
-- `sgr brief <query>`: START HERE for most tasks.
-- `sgr refs <symbol>`: Callers or callees with file coordinates and confidence.
-- `sgr trace <symbol>`: Breadth-first execution trace with confidence products, depth and fan-out caps.
-- `sgr path <from> <to>`: Shortest execution path across calls and registered framework hops.
-- `sgr impact <symbol>`: What could break if this symbol changes.
-- `sgr hook <name>`: Every handler of a framework hook, ordered by priority, plus every site that fires it.
-- `sgr entity`: Framework entities registered in this repository.
-- `sgr flow`: Stored execution flows and clusters.
-- `sgr show <symbol>`: Full detail for one symbol, including its signature, doc comment, and full source when the declaration is small enough to inline — which avoids a file read entirely.
-- `sgr source <symbol>`: Bounded source excerpts inside an indexed declaration; literal find terms select nearby lines.
-- `sgr status`: Index freshness and size.
+Each call costs a full round trip, so fewer, batched calls beat many small ones. Read only the lines a fact needs: start from `show --body`, use its outline to pick ranges, and do not re-read lines already shown. Graph edges establish relationships; branches, return values, exceptions and ordering need source. Empty or truncated graph results do not prove absence. Confidence below 0.5 is not an answer.
 
-Default text deduplicates signatures already present in source. For graph evidence (refs, trace, path, hook, flow), use `--compact`: JSON tables share common fields and list columns once; each row retains confidence, relationships and call sites. Use `--json` for conventional full records. Do not combine these flags. `--budget` bounds approximate output tokens; `--cursor` continues truncated results. `sgr trace <symbol> --up` traces callers; `sgr refs <symbol> --callees` follows outgoing calls. Confidence below 0.5 is not an answer. Use text search for literal text and config values.
+In the answer, keep the concrete facts the evidence established: for each function on the explained path, what it returns or produces (a closure, response object or ID kind) and any record it writes with exact fields or IDs, even if not asked. Drop narration before these when shortening. For unusual inputs, follow the exact operations the code performs, such as a call or an instanceof check, and the error they raise.
+
+Output: `--compact` for graph results (refs, trace, path, impact, hook, flow); `--json` for full records; `--budget` caps tokens; `--cursor` continues truncated results.

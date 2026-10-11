@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GraphDb } from '@saguri/core';
 import { index } from '@saguri/indexer';
 import { buildRegistry } from '@saguri/registry/packs';
 import { sourceExcerpt } from '@saguri/query';
+import { buildCommands } from '@saguri/tools';
 import { formatResult } from './output.ts';
 import { parseArgs } from './index.ts';
 
@@ -69,5 +70,68 @@ test('literal code patterns keep their spaces and commas instead of broadening m
     const exact=sourceExcerpt(db,'target',{find:'combine(a, b)',context:0});
     assert.deepEqual(exact.matchedLines,[3]);assert.equal(exact.totalMatches,1);
     assert.deepEqual(sourceExcerpt(db,'target',{find:'combine(a, b)|unrelated(b)',context:0}).matchedLines,[2,3]);
+  }finally{db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('source --lines accepts an absolute range inside the declaration',async()=>{
+  const f=await fixture();try {
+    const source=buildCommands(buildRegistry()).find((tool)=>tool.name==='source')!;
+    const result=source.run(f.db,{symbol:'target',lines:'501-503'}) as ReturnType<typeof sourceExcerpt>;
+    assert.deepEqual(result.windows,[{lineStart:501,lineEnd:503,source:'  // filler 499\n  return needle();\n}'}]);
+    assert.equal(sourceExcerpt(f.db,'target',{find:'needle',range:[1,500]}).totalMatches,0);
+    assert.equal((source.run(f.db,{symbol:'target',lines:'2'}) as ReturnType<typeof sourceExcerpt>).shownLines,2);
+    assert.throws(()=>source.run(f.db,{symbol:'target',lines:'600-700'}),/outside target/);
+    assert.throws(()=>source.run(f.db,{symbol:'target',lines:'abc'}),/number or <start>-<end>/);
+  }finally{f.close();}
+});
+
+test('show outlines large bodies, inlines small ones and answers several symbols at once',async()=>{
+  const f=await fixture();try {
+    const show=buildCommands(buildRegistry()).find((tool)=>tool.name==='show')!;
+    const large=show.run(f.db,{symbol:'target'}) as any;
+    assert.deepEqual(large.outline.lines,[{line:502,text:'  return needle();'}]);
+    assert.match(formatResult(large,{json:false,body:true}).text,/Outline \(1 of 503 lines[^\n]*\n502:   return needle\(\);/);
+    assert.doesNotMatch(formatResult(large,{json:false}).text,/Outline/);
+    const both=show.run(f.db,{symbol:'target, unrelated'}) as any;
+    assert.deepEqual(both.symbols.map((item:any)=>item.name),['target','unrelated']);
+    assert.match(formatResult(both,{json:false,body:true}).text,/504: function unrelated\(\) \{ return needle\(\); \}/);
+    assert.match((show.run(f.db,{symbol:'target missing'}) as any).error,/"missing"/);
+  }finally{f.close();}
+});
+
+test('a truncated range says where to continue',async()=>{
+  const f=await fixture();try {
+    const result=sourceExcerpt(f.db,'target',{range:[1,503],lines:10});
+    assert.equal(result.continueFrom,11);assert.equal(result.continueTo,503);
+    assert.match(formatResult(result,{json:false}).text,/--lines 11-503/);
+  }finally{f.close();}
+});
+
+test('a bare name prefers a declaration over a same-named test variable',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'sgr-lookup-')),db=GraphDb.open({root});
+  try {
+    mkdirSync(join(root,'__tests__'));
+    writeFileSync(join(root,'__tests__','a.test.ts'),'export const ok = 1;\n');
+    writeFileSync(join(root,'src.ts'),'export function ok() { return 1; }\n');
+    await index({root,db,registry:buildRegistry()});
+    const show=buildCommands(buildRegistry()).find((tool)=>tool.name==='show')!;
+    assert.equal((show.run(db,{symbol:'ok'}) as any).path,'src.ts');
+  }finally{db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('show returns a whole body that fits, skipping a long parameter list',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'sgr-show-body-')),db=GraphDb.open({root});
+  try {
+    const params=Array.from({length:10},(_,i)=>`  p${i}: number,`);
+    const body=Array.from({length:120},(_,i)=>`  const v${i} = p0 + ${i};`);
+    writeFileSync(join(root,'app.ts'),['export function wide(',...params,') {',...body,'  return p0;','}'].join('\n'));
+    await index({root,db,registry:buildRegistry()});
+    const show=buildCommands(buildRegistry()).find((tool)=>tool.name==='show')!;
+    const result=show.run(db,{symbol:'wide'}) as any;
+    assert.equal(result.outline.fullStart,13);assert.equal(result.outline.signatureEnd,12);
+    const text=formatResult(result,{json:false,body:true}).text;
+    assert.match(text,/Signature lines 1-12 omitted[^\n]*\n13:   const v0 = p0 \+ 0;/);
+    assert.match(text,/133: \s*return p0;/);assert.doesNotMatch(text,/\n11: /);
+    assert.equal((buildCommands(buildRegistry()).find((tool)=>tool.name==='source')!.run(db,{symbol:'wide',lines:'1-134'}) as any).shownLines,134);
   }finally{db.close();rmSync(root,{recursive:true,force:true});}
 });

@@ -73,7 +73,7 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'context_pack',
     description:
-      'START HERE for most tasks. Given a task description, returns a token-budgeted slice of the graph: matching symbols with signatures, docs and small inline source, bounded outgoing helpers for named functions, and callers for general discovery, plus matching framework hooks and entities. Reuse this evidence before making additional lookups.',
+      'Discover relevant code when the entry point or symbol is unknown. Returns a token-budgeted graph slice: matching symbols with signatures, docs and small inline source, bounded outgoing helpers, callers for general discovery, plus matching framework hooks and entities. For a known symbol or relationship, use the targeted symbol, caller, callee, path, impact or hook tool directly. Reuse returned evidence and IDs.',
     inputSchema: schema(
       {
         query: str('What you are trying to do, in words. e.g. "change how post revisions are saved"'),
@@ -140,7 +140,7 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'search',
     description:
-      'Lexical search over symbol names, qualified names, paths, docs and signatures. No embeddings. Use context_pack instead when starting a task.',
+      'Find symbols by names, qualified names, paths, docs and signatures using lexical search. Use this for a narrow symbol lookup; use context_pack when discovery needs surrounding graph context. No embeddings.',
     inputSchema: schema({ query: str('Search text.'), limit: num('Default 25.') }, ['query']),
     run: (db, a) => q.search(db, String(a.query), asNumber(a.limit)),
   },
