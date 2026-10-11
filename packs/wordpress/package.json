@@ -1,0 +1,15 @@
+{
+  "name": "@saguri/pack-wordpress",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@saguri/core": "*",
+    "@saguri/registry": "*"
+  },
+  "devDependencies": {
+    "@saguri/indexer": "*",
+    "@saguri/resolve": "*"
+  }
+}

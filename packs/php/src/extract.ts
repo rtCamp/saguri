@@ -1,0 +1,1225 @@
+import type {
+  ExtractInput,
+  ExtractResult,
+  ExtractedBinding,
+  ExtractedImport,
+  ExtractedRef,
+  ExtractedScope,
+  ExtractedSymbol,
+  Node,
+} from '@saguri/parse';
+import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@saguri/parse';
+
+import type { ScopeKind } from '@saguri/core';
+
+const COMMENT_TYPES = ['comment'] as const;
+
+/** Declarations that open a class-like scope. */
+const CLASS_LIKE: Record<string, string> = {
+  class_declaration: 'class',
+  interface_declaration: 'interface',
+  trait_declaration: 'trait',
+  enum_declaration: 'class',
+};
+
+/** Callable declarations that open a function scope. */
+const CALLABLE: Record<string, string> = {
+  function_definition: 'function',
+  method_declaration: 'method',
+};
+
+const ANONYMOUS_CALLABLE = ['anonymous_function_creation_expression', 'anonymous_function', 'arrow_function'] as const;
+
+/** Expressions whose value is whatever the thing they call returns. */
+const CALL_EXPRESSIONS = ['function_call_expression', 'member_call_expression', 'scoped_call_expression'];
+
+class Context {
+  readonly scopes: ExtractedScope[] = [];
+  readonly symbols: ExtractedSymbol[] = [];
+  readonly bindings: ExtractedBinding[] = [];
+  readonly refs: ExtractedRef[] = [];
+  readonly imports: ExtractedImport[] = [];
+  readonly warnings: string[] = [];
+
+  /** Stack of open scope local-ids; last is innermost. */
+  readonly stack: number[] = [];
+  /** Current namespace prefix, '' at file level. */
+  namespace = '';
+  /** Qualified name of the enclosing class-like declaration, if any. */
+  container: string | null = null;
+  /** Scope of that declaration: where a field's type belongs, since
+   *  `$this->headers` means the same thing in every method of the class. */
+  containerScope: number | null = null;
+  /**
+   * The local an assignment's right-hand side flows into, by source offset.
+   *
+   * `$carry10 = $s10->shiftRight(21)` types `$carry10` with whatever
+   * `shiftRight` returns -- but only the resolver knows what that is, so the
+   * call carries the name it assigns and the resolver joins the two up.
+   */
+  assignTo: { off: number; name: string } | null = null;
+
+  /** Per-file counter giving anonymous callables a stable discriminator.
+   *  An ordinal, never a line number -- ids must survive edits. */
+  anonymousCount = 0;
+  /** The same, for `new class {}`. Separate so adding a closure does not
+   *  renumber every anonymous class in the file, and vice versa. */
+  anonymousClassCount = 0;
+
+  #nextScopeId = 0;
+
+  readonly source: string;
+  constructor(source: string) { this.source = source; }
+
+  get scope(): number | null {
+    return this.stack.at(-1) ?? null;
+  }
+
+  openScope(kind: ScopeKind, name: string | null, node: Node): number {
+    const localId = this.#nextScopeId++;
+    const pos = positionOf(node);
+    this.scopes.push({
+      localId,
+      parentLocalId: this.scope,
+      kind,
+      name,
+      lineStart: pos.lineStart,
+      lineEnd: pos.lineEnd,
+      offStart: pos.offStart,
+      offEnd: pos.offEnd,
+    });
+    this.stack.push(localId);
+    return localId;
+  }
+
+  closeScope(): void {
+    this.stack.pop();
+  }
+
+  addSymbol(symbol: ExtractedSymbol): void {
+    this.symbols.push(symbol);
+  }
+
+  addRef(ref: ExtractedRef): void {
+    this.refs.push(ref);
+  }
+}
+
+/** `\Foo\Bar` and `Foo\Bar` both mean the same target; normalise the leading slash. */
+function normaliseQualified(raw: string): string {
+  return raw.replace(/^\\+/, '');
+}
+
+function qualify(namespace: string, name: string): string {
+  return namespace ? `${namespace}\\${name}` : name;
+}
+
+/** Strips PHP's sigil so a receiver reads as an identifier. */
+function receiverText(node: Node | null): string | null {
+  if (!node) return null;
+  return node.text;
+}
+
+const elementKey = (text: string) => text.replace(/\[[^\]]*\]/g, '[]');
+const containerKey = (text: string) => text.replace(/\[[^\]]*\]$/, '');
+
+export function extractPhp(input: ExtractInput): ExtractResult {
+  const ctx = new Context(input.source);
+  const fileScope = ctx.openScope('file', input.path, input.root);
+
+  // A symbol for the file itself.
+  //
+  // Without it, anything written at top level has no enclosing symbol and
+  // produces no edges at all -- which in WordPress means every `add_action` in
+  // a plugin or theme bootstrap, the single most important registration site
+  // in the ecosystem. Measured: 1131 of 1636 registrations in WordPress core
+  // are top level.
+  const pos = positionOf(input.root);
+  ctx.addSymbol({
+    scopeLocalId: null,
+    kind: 'file',
+    name: input.path.split('/').pop() ?? input.path,
+    qname: input.path,
+    opensScopeLocalId: fileScope,
+    ...pos,
+  });
+
+  visitChildren(input.root, ctx, input);
+  ctx.closeScope();
+  for(const ref of ctx.refs)if(ref.name === 'spl_autoload_register')ref.meta={...ref.meta,class_loading:{classification:'partial_runtime',unresolved:true,callback:ref.meta?.args,candidates:[]}};
+
+  return {
+    scopes: ctx.scopes,
+    symbols: ctx.symbols,
+    bindings: ctx.bindings,
+    refs: ctx.refs,
+    imports: ctx.imports,
+    ...(ctx.warnings.length > 0 ? { warnings: ctx.warnings } : {}),
+  };
+}
+
+function visitChildren(node: Node, ctx: Context, input: ExtractInput): void {
+  for (const child of node.namedChildren) visit(child, ctx, input);
+}
+
+function visit(node: Node, ctx: Context, input: ExtractInput): void {
+  switch (node.type) {
+    case 'namespace_definition':
+      return visitNamespace(node, ctx, input);
+    case 'namespace_use_declaration':
+      return visitUse(node, ctx);
+    case 'class_declaration':
+    case 'interface_declaration':
+    case 'trait_declaration':
+    case 'enum_declaration':
+      return visitClassLike(node, ctx, input);
+    case 'function_definition':
+    case 'method_declaration':
+      return visitCallable(node, ctx, input);
+    case 'anonymous_function_creation_expression':
+    case 'anonymous_function':
+    case 'arrow_function':
+      return visitAnonymous(node, ctx, input);
+    case 'property_declaration':
+      return visitProperty(node, ctx, input);
+    case 'const_declaration':
+      return visitConst(node, ctx, input);
+    case 'enum_case':
+      return visitEnumCase(node, ctx, input);
+    case 'use_declaration':
+      // `use SomeTrait;` inside a class body -- a composition edge.
+      return visitTraitUse(node, ctx);
+    case 'function_call_expression':
+      visitFunctionCall(node, ctx);
+      break;
+    case 'member_call_expression':
+    case 'scoped_call_expression':
+      visitMethodCall(node, ctx);
+      break;
+    case 'object_creation_expression':
+      // An anonymous class owns its body: it opens a scope, and returns rather
+      // than falling through to the generic descent below.
+      if (anonymousClassBody(node)) return visitAnonymousClass(node, ctx, input);
+      visitObjectCreation(node, ctx);
+      break;
+    case 'catch_clause':
+      bindCatch(node, ctx);
+      break;
+    case 'assignment_expression':
+      bindAssignment(node, ctx);
+      break;
+    case 'if_statement':
+      return visitIf(node, ctx, input);
+    case 'global_declaration':
+      bindGlobals(node, ctx);
+      break;
+    case 'require_expression':
+    case 'require_once_expression':
+    case 'include_expression':
+    case 'include_once_expression':
+      visitInclude(node, ctx);
+      break;
+    default:
+      break;
+  }
+  visitChildren(node, ctx, input);
+}
+
+function visitNamespace(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name') ?? '';
+  const previous = ctx.namespace;
+  ctx.namespace = normaliseQualified(name);
+
+  // `namespace X;` (no braces) applies to the rest of the file; `namespace X {}`
+  // scopes to the block. Both are modelled as a namespace scope.
+  ctx.openScope('namespace', ctx.namespace || null, node);
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+
+  const hasBody = node.namedChildren.some((c) => c.type === 'compound_statement' || c.type === 'declaration_list');
+  if (hasBody) ctx.namespace = previous;
+}
+
+function visitUse(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+
+  for (const clause of node.namedChildren) {
+    if (clause.type !== 'namespace_use_clause') continue;
+
+    const target = clause.namedChildren.find((c) => c.type === 'qualified_name' || c.type === 'name');
+    if (!target) continue;
+
+    const qname = normaliseQualified(target.text);
+    const alias = clause.namedChildren.find((c) => c.type === 'namespace_aliasing_clause');
+    const localName = fieldText(clause,'alias') ?? (alias
+      ? (alias.namedChildren.find((c) => c.type === 'name')?.text ?? qname.split('\\').pop()!)
+      : qname.split('\\').pop()!);
+
+    // PHP has no separate module path: `use App\Models\User` names the target
+    // and its origin at once, so the namespace prefix is the source.
+    const namespacePrefix = qname.split('\\').slice(0, -1).join('\\');
+    ctx.bindings.push({
+      scopeLocalId: scope, localName, targetQname: qname, kind: 'use',
+      ...(namespacePrefix ? { sourceModule: namespacePrefix } : {}),
+    });
+    ctx.imports.push({ specifier: qname, scopeLocalId: scope, line: positionOf(clause).lineStart, kind: 'use' });
+  }
+}
+
+function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name');
+  if (!name) return;
+
+  const qname = qualify(ctx.namespace, name);
+  const pos = positionOf(node);
+  const kind = CLASS_LIKE[node.type] ?? 'class';
+  const outer = ctx.scope;
+
+  const previousContainer = ctx.container;
+  const previousContainerScope = ctx.containerScope;
+  ctx.container = qname;
+  const opened = ctx.openScope('class', name, node);
+  ctx.containerScope = opened;
+  ctx.addSymbol({
+    scopeLocalId: outer,
+    kind,
+    name,
+    qname,
+    opensScopeLocalId: opened,
+    ...pos,
+    ...docOf(node, input),
+    ...signatureOf(node, input, name),
+  });
+
+  // extends / implements are emitted inside the class scope so they attribute
+  // to the class symbol. Emitting them in the enclosing scope attaches them to
+  // a scope no symbol owns, and the edges vanish.
+  pushBaseRefs(node, ctx);
+  // Bind `self`/`static` so M2 can resolve them without a special case.
+  bindSelf(ctx, qname, node);
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+  ctx.container = previousContainer;
+  ctx.containerScope = previousContainerScope;
+}
+
+function visitTraitUse(node: Node, ctx: Context): void {
+  for (const child of node.namedChildren) {
+    if (child.type !== 'name' && child.type !== 'qualified_name') continue;
+    pushTypeRef(ctx, child, 'implements');
+  }
+}
+
+function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): void {
+  const pos = positionOf(node);
+  const text = node.text;
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: text.split('\\').pop()!,
+    receiver: null,
+    role,
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
+  });
+}
+
+/** `extends` / `implements` / `use Trait` of a class-like declaration.
+ *  Emitted inside the class scope so they attribute to the class symbol. */
+function pushBaseRefs(node: Node, ctx: Context): void {
+  for (const child of node.namedChildren) {
+    if (child.type === 'base_clause') {
+      for (const base of child.namedChildren) {
+        if (base.type !== 'name' && base.type !== 'qualified_name') continue;
+        pushTypeRef(ctx, base, 'extends');
+      }
+    }
+    if (child.type === 'class_interface_clause') {
+      for (const iface of child.namedChildren) {
+        if (iface.type !== 'name' && iface.type !== 'qualified_name') continue;
+        pushTypeRef(ctx, iface, 'implements');
+      }
+    }
+  }
+}
+
+/**
+ * `self`, `static`, `$this` -- and `parent`, when there is a base class.
+ *
+ * `parent::run()` is as precisely typed as `$this->run()` and was resolving by
+ * bare name, which on WordPress core means the first `run` the ladder finds.
+ */
+function bindSelf(ctx: Context, qname: string, node: Node): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  for (const alias of ['self', 'static', '$this']) {
+    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
+  }
+
+  const base = node.namedChildren.find((c) => c.type === 'base_clause');
+  const parent = base?.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
+  if (parent) {
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: 'parent',
+      targetQname: normaliseQualified(parent.text),
+      kind: 'self',
+    });
+  }
+}
+
+function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name');
+  if (!name) return;
+
+  const isMethod = node.type === 'method_declaration';
+  const qname = isMethod && ctx.container ? `${ctx.container}::${name}` : qualify(ctx.namespace, name);
+
+  const pos = positionOf(node);
+  const outer = ctx.scope;
+  const returnType = returnTypeNode(node);
+  const opened = ctx.openScope('function', name, node);
+  ctx.addSymbol({
+    scopeLocalId: outer,
+    kind: CALLABLE[node.type] ?? 'function',
+    name,
+    qname,
+    opensScopeLocalId: opened,
+    ...pos,
+    ...docOf(node, input),
+    ...signatureOf(node, input, name),
+    ...inlineOf(node, input),
+    ...arityOf(node),
+  });
+
+  // Declared return type, inside the function scope so it attributes here.
+  const doc = docOf(node, input).doc;
+  if (returnType) pushReturnTypeRef(ctx, returnType);
+  else pushDocReturnTypeRef(ctx, doc, node);
+  bindParameters(node, ctx, doc);
+  bindDocVariables(ctx, doc);
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+}
+
+/** Local and container-element types stated in a callable's docblock. */
+function bindDocVariables(ctx: Context, doc: string | undefined): void {
+  const scope = ctx.scope;
+  if (scope === null || !doc) return;
+  const re = /@var\s+([A-Za-z_\\][A-Za-z0-9_\\]*)(\[\])?\s+(\$[A-Za-z_][A-Za-z0-9_]*)/g;
+  for (const match of doc.matchAll(re)) {
+    const [, rawType, array, name] = match;
+    if (!rawType || !name) continue;
+    const type = normaliseQualified(rawType);
+    if (NON_NOMINAL_TYPES.has(type.toLowerCase())) continue;
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: `${name}${array ? '[]' : ''}`,
+      targetQname: type,
+      kind: 'assign',
+    });
+  }
+}
+
+function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
+  const ordinal = ctx.anonymousCount++;
+  // The path is part of the name: a closure has no name of its own, so without
+  // it the Nth closure of every file collides on the same symbol id, and one
+  // file silently takes ownership of another's. The path is stable under edits,
+  // which is what the id contract requires.
+  const base = ctx.container ?? qualify(ctx.namespace, '');
+  const qname = `${input.path}:${base}{closure#${ordinal}}`;
+  const pos = positionOf(node);
+
+  const outer = ctx.scope;
+  const opened = ctx.openScope('function', null, node);
+  ctx.addSymbol({
+    scopeLocalId: outer,
+    kind: 'function',
+    name: `{closure}`,
+    qname,
+    discriminator: String(ordinal),
+    opensScopeLocalId: opened,
+    ...pos,
+    ...inlineOf(node, input),
+    meta: { anonymous: true, ...(arityOf(node).meta ?? {}) },
+  });
+  bindParameters(node, ctx);
+  visitChildren(node, ctx, input);
+  ctx.closeScope();
+}
+
+/**
+ * PHP type names that name no declaration.
+ *
+ * Same reason as the JS list: a binding naming a type the index cannot find is
+ * read as pointing outside the index, and `int` or `mixed` would then take a
+ * member call off the name rungs for no reason. `self`, `static` and `parent`
+ * are excluded here because the pack already binds those separately, with the
+ * enclosing class as the target.
+ */
+const NON_NOMINAL_TYPES = new Set([
+  'string', 'int', 'float', 'bool', 'array', 'object', 'mixed', 'callable',
+  'iterable', 'void', 'null', 'false', 'true', 'never',
+]);
+
+/**
+ * How many arguments this declaration can be called with.
+ *
+ * A tie-breaker for the name rungs, and the one piece of evidence that
+ * separates WordPress's `wp-admin/includes/noop.php` stubs from the real
+ * functions. `function __() {}` and `function __( $text, $domain = 'default' )`
+ * are two declarations of one name, and `__( 'Save' )` can only mean the
+ * second: the eight stubs in that file were making the most-called functions in
+ * WordPress ambiguous, and the ladder picked between them by symbol id.
+ *
+ * `max: null` means unbounded. PHP tolerates extra arguments to a user-defined
+ * function, so a body that reads `func_get_args()` accepts any number however
+ * few parameters it declares -- 17 files in WordPress core do this, and
+ * excluding them on a declared count would have been a false answer rather than
+ * a missing one.
+ */
+function arityOf(node: Node): { meta: { arity: { min: number; max: number | null } } } | Record<string, never> {
+  const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
+  if (!params) return {};
+
+  let min = 0;
+  let max: number | null = 0;
+  for (const param of params.namedChildren) {
+    if (param.type === 'variadic_parameter') {
+      max = null;
+      continue;
+    }
+    if (param.type !== 'simple_parameter' && param.type !== 'property_promotion_parameter') continue;
+    if (max !== null) max += 1;
+    if (!hasDefault(param)) min += 1;
+  }
+
+  const body = node.namedChildren.find((c) => c.type === 'compound_statement');
+  if (body && /\bfunc_(get_args|num_args)\b/.test(body.text)) max = null;
+
+  return { meta: { arity: { min, max } } };
+}
+
+/** A parameter with a default value: anything written after the variable name. */
+function hasDefault(param: Node): boolean {
+  const at = param.namedChildren.findIndex((c) => c.type === 'variable_name');
+  return at >= 0 && at < param.namedChildren.length - 1;
+}
+
+function bindParameters(node: Node, ctx: Context, doc?: string): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  // `@param ParagonIE_Sodium_Core32_Int64 $x` -- how PHP 5 code states a
+  // parameter type, and sodium_compat states every one of them this way.
+  const documented = docParamTypes(doc);
+  const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
+  if (!params) return;
+
+  for (const param of params.namedChildren) {
+    const nameNode = field(param, 'name') ?? param.namedChildren.find((c) => c.type === 'variable_name');
+    if (!nameNode) continue;
+    const typeNode = field(param, 'type');
+    const typeName = typeNode ? normaliseQualified(stripNullable(typeNode.text)) : null;
+    const nominal = (typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null)
+      ?? documented.get(nameNode.text)
+      ?? null;
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: nameNode.text,
+      targetQname: nominal,
+      kind: 'param',
+    });
+
+    // `public function __construct(private Logger $log)` declares a property as
+    // well as a parameter, and `$this->log` is how the rest of the class says it.
+    if (param.type === 'property_promotion_parameter' && nominal && ctx.containerScope !== null) {
+      ctx.bindings.push({
+        scopeLocalId: ctx.containerScope,
+        localName: `$this->${nameNode.text.replace(/^\$/, '')}`,
+        targetQname: nominal,
+        kind: 'field',
+      });
+    }
+  }
+}
+
+/**
+ * `catch (Exception $e)` types `$e`.
+ *
+ * The type is written right there at the call site, which makes this the
+ * cheapest receiver type in the language -- and the one that stops
+ * `$e->getMessage()` hunting for any `getMessage` in the repository. On
+ * WordPress core that hunt found `AiClient\Results\DTO\Candidate::getMessage`,
+ * an unrelated class in a bundled dependency, twice.
+ *
+ * PHP scopes variables to the function, not the block, so the binding belongs
+ * to the enclosing scope rather than to the catch body.
+ *
+ * A union -- `catch (RuntimeException | LogicException $x)` -- binds the name
+ * with no type. Picking the first arm would be a guess, and the point of typing
+ * the receiver is to stop guessing; an untyped binding still records that `$x`
+ * is a local, which is what keeps it off the name rungs.
+ */
+function bindCatch(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  const nameNode = field(node, 'name');
+  if (!nameNode) return; // PHP 8 allows `catch (Exception)` with no variable.
+  const typeText = field(node, 'type')?.text?.trim();
+  const single = typeText && !typeText.includes('|') ? normaliseQualified(typeText) : null;
+  ctx.bindings.push({
+    scopeLocalId: scope,
+    localName: nameNode.text,
+    targetQname: single,
+    kind: 'catch',
+  });
+}
+
+/**
+ * `$errors = new WP_Error()` types `$errors`.
+ *
+ * The most common way a type is stated in PHP outside a signature, and until now
+ * the resolver saw only a bare `add` at `$errors->add(...)` -- one of nine
+ * classes in WordPress core that declare it. A `new` is the only right-hand side
+ * read: it names its class outright, and anything else is a guess.
+ *
+ * `$this->headers = new Foo()` is recorded against the *class* scope, not the
+ * method it was written in, because `$this->headers` means the same thing in
+ * every method of the class. The receiver is stored as written -- the ladder
+ * matches receivers textually, so `$this->headers->getAll()` finds it.
+ *
+ * A name assigned two different types in one scope is left untyped by the
+ * resolver rather than resolved to whichever came first.
+ */
+function bindAssignment(node: Node, ctx: Context): void {
+  const left = field(node, 'left');
+  const right = field(node, 'right');
+  if (!left || !right) return;
+
+  // `$x = something()`: the call is visited next, and records that its result
+  // becomes `$x`. What it returns is a question only the resolver can answer.
+  if (CALL_EXPRESSIONS.includes(right.type) && left.type === 'variable_name') {
+    ctx.assignTo = { off: right.startIndex, name: left.text };
+  }
+
+  const type = newlyCreatedType(right);
+  if (!type) return;
+
+  if (left.text.includes('[') && ctx.scope !== null) {
+    const element = receiverText(left);
+    if (element) {
+      // An assignment states the type of this element, not every element in a
+      // heterogeneous PHP array. Only an explicit `@var T[]` gets the generic
+      // `[]` key.
+      ctx.bindings.push({ scopeLocalId: ctx.scope, localName: element, targetQname: type, kind: 'assign' });
+      return;
+    }
+  }
+
+  if (left.type === 'variable_name') {
+    const scope = scopeForAssignment(ctx, left.text);
+    if (scope === null) return;
+    ctx.bindings.push({ scopeLocalId: scope, localName: left.text, targetQname: type, kind: 'assign' });
+    return;
+  }
+
+  // `$this->prop = new Foo()`, in whatever method it is written in.
+  if (left.type === 'member_access_expression' && ctx.containerScope !== null) {
+    const object = field(left, 'object');
+    const name = field(left, 'name');
+    if (object?.text === '$this' && name) {
+      ctx.bindings.push({
+        scopeLocalId: ctx.containerScope,
+        localName: `$this->${name.text}`,
+        targetQname: type,
+        kind: 'field',
+      });
+    }
+  }
+}
+
+/**
+ * `global $wp_styles;` says this name is not a local.
+ *
+ * On its own it states no type -- but somewhere in the repository a function
+ * that also declares it global assigns `new WP_Styles()` to it, and the resolver
+ * carries that across. `$wp_styles->reset()` in script-loader.php is one of six
+ * classes in WordPress core declaring `reset`, and the global is how you know
+ * which.
+ */
+function bindGlobals(node: Node, ctx: Context): void {
+  const scope = ctx.scope;
+  if (scope === null) return;
+  for (const child of node.namedChildren) {
+    if (child.type !== 'variable_name') continue;
+    ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: null, kind: 'global' });
+  }
+}
+
+/**
+ * `if ( $x instanceof Foo ) { ... }` types `$x` inside the body.
+ *
+ * The one flow-sensitive rule here, and it is worth the exception because the
+ * body of the guard is the only place the type is *certain*. WordPress's
+ * WP_SimplePie_File holds a `$headers` that is a string, an array, or a
+ * `WpOrg\Requests\Utility\CaseInsensitiveDictionary` depending on where you
+ * look -- and it calls `$this->headers->getAll()` inside exactly this guard.
+ * Typing the property class-wide from that line would be false everywhere else
+ * in the class; typing it for the block is simply what the source says.
+ *
+ * The narrowed binding lives in a block scope over the body, so the nearest
+ * binding wins inside it and the property's own type wins outside.
+ */
+function visitIf(node: Node, ctx: Context, input: ExtractInput): void {
+  const body = field(node, 'body');
+  const narrowing = instanceofNarrowing(field(node, 'condition'));
+
+  for (const child of node.namedChildren) {
+    // By position: web-tree-sitter hands out a fresh wrapper per access, so the
+    // body node and the same child are never the same object.
+    const isBody = body !== null && child.startIndex === body.startIndex;
+    if (isBody && narrowing && ctx.scope !== null) {
+      ctx.openScope('block', null, child);
+      ctx.bindings.push({
+        scopeLocalId: ctx.scope!,
+        localName: narrowing.name,
+        targetQname: narrowing.type,
+        kind: 'assign',
+      });
+      visitChildren(child, ctx, input);
+      ctx.closeScope();
+      continue;
+    }
+    visit(child, ctx, input);
+  }
+}
+
+/** The `$x instanceof Foo` a condition asserts, if that is all it asserts. */
+function instanceofNarrowing(condition: Node | null): { name: string; type: string } | null {
+  let node = condition;
+  while (node && node.type === 'parenthesized_expression') node = node.namedChildren[0] ?? null;
+  if (!node || node.type !== 'binary_expression') return null;
+
+  const left = field(node, 'left');
+  const right = field(node, 'right');
+  if (!left || !right) return null;
+  if (field(node, 'operator')?.text !== 'instanceof') return null;
+  if (right.type !== 'name' && right.type !== 'qualified_name') return null;
+
+  const name = receiverName(left);
+  return name ? { name, type: normaliseQualified(right.text) } : null;
+}
+
+/** `$x` or `$this->prop`, written the way a receiver is written. */
+function receiverName(node: Node): string | null {
+  if (node.type === 'variable_name') return node.text;
+  if (node.type === 'member_access_expression') {
+    const object = field(node, 'object');
+    const name = field(node, 'name');
+    if (object?.text === '$this' && name) return `$this->${name.text}`;
+  }
+  return null;
+}
+
+/**
+ * Which scope an assignment's type belongs to.
+ *
+ * Normally the scope it is written in. But a name declared global in an
+ * enclosing scope belongs to *that* scope -- otherwise the type lands on a block
+ * that no other function can see, and the one place the repository states what
+ * the global holds is the one place that cannot say so.
+ */
+function scopeForAssignment(ctx: Context, name: string): number | null {
+  for (let i = ctx.stack.length - 1; i >= 0; i--) {
+    const scope = ctx.stack[i]!;
+    if (ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global')) {
+      return scope;
+    }
+  }
+  return ctx.scope;
+}
+
+/** The class a `new` expression names, or null for anything less certain. */
+function newlyCreatedType(node: Node): string | null {
+  if (node.type !== 'object_creation_expression') return null;
+  const target = node.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
+  return target ? normaliseQualified(target.text) : null;
+}
+
+/**
+ * A property's declared type, and its `@var` docblock.
+ *
+ * `private WP_Styles $styles;` is as good as a parameter type hint. WordPress is
+ * mostly older than typed properties, so the docblock matters as much: the
+ * `@var` line is how `$this->headers` says it holds a
+ * `WpOrg\Requests\Utility\CaseInsensitiveDictionary`.
+ *
+ * A union or a nullable-with-more-than-one-arm is left untyped: picking an arm
+ * is the guessing this is meant to replace.
+ */
+function propertyType(node: Node, doc: string | undefined): string | null {
+  const declared = field(node, 'type') ?? node.namedChildren.find(
+    (c) => ['named_type', 'primitive_type', 'optional_type', 'union_type'].includes(c.type),
+  );
+  if (declared) {
+    const text = stripNullable(declared.text);
+    if (!text.includes('|') && !NON_NOMINAL_TYPES.has(text.toLowerCase())) return normaliseQualified(text);
+  }
+
+  if (!doc) return null;
+  const match = /@var\s+([^\s*]+)/.exec(doc);
+  if (!match) return null;
+  const written = match[1]!.replace(/\[\]$/, '');
+  const arms = written.split('|').filter((a) => a.toLowerCase() !== 'null');
+  if (arms.length !== 1) return null;
+  const type = stripNullable(arms[0]!);
+  if (!type || NON_NOMINAL_TYPES.has(type.toLowerCase()) || !/^[\\\w]+$/.test(type)) return null;
+  return normaliseQualified(type);
+}
+
+function stripNullable(text: string): string {
+  return text.replace(/^\?/, '').trim();
+}
+
+function returnTypeNode(node: Node): Node | null {
+  const explicit = field(node, 'return_type');
+  if (explicit) return explicit;
+  // The PHP grammar exposes the return type as a bare type node between the
+  // parameter list and the body rather than a named field.
+  const params = node.namedChildren.findIndex((c) => c.type === 'formal_parameters');
+  if (params < 0) return null;
+  const next = node.namedChildren[params + 1];
+  if (!next) return null;
+  return ['named_type', 'primitive_type', 'optional_type', 'union_type', 'qualified_name', 'name'].includes(next.type)
+    ? next
+    : null;
+}
+
+function pushReturnTypeRef(ctx: Context, node: Node): void {
+  const text = stripNullable(node.text);
+  // Builtins carry no graph value.
+  if (/^(void|int|string|bool|float|array|mixed|never|null|callable|iterable|object|static|self|false|true)$/i.test(text)) return;
+  const pos = positionOf(node);
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: text.split('\\').pop()!,
+    receiver: null,
+    role: 'return-type',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(node.text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
+  });
+}
+
+/** `@param Type $name` lines of a docblock, as a map keyed by `$name`. */
+function docParamTypes(doc: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!doc) return out;
+  for (const match of doc.matchAll(/@param\s+([^\s*]+)\s+(\$[A-Za-z_][\w]*)/g)) {
+    const type = singleNominalType(match[1]!);
+    if (type) out.set(match[2]!, type);
+  }
+  return out;
+}
+
+/** One nominal type, or null for a union, a nullable pair, or a builtin. */
+function singleNominalType(written: string): string | null {
+  const arms = written.replace(/\[\]$/, '').split('|').filter((a) => a.toLowerCase() !== 'null');
+  if (arms.length !== 1) return null;
+  const type = stripNullable(arms[0]!);
+  if (!type || !/^[\\\w]+$/.test(type) || NON_NOMINAL_TYPES.has(type.toLowerCase())) return null;
+  if (/^(self|static|parent|mixed|object|callable|resource|iterable|array)$/i.test(type)) return null;
+  return normaliseQualified(type);
+}
+
+/**
+ * `@return ParagonIE_Sodium_Core32_Int64` when no return type is declared.
+ *
+ * sodium_compat is written for PHP 5 and declares no return types at all, so the
+ * docblock is the only statement of what a method hands back -- and what it hands
+ * back is what types the local the call is assigned to. Same rule as `@var` on a
+ * property: a union or a nullable with more than one arm states nothing single.
+ */
+function pushDocReturnTypeRef(ctx: Context, doc: string | undefined, node: Node): void {
+  if (!doc) return;
+  const match = /@return\s+([^\s*]+)/.exec(doc);
+  if (!match) return;
+
+  const written = singleNominalType(match[1]!);
+  if (!written) return;
+
+  const pos = positionOf(node);
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: written.split('\\').pop()!,
+    receiver: null,
+    role: 'return-type',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(written.startsWith('\\') ? { qualified: normaliseQualified(written) } : {}),
+    meta: { fromDoc: true },
+  });
+}
+
+function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
+  const doc = docOf(node, input).doc;
+  const type = propertyType(node, doc);
+
+  for (const element of node.namedChildren) {
+    if (element.type !== 'property_element') continue;
+    const variable = element.namedChildren.find((c) => c.type === 'variable_name');
+    if (!variable) continue;
+
+    if (type && ctx.containerScope !== null) {
+      ctx.bindings.push({
+        scopeLocalId: ctx.containerScope,
+        localName: `$this->${variable.text.replace(/^\$/, '')}`,
+        targetQname: type,
+        kind: 'field',
+      });
+    }
+
+    const bare = variable.text.replace(/^\$/, '');
+    const qname = ctx.container ? `${ctx.container}::$${bare}` : qualify(ctx.namespace, `$${bare}`);
+    ctx.addSymbol({
+      scopeLocalId: ctx.scope,
+      kind: 'property',
+      name: variable.text,
+      qname,
+      ...positionOf(element),
+      ...docOf(node, input),
+    });
+  }
+}
+
+function visitConst(node: Node, ctx: Context, input: ExtractInput): void {
+  for (const element of node.namedChildren) {
+    if (element.type !== 'const_element') continue;
+    const nameNode = element.namedChildren.find((c) => c.type === 'name') ?? element.child(0);
+    if (!nameNode) continue;
+
+    const qname = ctx.container ? `${ctx.container}::${nameNode.text}` : qualify(ctx.namespace, nameNode.text);
+    ctx.addSymbol({
+      scopeLocalId: ctx.scope,
+      kind: 'constant',
+      name: nameNode.text,
+      qname,
+      ...positionOf(element),
+      ...docOf(node, input),
+    });
+  }
+}
+
+function visitEnumCase(node: Node, ctx: Context, input: ExtractInput): void {
+  const name = fieldText(node, 'name');
+  if (!name) return;
+  ctx.addSymbol({
+    scopeLocalId: ctx.scope,
+    kind: 'constant',
+    name,
+    qname: ctx.container ? `${ctx.container}::${name}` : qualify(ctx.namespace, name),
+    ...positionOf(node),
+    ...docOf(node, input),
+    meta: { enumCase: true },
+  });
+}
+
+function visitFunctionCall(node: Node, ctx: Context): void {
+  const target = field(node, 'function');
+  if (!target) return;
+
+  // `$callable()` and `(expr)()` are dynamic; record nothing rather than guess.
+  if (target.type !== 'name' && target.type !== 'qualified_name') return;
+
+  const pos = positionOf(target);
+  const raw = target.text;
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: raw.split('\\').pop()!,
+    receiver: null,
+    role: 'call',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+    ...callMeta(node, ctx),
+  });
+}
+
+function visitMethodCall(node: Node, ctx: Context): void {
+  const nameNode = field(node, 'name');
+  if (!nameNode || (nameNode.type !== 'name' && nameNode.type !== 'qualified_name')) return;
+
+  const receiverNode = field(node, 'object') ?? field(node, 'scope');
+  const pos = positionOf(nameNode);
+  // `$s0->addInt(1 << 20)->shiftRight(21)`: the receiver is another call, and
+  // what it returns is the only thing that says what this one is called on.
+  // Recorded as the offset of the inner call's own reference, which the resolver
+  // can join to once that reference has an answer.
+  const inner = receiverNode && CALL_EXPRESSIONS.includes(receiverNode.type)
+    ? field(receiverNode, 'name') ?? field(receiverNode, 'function')
+    : null;
+
+  const writtenReceiver = receiverText(receiverNode);
+  const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
+  const statedGeneric = genericReceiver !== writtenReceiver && ctx.stack.some((scope) =>
+    ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === genericReceiver),
+  );
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: nameNode.text,
+    receiver: statedGeneric ? genericReceiver : writtenReceiver,
+    role: 'call',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...callMeta(node, ctx, {
+      ...(inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
+      ...(writtenReceiver?.includes('[') && !statedGeneric
+        ? { containerReceiver: containerKey(writtenReceiver) }
+        : {}),
+    }),
+  });
+}
+
+function visitObjectCreation(node: Node, ctx: Context): void {
+  const target = node.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
+  if (!target) return;
+
+  const pos = positionOf(target);
+  const raw = target.text;
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: raw.split('\\').pop()!,
+    receiver: null,
+    role: 'new',
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+  });
+}
+
+/** The body of `new class(...) { ... }`, or null for `new Foo(...)`. */
+function anonymousClassBody(node: Node): Node | null {
+  const children=node.namedChildren;
+  return children.find((c) => c.type === 'declaration_list') ??
+    children.find((c) => c.type === 'anonymous_class')?.childForFieldName('body') ?? null;
+}
+
+/**
+ * `new class extends WP_HTML_Processor { ... }` -- a class with no name.
+ *
+ * Without a scope of its own, its body is visited in the *enclosing* class's
+ * scope: its methods take that class's qname, and `$this` inside them binds to
+ * the enclosing class. `$this->get_tag()` inside the anonymous processor in
+ * `class-wp-block.php` was looked up on `WP_Block`, which does not have it --
+ * and once the receiver-typing rule stopped guessing past a known type, ten
+ * references in WordPress core abstained on a binding that was simply wrong.
+ * Seven files in `wp-includes` use `new class`.
+ *
+ * The name is an ordinal within the file, like a closure's: stable under edits
+ * to the rest of the file, which is what the symbol id contract requires.
+ */
+function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): void {
+  const body = anonymousClassBody(node);
+  if (!body) return;
+
+  // Constructor arguments are evaluated where the expression is written, not
+  // inside the new class -- so they are visited before the scope opens.
+  const args = node.namedChildren.find((c) => c.type === 'arguments');
+  if (args) visitChildren(args, ctx, input);
+
+  const ordinal = ctx.anonymousClassCount++;
+  const base = ctx.container ?? qualify(ctx.namespace, '');
+  const qname = `${input.path}:${base}{class#${ordinal}}`;
+  const pos = positionOf(node);
+
+  const outer = ctx.scope;
+  const previousContainer = ctx.container;
+  const previousContainerScope = ctx.containerScope;
+  ctx.container = qname;
+  const opened = ctx.openScope('class', null, node);
+  ctx.containerScope = opened;
+  ctx.addSymbol({
+    scopeLocalId: outer,
+    kind: 'class',
+    name: 'class@anonymous',
+    qname,
+    discriminator: String(ordinal),
+    opensScopeLocalId: opened,
+    ...pos,
+    ...signatureOf(node, input, 'class@anonymous'),
+    meta: { anonymous: true },
+  });
+
+  pushBaseRefs(node.namedChildren.find((c)=>c.type==='anonymous_class') ?? node, ctx);
+  bindSelf(ctx, qname, node.namedChildren.find((c)=>c.type==='anonymous_class') ?? node);
+  visitChildren(body, ctx, input);
+  ctx.closeScope();
+  ctx.container = previousContainer;
+  ctx.containerScope = previousContainerScope;
+}
+
+function visitInclude(node: Node, ctx: Context): void {
+  const argument = node.namedChildren[0];
+  if (!argument) return;
+  const literal = stringLiteral(argument);
+  if(literal === null) {
+    const pos=positionOf(node);
+    ctx.addRef({scopeLocalId:ctx.scope,name:node.type.startsWith('require')?'require':'include',receiver:null,role:'call',line:pos.lineStart,col:pos.colStart,off:pos.offStart,meta:{class_loading:{classification:'partial_runtime',unresolved:true,expression:argument.text,candidates:[]}}});
+  }
+  ctx.imports.push({
+    specifier: literal ?? argument.text,
+    scopeLocalId: ctx.scope,
+    line: positionOf(node).lineStart,
+    kind: 'require',
+  });
+}
+
+/**
+ * Everything a call site records: its arguments, and the local its result flows
+ * into.
+ *
+ * One `meta` object, built once. Spreading two of them into the same reference
+ * silently keeps the last -- which cost three argument counts, and with them
+ * three correct answers, before the labelled sample said so.
+ */
+function callMeta(
+  node: Node,
+  ctx: Context,
+  extra: Record<string, unknown> = {},
+): { meta: Record<string, unknown> } | Record<string, never> {
+  const args = argumentMeta(node).meta ?? {};
+  const pending = ctx.assignTo;
+  const assigns = pending && pending.off === node.startIndex ? { assigns: pending.name } : {};
+  if (pending && pending.off === node.startIndex) ctx.assignTo = null;
+
+  const doc = docCommentAbove(node.parent?.type === 'expression_statement' ? node.parent : node, ctx.source, ['comment']);
+  const meta = { ...args, ...assigns, ...extra, ...(doc ? {doc} : {}) };
+  return Object.keys(meta).length > 0 ? { meta } : {};
+}
+
+/**
+ * Literal call arguments, kept in ref meta.
+ *
+ * Framework packs need these -- `add_action('init', ...)` is only meaningful
+ * with the literal `'init'` -- and a graph-to-graph pass cannot recover them
+ * without re-parsing. Storing them here is what lets M3 run without touching
+ * an AST.
+ */
+function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<string, never> {
+  const args = node.namedChildren.find((c) => c.type === 'arguments');
+  if (!args) return {};
+
+  const values = args.namedChildren
+    .filter((a) => a.type === 'argument')
+    .map((a) => {
+      const inner = a.namedChildren[0] ?? a;
+      const literal = stringLiteral(inner);
+      if (literal !== null) return { kind: 'string', value: literal };
+      // `"save_post_{$type}"` is NOT the literal `save_post_`. Treating it as
+      // one would invent a hook and attach handlers to it. Emit a pattern with
+      // the static prefix instead, which is what M3 matches concrete fires on.
+      const pattern = interpolatedPrefix(inner);
+      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: inner.namedChildren.map((part) => LITERAL_PARTS.includes(part.type) ? part.text : '*'), raw: inner.text.slice(0, 120) };
+      if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
+      if (inner.type === 'array_creation_expression') {
+        // `[$this, 'method']` — the common WordPress callback shape.
+        const parts = inner.namedChildren
+          .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? (el.namedChildren[0] ?? el).text)
+          .filter((v): v is string => typeof v === 'string');
+        const properties: Record<string, unknown> = {};
+        for (const element of inner.namedChildren) {
+          if (element.namedChildren.length < 2) continue;
+          const key = stringLiteral(element.namedChildren[0]!);
+          const value = element.namedChildren.at(-1)!;
+          if (key !== null) properties[key] = argumentLiteral(value);
+        }
+        return { kind: 'array', value: parts, ...(Object.keys(properties).length ? {properties} : {}) };
+      }
+      if (ANONYMOUS_CALLABLE.includes(inner.type as typeof ANONYMOUS_CALLABLE[number])) {
+        return { kind: 'closure', line: inner.startPosition.row + 1 };
+      }
+      return { kind: 'expr', value: inner.text.slice(0, 120) };
+    });
+
+  // The count matters even when no argument is a literal: it is what tells the
+  // real `__( $text, $domain )` from the no-argument stub of the same name. A
+  // spread makes the count unknown, and an unknown count must not filter
+  // anything -- so it is simply not recorded.
+  const spread = args.namedChildren.some((a) => a.type === 'variadic_placeholder'
+    || (a.type === 'argument' && a.text.startsWith('...')));
+  const argc = spread ? {} : { argc: args.namedChildren.filter((a) => a.type === 'argument').length };
+
+  return values.length > 0 || !spread ? { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } } : {};
+}
+
+const LITERAL_PARTS = ['string_content', 'escape_sequence'];
+
+/** The full value of a string, or null if any part of it is interpolated. */
+function stringLiteral(node: Node): string | null {
+  if (node.type !== 'string' && node.type !== 'encapsed_string') return null;
+
+  // Any child that is not literal text means the value is not known statically.
+  if (node.namedChildren.some((c) => !LITERAL_PARTS.includes(c.type))) return null;
+
+  const parts = node.namedChildren.filter((c) => c.type === 'string_content');
+  if (parts.length > 0) return parts.map((p) => p.text).join('');
+
+  // No content node: either an empty string, or something unrecognised.
+  return /^(''|"")$/.test(node.text) ? '' : null;
+}
+
+/** The static prefix of an interpolated string, e.g. `save_post_` from
+ *  `"save_post_{$type}"`. Null when the node is not an interpolated string. */
+function interpolatedPrefix(node: Node): string | null {
+  if (node.type !== 'string' && node.type !== 'encapsed_string') return null;
+  const first = node.namedChildren[0];
+  if (!first) return null;
+  if (!LITERAL_PARTS.includes(first.type)) return '';
+  return first.text;
+}
+
+function docOf(node: Node, input: ExtractInput): { doc: string } | Record<string, never> {
+  const doc = docCommentAbove(node, input.source, COMMENT_TYPES);
+  return doc ? { doc } : {};
+}
+
+function inlineOf(node: Node, input: ExtractInput): { inlineSource: string } | Record<string, never> {
+  const inline = inlineSourceOf(node, input.source);
+  return inline ? { inlineSource: inline } : {};
+}
+
+/** The declaration line up to the body -- enough for an agent to see a call
+ *  signature without fetching source. */
+function signatureOf(node: Node, input: ExtractInput, name: string): { signature: string } | Record<string, never> {
+  const body = node.namedChildren.find((c) => c.type === 'compound_statement' || c.type === 'declaration_list') ?? anonymousClassBody(node);
+  const end = body ? body.startIndex : node.endIndex;
+  const text = input.source.slice(node.startIndex, end).trim().replace(/\s+/g, ' ');
+  if (text.length === 0 || text.length > 400) return {};
+  return { signature: text };
+}
+
+function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
+  const value = stringLiteral(node);
+  if (value !== null) return {kind:'string',value};
+  if (node.type === 'integer') return {kind:'int',value:Number(node.text)};
+  if (ANONYMOUS_CALLABLE.includes(node.type as typeof ANONYMOUS_CALLABLE[number])) return {kind:'closure',line:node.startPosition.row+1};
+  if (node.type === 'array_creation_expression' && depth < 8) {
+    const properties: Record<string, unknown> = {};
+    const values: unknown[] = [];
+    for (const item of node.namedChildren) {
+      const last=item.namedChildren.at(-1)??item;
+      if(item.namedChildren.length>1){const key=stringLiteral(item.namedChildren[0]!);if(key!==null)properties[key]=argumentLiteral(last,depth+1);}
+      else values.push(argumentLiteral(last,depth+1));
+    }
+    return {kind:'array',value:values,properties};
+  }
+  return {kind:'expr',value:node.text.slice(0,512)};
+}

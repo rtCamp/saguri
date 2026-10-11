@@ -1,0 +1,1 @@
+{"doctype":"DocType","name":"Invoice","module":"Demo","description":"Customer invoice.","is_submittable":1,"fields":[{"fieldname":"customer","fieldtype":"Link","options":"Customer","description":"The billed customer."},{"fieldname":"items","fieldtype":"Table","options":"Invoice Item"}]}
