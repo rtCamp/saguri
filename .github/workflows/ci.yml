@@ -1,0 +1,58 @@
+name: ci
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+jobs:
+  check:
+    runs-on: [self-hosted]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: node scripts/check-pack-isolation.ts
+      - name: Score source-labelled trap fixtures
+        run: node scripts/score-labels.ts packages/resolve/ground-truth/fixtures packages/resolve/ground-truth/labels.json
+      - name: Record deferred WordPress label gate
+        run: echo '::notice::WordPress 200-site gate is owner-deferred; 90 sites are absent in the available checkout. Fixture scoring does not replace it.'
+      - run: npm run build
+      - run: node dist/packages/cli/src/bin.js version
+      - run: node dist/packages/cli/src/bin.js doctor --json
+  php-oracle:
+    runs-on: [self-hosted]
+    steps:
+      - name: Check oracle credentials
+        id: oracle
+        env:
+          PHP_SCAN_REPOSITORY: ${{ vars.PHP_SCAN_REPOSITORY }}
+          PHP_SCAN_TOKEN: ${{ secrets.PHP_SCAN_TOKEN }}
+        run: |
+          if [ -n "$PHP_SCAN_REPOSITORY" ] && [ -n "$PHP_SCAN_TOKEN" ]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::notice::Skipping php-scan: repository or token is absent.'
+          fi
+      - uses: actions/checkout@v4
+        if: steps.oracle.outputs.available == 'true'
+      - uses: actions/checkout@v4
+        if: steps.oracle.outputs.available == 'true'
+        with:
+          repository: ${{ vars.PHP_SCAN_REPOSITORY }}
+          token: ${{ secrets.PHP_SCAN_TOKEN }}
+          path: .oracle
+      - uses: actions/setup-node@v4
+        if: steps.oracle.outputs.available == 'true'
+        with:
+          node-version: 24
+      - run: npm ci
+        if: steps.oracle.outputs.available == 'true'
+      - run: node scripts/php-scan-oracle.ts
+        if: steps.oracle.outputs.available == 'true'
+        env:
+          PHP_SCAN_ROOT: .oracle/php-scan
