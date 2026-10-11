@@ -14,7 +14,7 @@ npm run sgr -- help
 
 The compiled workspace is in `dist/`. Run `npm ci --omit=dev` **from inside `dist/`** before using it independently, then `node packages/cli/src/bin.js help`. `scripts/install.sh` performs those steps.
 
-For private Git-clone installation, PATH setup, project queries and Consumer exports, see the [consumer guide](docs/consumer-guide.md). For package ownership, the engine API, storage, export semantics and deployment contracts, see the [technical guide](docs/technical-guide.md).
+For private Git-clone installation, PATH setup, project queries and Consumer exports, see the [consumer guide](docs/consumer-guide.md). For package ownership, the engine API, storage, export semantics and deployment contracts, see the [technical guide](docs/technical-guide.md). For measured speed, accuracy and agent-cost results against Graphify and CodeGraph, see the [comparison](docs/comparison.md).
 
 ## Demo
 
