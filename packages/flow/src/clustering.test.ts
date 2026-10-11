@@ -22,7 +22,7 @@ function families(db:GraphDb):string[][]{
     .sort((a,b)=>a[0]!.localeCompare(b[0]!));
 }
 
-test('deduplicated signatures retain similarity links and separate entry kinds',()=>{
+test('deduplicated signatures retain weighted similarity links and separate entry kinds',()=>{
   fixture((db)=>{
     const shared=Array.from({length:10},(_,n)=>`n${n}`);
     flow(db,'a','listener',shared);
@@ -31,9 +31,13 @@ test('deduplicated signatures retain similarity links and separate entry kinds',
     flow(db,'d','command',shared);
     flow(db,'e','command',[...shared,'n10']);
     clusterGraph(db);
+    // Repeated symbols have lower IDF than c's unique symbol, so the default
+    // weighted cutoff separates c even though unweighted Jaccard exceeds 0.65.
+    assert.deepEqual(families(db),[['a','b'],['c'],['d','e']]);
+    clusterGraph(db,{cutoff:0.5});
     assert.deepEqual(families(db),[['a','b','c'],['d','e']]);
     const snapshot=db.db.prepare('SELECT * FROM clusters ORDER BY id').all();
-    clusterGraph(db);
+    clusterGraph(db,{cutoff:0.5});
     assert.deepEqual(families(db),[['a','b','c'],['d','e']]);
     assert.deepEqual(db.db.prepare('SELECT * FROM clusters ORDER BY id').all(),snapshot);
   });

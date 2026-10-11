@@ -63,6 +63,8 @@ The old command spellings remain available for compatibility. The UI milestone i
 
 Saguri owns parsing, resolution, framework/config facts, queries, stored flows, clustering, tags and fingerprints. `@saguri/engine` exposes the graph pipeline to code consumers, without importing Consumer. `@saguri/consumer` consumes its cluster tables and owns export serialization and receipts. The CLI loads that module for `sgr consumer export`; normal indexing and queries use the graph packages. Historical schema tables and canonical receipt migration remain for upgrade compatibility.
 
+Flow families use specificity-weighted symbols, forward control edges and named effects/triggers, with every pair required to match. Exports include cohesion and suspect-family diagnostics. See [flow family quality and reviewed evaluation](docs/flow-family-quality.md) for thresholds, limitations and the labelling workflow.
+
 Rename/history mapping and resumable export cursors remain future work. Docs, issues, relevance scoring and AI summaries are outside Saguri. See [the technical guide](docs/technical-guide.md#remaining-consumer-system) for the integration boundary.
 
 ## Verification status

@@ -65,6 +65,25 @@ describe('schema', () => {
     db.close();
   });
 
+  test('migration 13 preserves old clusters, marks them stale, and cascades quality', () => {
+    const root=mkdtempSync(join(tmpdir(),'saguri-quality-schema-')), path=join(root,'graph.sqlite');
+    const legacy=new Database(path);
+    try {
+      for(const migration of MIGRATIONS.filter(migration=>migration.version<=12)) legacy.exec(migration.sql);
+      legacy.exec('PRAGMA user_version = 12');
+      legacy.run("INSERT INTO clusters VALUES('family','family','[]','old')");
+      legacy.run("INSERT INTO meta VALUES('clusters_stale','false')");
+    } finally {legacy.close();}
+    const db=GraphDb.open({root,path});
+    try {
+      assert.equal(db.getMeta('clusters_stale'),'true');
+      assert.equal((db.db.prepare("SELECT fingerprint FROM clusters WHERE id='family'").get() as {fingerprint:string}).fingerprint,'old');
+      db.db.run("INSERT INTO cluster_quality VALUES('family','{}')");
+      db.db.run("DELETE FROM clusters WHERE id='family'");
+      assert.equal((db.db.prepare('SELECT count(*) n FROM cluster_quality').get() as {n:number}).n,0);
+    } finally {db.close();rmSync(root,{recursive:true,force:true});}
+  });
+
   test('traversal indexes are composite on (endpoint, type)', () => {
     const db = open();
     const sql = db.db

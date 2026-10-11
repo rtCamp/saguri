@@ -137,3 +137,17 @@ export interface Bounded<T> {
   total?: number;
   cursor?: string;
 }
+
+export interface FamilyQuality {
+  version: 1;
+  scope: 'canonical_family';
+  matching: { cutoff: number; small_signature_cutoff: number; min_shared_tokens: number; max_flows: number };
+  flow_count: number;
+  average_pairwise_jaccard: number | null;
+  minimum_pairwise_jaccard: number | null;
+  minimum_shared_tokens: number | null;
+  shared_token_count: number;
+  shared_symbol_count: number;
+  suspect: boolean;
+  reasons: string[];
+}
