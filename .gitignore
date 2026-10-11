@@ -1,0 +1,26 @@
+node_modules/
+dist/
+*.log
+__pycache__/
+*.py[cod]
+
+# local exploration clones (prototype reference checkout) — never commit
+.explore/
+
+# local index artifacts (.codegraph is the pre-rename name)
+.saguri/
+.codegraph/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+.DS_Store
+
+# Local agent settings and benchmark run output.
+.claude/settings.json
+benchmarks/runs.ndjson
+benchmarks/results.json
+benchmarks/output/
+
+# Internal audits, benchmark evidence and working reports.
+/.docs/

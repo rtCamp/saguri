@@ -1,0 +1,283 @@
+{
+  "$comment": [
+    "Hand-labelled resolution ground truth. `expect` is the qualified name the",
+    "reference must resolve to, or null for 'must abstain' -- a builtin, an",
+    "external library, or dispatch that is not knowable statically.",
+    "",
+    "Labels are read off the source, never off the resolver's output. Two of",
+    "them disagree with what it currently produces, which is the point: a",
+    "coverage number cannot tell a correct edge from a confident wrong one."
+  ],
+  "labels": [
+    {
+      "at": "js/app.js:9:slugify",
+      "expect": "slugify",
+      "why": "imported by name from ./lib/util.js"
+    },
+    {
+      "at": "js/app.js:10:helper",
+      "expect": "App.helper",
+      "why": "`this` inside App"
+    },
+    {
+      "at": "js/app.js:13:round",
+      "expect": null,
+      "why": "runtime global"
+    },
+    {
+      "at": "js/app.js:14:log",
+      "expect": null,
+      "why": "runtime global"
+    },
+    {
+      "at": "js/app.js:21:App",
+      "expect": "App",
+      "why": "class declared in the same file"
+    },
+    {
+      "at": "js/app.js:22:run",
+      "expect": "App.run",
+      "why": "`app` was assigned `new App(...)` two lines up"
+    },
+    {
+      "at": "js/lib/util.js:2:String",
+      "expect": null,
+      "why": "builtin"
+    },
+    {
+      "at": "js/lib/util.js:2:toLowerCase",
+      "expect": null,
+      "why": "method on a builtin string"
+    },
+    {
+      "at": "js/typed.ts:11:slugify",
+      "expect": "slugify",
+      "why": "TypeScript importing from a JavaScript file: same pack, so same interop group"
+    },
+    {
+      "at": "js/typed.ts:17:run",
+      "expect": null,
+      "why": "Untyped parameter in an ES module: uniqueness of a method name does not establish the receiver type; App is not exported or imported."
+    },
+    {
+      "at": "php/src/Data/Repo.php:7:User",
+      "expect": "App\\Models\\User",
+      "why": "`use App\\Models\\User` is in scope"
+    },
+    {
+      "at": "php/src/Data/Repo.php:8:User",
+      "expect": "App\\Models\\User",
+      "why": "same use statement"
+    },
+    {
+      "at": "php/src/Data/Repo.php:9:save",
+      "expect": "App\\Models\\User::save",
+      "why": "$user was assigned `new User()` one line up; needs assignment-type inference"
+    },
+    {
+      "at": "php/src/Data/Repo.php:14:make",
+      "expect": "App\\Data\\Repo::make",
+      "why": "`$this` inside Repo"
+    },
+    {
+      "at": "php/src/Data/Repo.php:15:local_helper",
+      "expect": "local_helper",
+      "why": "the only function of that name in the tree"
+    },
+    {
+      "at": "php/src/Data/Repo.php:18:sprintf",
+      "expect": null,
+      "why": "language builtin"
+    },
+    {
+      "at": "php/src/Data/Repo.php:22:render",
+      "expect": null,
+      "why": "untyped receiver and two classes declare `render`; guessing is worse than abstaining"
+    },
+    {
+      "at": "php/src/Models/Admin.php:4:User",
+      "expect": "App\\Models\\User",
+      "why": "same namespace, so the bare name is App\\Models\\User"
+    },
+    {
+      "at": "php/src/Models/Admin.php:7:touch",
+      "expect": "App\\Models\\User::touch",
+      "why": "inherited from the parent class"
+    },
+    {
+      "at": "php/src/Models/User.php:6:touch",
+      "expect": "App\\Models\\User::touch",
+      "why": "`$this` inside User"
+    },
+    {
+      "at": "py/pkg/models.py:3:touch",
+      "expect": "User.touch",
+      "why": "`self` inside User"
+    },
+    {
+      "at": "py/pkg/service.py:5:User",
+      "expect": "User",
+      "why": "imported from .models"
+    },
+    {
+      "at": "py/pkg/service.py:6:save",
+      "expect": "User.save",
+      "why": "`user` was assigned `User()` one line up"
+    },
+    {
+      "at": "py/pkg/service.py:12:len",
+      "expect": null,
+      "why": "builtin"
+    },
+    {
+      "at": "php/src/Kinds.php:29:is_active",
+      "expect": "App\\Session::is_active",
+      "why": "a call with a receiver cannot reach the same-file is_active() function, however unique the name match looks"
+    },
+    {
+      "at": "php/src/Kinds.php:45:count",
+      "expect": null,
+      "why": "a bare call cannot reach the enclosing class's count() method; it is the PHP builtin, which this tree does not declare"
+    },
+    {
+      "at": "php/src/Kinds.php:64:explode",
+      "expect": null,
+      "why": "catch (Boom $b) states the receiver's type and Boom is not in this tree, so the member has no target here -- not even Detonator::explode, the only explode in the tree and exactly what the globally-unique rung would offer"
+    },
+    {
+      "at": "php/src/Anonymous.php:36:tag",
+      "expect": "App\\Base::tag",
+      "why": "$this inside `new class extends Base` is the anonymous class, whose parent is Base -- not the enclosing Host, which declares tag() too"
+    },
+    {
+      "at": "php/src/Statics.php:27:seal",
+      "expect": "App\\Crypto::seal",
+      "why": "`parent::` names the base class; the bare name would find Crypto32::seal, the method it is written inside"
+    },
+    {
+      "at": "php/src/Statics.php:36:seal",
+      "expect": "App\\Crypto32::seal",
+      "why": "the receiver is a class name, and two classes declare seal -- exactly the pair the globally-unique rung cannot separate"
+    },
+    {
+      "at": "php/src/Caller.php:9:label",
+      "expect": "App\\Real\\label",
+      "why": "two declarations of `label`; the no-argument stub cannot be what `label('Save')` calls"
+    },
+    {
+      "at": "php/src/Caller.php:15:collect",
+      "expect": null,
+      "why": "both declarations accept two arguments -- the stub declares none but reads func_get_args(), which PHP lets take any number -- so the count separates nothing and picking one would be a guess"
+    },
+    {
+      "at": "js/widgets.js:6:measure",
+      "expect": null,
+      "why": "widgets.js is an ES module with no import for measure. Matching another module's exported function by argument count cannot introduce that binding into this module's scope. Keep it below the trusted floor."
+    },
+    {
+      "at": "js/widgets.js:11:render",
+      "expect": null,
+      "why": "lib/measure.js declares no parameters but reads `arguments`, which in JavaScript means any number, so both candidates accept two and nothing separates them"
+    },
+    {
+      "at": "php/src/Fields.php:48:read",
+      "expect": "App\\Fields\\Writer::read",
+      "why": "`$tool = new Writer()` states the type"
+    },
+    {
+      "at": "php/src/Fields.php:53:read",
+      "expect": "App\\Fields\\Reader::read",
+      "why": "the property's only stated type is its `@var Reader` docblock"
+    },
+    {
+      "at": "php/src/Fields.php:58:read",
+      "expect": "App\\Fields\\Writer::read",
+      "why": "a declared property type is as good as a parameter type hint"
+    },
+    {
+      "at": "php/src/Fields.php:63:read",
+      "expect": "App\\Fields\\Reader::read",
+      "why": "a promoted constructor parameter declares a property too"
+    },
+    {
+      "at": "php/src/Fields.php:76:read",
+      "expect": null,
+      "why": "assigned Reader on one path and Writer on another in the same scope: a local of no knowable class"
+    },
+    {
+      "at": "php/src/Fields.php:83:read",
+      "expect": "App\\Fields\\Writer::read",
+      "why": "`instanceof` makes the type certain inside the guard, and the parameter has no type at all"
+    },
+    {
+      "at": "py/pkg/fields.py:23:save",
+      "expect": "Draft.save",
+      "why": "`self.draft = Draft()` in __init__ states the field's type, and it binds on the class so every method sees it"
+    },
+    {
+      "at": "py/pkg/fields.py:26:save",
+      "expect": "User.save",
+      "why": "an annotated attribute, `self.author: User`"
+    },
+    {
+      "at": "py/pkg/fields.py:31:save",
+      "expect": "Draft.save",
+      "why": "isinstance makes the type certain inside the guard; the parameter has none"
+    },
+    {
+      "at": "js/editor.js:21:save",
+      "expect": "Draft.save",
+      "why": "`this.draft = new Draft()` in the constructor states the field's type -- the plan's this.seed.save() case"
+    },
+    {
+      "at": "js/editor.js:27:save",
+      "expect": "Record.save",
+      "why": "instanceof makes the type certain inside the guard"
+    },
+    {
+      "at": "js/widget-literal.js:6:removePlayer",
+      "expect": "removePlayer",
+      "why": "an object literal's method is a real declaration, and `this.removePlayer()` two lines below must reach it -- three of the WordPress sample's misses were this shape"
+    },
+    {
+      "at": "js/query.js:4:find",
+      "expect": null,
+      "why": "jQuery's find on a jQuery object; the only `find` in the index belongs to an object literal in another file, and proximity is the only evidence such a declaration carries"
+    },
+    {
+      "at": "js/widget-literal.js:18:round",
+      "expect": null,
+      "why": "a call on `Math`, which no repository declares -- and the only `round` in the index is written 6 lines below it in this same file, which is all the same-file rung asks"
+    },
+    {
+      "at": "php/src/Globals.php:45:reset",
+      "expect": "App\\Globals\\Registry::reset",
+      "why": "the global's type is stated once, in registry(), and two classes here declare reset"
+    },
+    {
+      "at": "php/src/Flow.php:50:shift",
+      "expect": "App\\Flow\\Int64::shift",
+      "why": "the parameter's type is stated only in an @param docblock, which is how all PHP 5 code states it"
+    },
+    {
+      "at": "php/src/Flow.php:53:shift",
+      "expect": "App\\Flow\\Int64::shift",
+      "why": "$carry is whatever the call on the line above returned, and that is stated only in an @return docblock"
+    },
+    {
+      "at": "php/src/Flow.php:60:value",
+      "expect": "App\\Flow\\Int64::value",
+      "why": "the receiver is a call, not a variable: no binding could ever describe it, and what the call returns is the answer"
+    },
+    {
+      "at": "js/flow.ts:21:save",
+      "expect": "Seed.save",
+      "why": "`const seed = make()` types seed with make's declared return type"
+    },
+    {
+      "at": "js/flow.ts:24:save",
+      "expect": "Seed.save",
+      "why": "the receiver is the call itself"
+    }
+  ]
+}

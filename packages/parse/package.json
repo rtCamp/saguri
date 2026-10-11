@@ -1,0 +1,15 @@
+{
+  "name": "@saguri/parse",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@saguri/core": "*",
+    "web-tree-sitter": "0.24.7",
+    "tree-sitter": "0.22.4",
+    "node-gyp-build": "4.8.4"
+  }
+}

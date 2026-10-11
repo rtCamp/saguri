@@ -1,0 +1,62 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse, modify, applyEdits, type ParseError } from 'jsonc-parser';
+import { SKILL } from './skill.ts';
+
+const START='<!-- saguri:start -->',END='<!-- saguri:end -->';
+const ROUTING='Follow the saguri skill: refs/path/trace/impact for relationships, hook/entity for registrations, show/source for known-symbol behavior, flow for stored flows, brief for discovery. Choose the smallest relevant query and reuse evidence; check sgr status when freshness is in question.';
+const BLOCK=`${START}\n${ROUTING}\n${END}`;
+interface Saved {path:string;before:string|null;installed:string;kind:'file'|'marked'|'settings';}
+interface State {files:Saved[];hookCommand:string|null;hookEvents?:string[];}
+export interface InstallOptions {root:string;skill?:boolean;instructions?:boolean;hook?:boolean;preTool?:boolean;}
+function settings(source:string):any {const errors:ParseError[]=[];const result=parse(source,errors,{allowTrailingComma:true,disallowComments:false});if(errors.length||!result||typeof result!=='object'||Array.isArray(result))throw new Error('settings file is not a valid JSONC object');return result;}
+const edit=(source:string,path:(string|number)[],value:unknown)=>applyEdits(source,modify(source,path,value,{formattingOptions:{insertSpaces:true,tabSize:2}}));
+const hookSource=`import {readFileSync,writeFileSync,appendFileSync,existsSync} from 'node:fs';
+import {join} from 'node:path';
+try {
+  const data=JSON.parse(readFileSync(0,'utf8'));
+  const structural=/\\b(hook|handler|callers?|callees?|impact|flow|architecture|schema|dependencies|trace|route|where.*(?:called|used))\\b/i.test(String(data.prompt??''));
+  if(structural||data.hook_event_name==='PreToolUse') {
+    process.stdout.write(${JSON.stringify(ROUTING+'\n')});
+    const directory=join(data.cwd??process.cwd(),'.saguri');
+    if(existsSync(directory)&&data.hook_event_name!=='PreToolUse') {
+      const path=join(directory,'usage.json');
+      const usage=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};
+      usage.structural_prompts++;usage.current_prompt_used=false;
+      writeFileSync(path,JSON.stringify(usage));
+      appendFileSync(join(directory,'usage.ndjson'),JSON.stringify({kind:'structural_prompt',session:data.session_id??null,at:Date.now()})+'\\n');
+    }
+  }
+} catch {}
+`;
+export function install(options:InstallOptions):{written:string[]} {
+  const root=resolve(options.root),directory=join(root,'.saguri');mkdirSync(directory,{recursive:true});const manifest=join(directory,'install.json');
+  const state:State=existsSync(manifest)?JSON.parse(readFileSync(manifest,'utf8')):{files:[],hookCommand:null};
+  const changes:Saved[]=[];
+  const add=(path:string,installed:string,kind:Saved['kind']='file')=>{const before=existsSync(path)?readFileSync(path,'utf8'):null;changes.push({path,before,installed,kind});};
+  if(options.skill!==false)for(const base of ['.claude/skills','.agents'])add(join(root,base,'saguri','SKILL.md'),SKILL);
+  if(options.instructions!==false){const path=join(root,existsSync(join(root,'CLAUDE.md'))?'CLAUDE.md':'AGENTS.md');const before=existsSync(path)?readFileSync(path,'utf8'):'';const marked=/<!-- saguri:start -->[\s\S]*?<!-- saguri:end -->/;const installed=marked.test(before)?before.replace(marked,BLOCK):before+(before.endsWith('\n')||!before?'':'\n')+'\n'+BLOCK+'\n';add(path,installed,'marked');}
+  if(options.hook!==false){
+    const script=join(directory,'hook.mjs');add(script,hookSource);const command=`node ${JSON.stringify(script)}`;state.hookCommand=command;
+    const path=join(root,'.claude','settings.json');let source=existsSync(path)?readFileSync(path,'utf8'):'{}\n';const parsed=settings(source);
+    const events=['UserPromptSubmit',...(options.preTool?['PreToolUse']:[])];
+    for(const event of events){const list=parsed.hooks?.[event]??[];if(!Array.isArray(list))throw new Error(`hooks.${event} must be an array`);const already=list.some((entry:any)=>entry.hooks?.some((hook:any)=>hook.command===command));if(!already){state.hookEvents=[...new Set([...(state.hookEvents??[]),event])];source=edit(source,['hooks',event],[...list,{...(event==='PreToolUse'?{matcher:'Grep|Glob'}:{}),hooks:[{type:'command',command}]}]);}}
+    settings(source);add(path,source,'settings');
+  }
+  // Validate every change before writing any file.
+  for(const change of changes){mkdirSync(join(change.path,'..'),{recursive:true});if(change.before!==null&&change.before!==change.installed)writeFileSync(change.path+'.saguri.bak',change.before);writeFileSync(change.path,change.installed);const existing=state.files.find((file)=>file.path===change.path);if(existing)existing.installed=change.installed;else state.files.push(change);}
+  writeFileSync(manifest,JSON.stringify(state,null,2)+'\n');return {written:changes.map((change)=>change.path)};
+}
+export function uninstall(root:string):{removed:string[]} {
+  const manifest=join(resolve(root),'.saguri','install.json');if(!existsSync(manifest))return {removed:[]};const state:State=JSON.parse(readFileSync(manifest,'utf8'));const removed:string[]=[];
+  for(const saved of state.files){if(!existsSync(saved.path))continue;const current=readFileSync(saved.path,'utf8');let content:string|null=current;
+    if(saved.kind==='settings'){
+      const parsed=settings(current);for(const event of state.hookEvents??[]){const list=parsed.hooks?.[event];if(!Array.isArray(list))continue;const next=list.map((entry:any)=>({...entry,hooks:(entry.hooks??[]).filter((hook:any)=>hook.command!==state.hookCommand)})).filter((entry:any)=>entry.hooks.length);if(JSON.stringify(next)!==JSON.stringify(list))content=edit(content!,['hooks',event],next.length?next:undefined);}
+      if(content!==null && !Object.keys(settings(content).hooks??{}).length && !settings(saved.before??'{}').hooks) content=edit(content,['hooks'],undefined);
+      if(content!==null&&saved.before!==null&&JSON.stringify(settings(content))===JSON.stringify(settings(saved.before)))content=saved.before;
+    }else if(saved.kind==='marked')content=current.replace(/\n?<!-- saguri:start -->[\s\S]*?<!-- saguri:end -->\n?/,'');
+    else if(current===saved.installed)content=saved.before;
+    if(content===null||(saved.before===null&&!content.trim()))unlinkSync(saved.path);else writeFileSync(saved.path,content);removed.push(saved.path);
+  }
+  unlinkSync(manifest);return {removed};
+}

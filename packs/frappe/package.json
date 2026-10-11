@@ -1,0 +1,16 @@
+{
+  "name": "@saguri/pack-frappe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@saguri/core": "*",
+    "@saguri/parse": "*",
+    "@saguri/registry": "*"
+  },
+  "devDependencies": {
+    "@saguri/indexer": "*",
+    "@saguri/resolve": "*"
+  }
+}

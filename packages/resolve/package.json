@@ -1,0 +1,9 @@
+{
+  "name": "@saguri/resolve",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts", "./score": "./src/score.ts" },
+  "dependencies": { "@saguri/core": "*" },
+  "devDependencies": { "@saguri/indexer": "*", "@saguri/registry": "*" }
+}

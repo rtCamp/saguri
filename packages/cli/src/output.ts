@@ -1,0 +1,163 @@
+import { createHash } from 'node:crypto';
+const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0,12);
+const isHook=(item:any)=>Array.isArray(item?.handlers)&&Array.isArray(item?.firedBy);
+
+function inventoryText(item:any):string {
+  if(!['plugin','theme'].includes(item.kind)||!item.metadata)return '';
+  const meta=item.metadata;
+  return ` version=${meta.version??'unknown'}${meta.provenance?' provenance='+meta.provenance:''}${meta.unit_path?' unit='+meta.unit_path:''}${meta.author?' author='+JSON.stringify(meta.author):''}`;
+}
+
+function hookText(item:any):string {
+  const lines=[`${item.framework?item.framework+' ':''}${item.kind} ${item.name}${item.id?' id='+String(item.id).slice(0,8):''}${item.pattern?' (pattern)':''}`];
+  const location=(record:any)=>record.path?`${record.path}:${record.line??record.lineStart??'?'}`:record.external?'external':'unresolved';
+  for(const field of ['handlers','firedBy','removals']){
+    if(!Array.isArray(item[field]))continue;
+    const records=item[field];const page=item.pages?.[field];
+    const label=field==='handlers'?'Handlers':field==='removals'?'Removals':'Fired by';
+    const total=item[field+'Total'];
+    lines.push(`${label}: ${records.length}${page?` shown, offset=${page.offset}, total=${page.total}${page.truncated?' (more on next page)':''}`:total!==undefined?` of ${total}`:''}`);
+    for(const record of records){
+      const name=record.qname??record.callback_name??record.callbackName??record.callback??record.name??'(unknown callback)';
+      const attributes=field==='handlers'?` priority=${record.priority??10}${record.confidence!==undefined?' confidence='+record.confidence:''}${record.resolution?' resolution='+record.resolution:''}`:'';
+      lines.push(`  ${location(record)} ${name}${record.id?' id='+String(record.id).slice(0,8):''}${attributes}`);
+      for(const site of record.registrations??(record.registration?[record.registration]:record.site?[record.site]:[]))lines.push(`    registered at ${site.path??'?'}:${site.line??'?'}${site.scoped?' (scoped)':''}`);
+    }
+  }
+  if(item.truncated)lines.push('Hook query truncated; increase --limit or refine the hook query.');
+  return lines.join('\n');
+}
+
+/** Repeated record keys and constant values appear once; row values stay intact. */
+function compactRecords(items:any[]):any {
+  const plain=JSON.stringify(items);
+  if(items.length<2||items.some((item)=>!item||typeof item!=='object'||Array.isArray(item)))return items;
+  // Match JSON's omission of undefined object properties before tabulation.
+  items=JSON.parse(plain);
+  const keys=Object.keys(items[0]);
+  if(items.some((item)=>JSON.stringify(Object.keys(item))!==JSON.stringify(keys)))return items;
+  const common=Object.fromEntries(keys.filter((key)=>items.every((item)=>JSON.stringify(item[key])===JSON.stringify(items[0][key]))).map((key)=>[key,items[0][key]]));
+  const columns=keys.filter((key)=>!Object.hasOwn(common,key));
+  const table={common,columns,rows:items.map((item)=>columns.map((key)=>item[key]))};
+  return JSON.stringify(table).length<plain.length?table:items;
+}
+
+function compactResult(result:any):any {
+  const key=Array.isArray(result?.items)?'items':Array.isArray(result?.symbols)?'symbols':null;
+  return key?{...result,[key]:compactRecords(result[key])}:result;
+}
+
+function symbolText(item:any, body:boolean, includePath=true, bodyHint=true):string {
+  const location=`${item.path}:${item.lineStart}-${item.lineEnd}`;
+  const lines=[`${includePath?location:`${item.lineStart}-${item.lineEnd}`} ${item.qname??item.name} id=${String(item.id).slice(0,8)}`];
+  const inline=body&&item.inlineSource;
+  const normalize=(value:string)=>value.replace(/\s+/g,' ').trim();
+  if(item.signature&&(!inline||!normalize(inline).startsWith(normalize(item.signature))))lines.push(item.signature);
+  if(item.summary)lines.push(item.summary);
+  if(item.why)lines.push(item.why);
+  if(Array.isArray(item.windows)) {
+    lines.push(`Excerpt: ${item.shownLines}/${item.totalLines} lines; ${item.totalMatches} matching lines. Omitted lines are not evidence of absence.`);
+    for(const window of item.windows){lines.push(`lines ${window.lineStart}-${window.lineEnd}:`);lines.push(...window.source.split('\n').map((line:string,index:number)=>`${window.lineStart+index}: ${line}`));}
+    if(!item.windows.length)lines.push(item.totalMatches?'Matching line exceeds the budget; increase --budget.':'No literal match in this declaration; try other terms.');
+    if(item.continueFrom)lines.push(`Range continues: sgr source ${String(item.id).slice(0,8)} --lines ${item.continueFrom}-${item.continueTo}, or narrow with --find.`);
+    else if(item.truncated)lines.push('Matching context truncated; refine --find or increase --budget/--lines.');
+  }
+  if(body) {
+    if(item.inlineSource)lines.push(...item.inlineSource.split('\n').map((line:string,index:number)=>`${item.lineStart+index}: ${line}`));
+    else if(item.outline?.full!==undefined) {
+      if(item.outline.signatureEnd)lines.push(`Signature lines ${item.lineStart}-${item.outline.signatureEnd} omitted (parameter declarations); body:`);
+      lines.push(...item.outline.full.split('\n').map((line:string,index:number)=>`${item.outline.fullStart+index}: ${line}`));
+    }
+    else if(item.outline?.lines?.length) {
+      lines.push(`Outline (${item.outline.lines.length} of ${item.lineEnd-item.lineStart+1} lines: branches, exits, calls). Read only the lines you need: sgr source ${String(item.id).slice(0,8)} --lines <start>-<end> or --find "<identifier>".`);
+      lines.push(...item.outline.lines.map((entry:any)=>`${entry.line}: ${entry.text}`));
+    }
+    else if(bodyHint)lines.push(`Body not stored; sgr source ${String(item.id).slice(0,8)} --find "<identifier>|<identifier>", --lines <start>-<end> or --tail.`);
+  }
+  return lines.join('\n');
+}
+
+function textResult(result:any, body:boolean):string {
+  if(result?.path && result.lineStart!==undefined && result.lineEnd!==undefined)return symbolText(result,body);
+  const symbols=Array.isArray(result?.symbols);
+  const items=symbols?result.symbols:Array.isArray(result?.items)?result.items:null;
+  if(!items)return JSON.stringify(result);
+  let text:string;
+  if(symbols) {
+    let previousPath:string|undefined;
+    text=items.map((item:any)=>{const path=item.path===previousPath?'':item.path+'\n';previousPath=item.path;return path+symbolText(item,true,false,false);}).join('\n\n');
+    const missing=items.filter((item:any)=>!item.inlineSource&&!item.outline).map((item:any)=>String(item.id).slice(0,8));
+    if(missing.length)text+=`\nBodies not stored: ${missing.join(',')}. Use sgr source <id> --find "<identifier>|<identifier>", --lines <start>-<end> or --tail.`;
+    if(result.hooks?.length)text+='\nHooks: '+JSON.stringify(compactRecords(result.hooks));
+    if(result.entities?.length)text+='\nEntities: '+JSON.stringify(compactRecords(result.entities));
+  }else if(items.every(isHook)) {
+    text=items.map(hookText).join('\n\n');
+  }else {
+    const groups=new Map<string,any[]>();
+    for(const item of items){const path=item.path??'(graph)';groups.set(path,[...(groups.get(path)??[]),item]);}
+    text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
+  }
+  if(result.error)text+='\n'+result.error;
+  if(result.truncated)text+=`\n+more, cursor=${result.cursor??'narrow-query'}`;
+  return text;
+}
+
+export function formatResult(value:any,options:{json:boolean;compact?:boolean;budget?:number;cursor?:string;body?:boolean}):{text:string;emitted:any[];truncated:boolean} {
+  if(options.json&&options.compact)throw new Error('use either --json or --compact');
+  if(options.budget!==undefined&&(!Number.isFinite(options.budget)||options.budget<=0))throw new Error('--budget must be a positive number');
+  const cap=Math.min(24_000,Math.max(512,Math.floor(options.budget??3000)*3));
+  if(!options.body && value && !Array.isArray(value) && 'inlineSource' in value)value={...value,inlineSource:undefined,outline:undefined};
+  const key=Array.isArray(value)?null:Array.isArray(value?.items)?'items':Array.isArray(value?.symbols)?'symbols':null;
+  const list=Array.isArray(value)?value:key?value[key]:null;
+  const stamp=digest(value);let offset=0;let parts:Record<string,number>={};
+  if(options.cursor){try{const cursor=JSON.parse(Buffer.from(options.cursor,'base64url').toString());if(cursor.stamp!==stamp)throw new Error();offset=cursor.offset;parts=cursor.parts??{};if(!Number.isInteger(offset)||offset<0||!parts||typeof parts!=='object'||Object.values(parts).some((position)=>!Number.isInteger(position)||Number(position)<0))throw new Error();}catch{throw new Error('invalid or stale cursor; repeat the query without --cursor');}}
+  const emitted:any[]=[];let result:any=value;
+  if(list){
+    const response:any[]=[];let nextOffset=offset;let nextParts:Record<string,number>={};
+    for(let index=offset;index<list.length;index++){
+      const item=list[index];const next=Array.isArray(value)?{items:[...response,item],total:list.length}:{...value,[key!]:[...response,item]};
+      // Export receipts cover the structured cluster, even when its text
+      // summary is small. Preserve member paging before acknowledging it.
+      const size=Array.isArray(item?.members)||options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
+      if(Object.keys(parts).length||size>cap-256){
+        if(!response.length&&item&&(Array.isArray(item.members)||isHook(item))){
+          const page=nestedPage(item,parts,cap-320);
+          if(page){response.push(page.page);if(page.complete){emitted.push(item);nextOffset=index+1;}else{nextOffset=index;nextParts=page.next;}}
+        }
+        break;
+      }
+      response.push(item);emitted.push(item);nextOffset=index+1;
+    }
+    const truncated=nextOffset<list.length||value?.truncated===true;
+    result={...(Array.isArray(value)?{}:value),[key??'items']:response,total:value?.total??list.length,truncated,cursor:nextOffset<list.length?Buffer.from(JSON.stringify({stamp,offset:nextOffset,parts:nextParts})).toString('base64url'):null};
+    if(!response.length&&nextOffset<list.length)result.error='An item exceeds the response budget; increase --budget or narrow the query.';
+  }
+  let text=options.json?JSON.stringify(result):options.compact?JSON.stringify(compactResult(result)):textResult(result,options.body===true);
+  if(text.length>cap){result={truncated:true,error:'Result exceeds the response budget; narrow the query.',preview:text.slice(0,Math.max(100,Math.floor(cap/2)))};text=JSON.stringify(result);}
+  return {text:text+'\n',emitted,truncated:result?.truncated===true};
+}
+
+function nestedPage(item:any, positions:Record<string,number>, cap:number) {
+  const fields=Object.keys(item).filter((key)=>Array.isArray(item[key]));
+  if(!fields.length)return null;
+  const page:any={...item,pages:{}};
+  const next:Record<string,number>={};
+  for(const field of fields) {
+    const offset=positions[field]??0;
+    if(!Number.isInteger(offset)||offset<0||offset>item[field].length)throw new Error('invalid nested cursor');
+    next[field]=offset;page[field]=[];page.pages[field]={offset,total:item[field].length,truncated:offset<item[field].length};
+  }
+  const size=()=>Math.max(JSON.stringify(page).length,isHook(page)?hookText(page).length:0);
+  if(size()>cap)return null;
+  let added=0;
+  for(const field of fields) {
+    for(let index=next[field]!;index<item[field].length;index++) {
+      page[field].push(item[field][index]);
+      if(size()>cap){page[field].pop();break;}
+      next[field]=index+1;added++;
+    }
+    page.pages[field].truncated=next[field]!<item[field].length;
+  }
+  const complete=fields.every((field)=>next[field]===item[field].length);
+  return added||complete?{page,next,complete}:null;
+}

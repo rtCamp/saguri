@@ -1,0 +1,33 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { GraphDb } from '@saguri/core';
+import { index } from '@saguri/indexer';
+import { buildRegistry } from '@saguri/registry/packs';
+import { runFrappeFacts } from './facts.ts';
+
+test('query builder and db calls use literal DocTypes and abstain on dynamic names', async () => {
+  const root=mkdtempSync(join(tmpdir(),'saguri-qb-'));
+  const db=GraphDb.open({path:':memory:',root});
+  try {
+    writeFileSync(join(root,'api.py'),`import frappe
+
+def query(name):
+    Invoice = frappe.qb.DocType('Invoice')
+    frappe.qb.from_(Invoice)
+    frappe.qb.into(frappe.qb.DocType('Audit'))
+    frappe.qb.from_(frappe.qb.DocType('Customer'))
+    frappe.db.get_value('Account', 'id')
+    frappe.db.set_value('Payment', 'id', 'status', 'paid')
+    frappe.qb.from_(name)
+    frappe.other.get_value('Wrong', 'id')
+`);
+    await index({root,db,registry:buildRegistry()});
+    const report=runFrappeFacts(db,root);
+    const effects=db.db.prepare("SELECT en.name,e.type FROM edges e JOIN entities en ON en.id=e.dst ORDER BY en.name").all();
+    assert.deepEqual(effects,[{name:'Account',type:'frappe:reads'},{name:'Audit',type:'frappe:writes'},{name:'Customer',type:'frappe:reads'},{name:'Invoice',type:'frappe:reads'},{name:'Payment',type:'frappe:writes'}]);
+    assert.ok(report.notes.some((note)=>note.includes('unresolved')));
+  } finally { db.close();rmSync(root,{recursive:true,force:true}); }
+});

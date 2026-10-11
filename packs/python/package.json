@@ -1,0 +1,15 @@
+{
+  "name": "@saguri/pack-python",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@saguri/core": "*",
+    "@saguri/parse": "*",
+    "@saguri/registry": "*",
+    "tree-sitter-python": "0.23.6"
+  }
+}
