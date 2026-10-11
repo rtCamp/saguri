@@ -59,11 +59,20 @@ function symbolText(item:any, body:boolean, includePath=true, bodyHint=true):str
     lines.push(`Excerpt: ${item.shownLines}/${item.totalLines} lines; ${item.totalMatches} matching lines. Omitted lines are not evidence of absence.`);
     for(const window of item.windows){lines.push(`lines ${window.lineStart}-${window.lineEnd}:`);lines.push(...window.source.split('\n').map((line:string,index:number)=>`${window.lineStart+index}: ${line}`));}
     if(!item.windows.length)lines.push(item.totalMatches?'Matching line exceeds the budget; increase --budget.':'No literal match in this declaration; try other terms.');
-    if(item.truncated)lines.push('Matching context truncated; refine --find or increase --budget/--lines.');
+    if(item.continueFrom)lines.push(`Range continues: sgr source ${String(item.id).slice(0,8)} --lines ${item.continueFrom}-${item.continueTo}, or narrow with --find.`);
+    else if(item.truncated)lines.push('Matching context truncated; refine --find or increase --budget/--lines.');
   }
   if(body) {
     if(item.inlineSource)lines.push(...item.inlineSource.split('\n').map((line:string,index:number)=>`${item.lineStart+index}: ${line}`));
-    else if(bodyHint)lines.push(`Body not stored; sgr source ${String(item.id).slice(0,8)} --find "term|term" or --tail.`);
+    else if(item.outline?.full!==undefined) {
+      if(item.outline.signatureEnd)lines.push(`Signature lines ${item.lineStart}-${item.outline.signatureEnd} omitted (parameter declarations); body:`);
+      lines.push(...item.outline.full.split('\n').map((line:string,index:number)=>`${item.outline.fullStart+index}: ${line}`));
+    }
+    else if(item.outline?.lines?.length) {
+      lines.push(`Outline (${item.outline.lines.length} of ${item.lineEnd-item.lineStart+1} lines: branches, exits, calls). Read only the lines you need: sgr source ${String(item.id).slice(0,8)} --lines <start>-<end> or --find "<identifier>".`);
+      lines.push(...item.outline.lines.map((entry:any)=>`${entry.line}: ${entry.text}`));
+    }
+    else if(bodyHint)lines.push(`Body not stored; sgr source ${String(item.id).slice(0,8)} --find "<identifier>|<identifier>", --lines <start>-<end> or --tail.`);
   }
   return lines.join('\n');
 }
@@ -77,8 +86,8 @@ function textResult(result:any, body:boolean):string {
   if(symbols) {
     let previousPath:string|undefined;
     text=items.map((item:any)=>{const path=item.path===previousPath?'':item.path+'\n';previousPath=item.path;return path+symbolText(item,true,false,false);}).join('\n\n');
-    const missing=items.filter((item:any)=>!item.inlineSource).map((item:any)=>String(item.id).slice(0,8));
-    if(missing.length)text+=`\nBodies not stored: ${missing.join(',')}. Use sgr source <id> --find "term|term" or --tail.`;
+    const missing=items.filter((item:any)=>!item.inlineSource&&!item.outline).map((item:any)=>String(item.id).slice(0,8));
+    if(missing.length)text+=`\nBodies not stored: ${missing.join(',')}. Use sgr source <id> --find "<identifier>|<identifier>", --lines <start>-<end> or --tail.`;
     if(result.hooks?.length)text+='\nHooks: '+JSON.stringify(compactRecords(result.hooks));
     if(result.entities?.length)text+='\nEntities: '+JSON.stringify(compactRecords(result.entities));
   }else if(items.every(isHook)) {
@@ -97,7 +106,7 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
   if(options.json&&options.compact)throw new Error('use either --json or --compact');
   if(options.budget!==undefined&&(!Number.isFinite(options.budget)||options.budget<=0))throw new Error('--budget must be a positive number');
   const cap=Math.min(24_000,Math.max(512,Math.floor(options.budget??3000)*3));
-  if(!options.body && value && !Array.isArray(value) && 'inlineSource' in value)value={...value,inlineSource:undefined};
+  if(!options.body && value && !Array.isArray(value) && 'inlineSource' in value)value={...value,inlineSource:undefined,outline:undefined};
   const key=Array.isArray(value)?null:Array.isArray(value?.items)?'items':Array.isArray(value?.symbols)?'symbols':null;
   const list=Array.isArray(value)?value:key?value[key]:null;
   const stamp=digest(value);let offset=0;let parts:Record<string,number>={};

@@ -4,7 +4,8 @@ import { parse, modify, applyEdits, type ParseError } from 'jsonc-parser';
 import { SKILL } from './skill.ts';
 
 const START='<!-- saguri:start -->',END='<!-- saguri:end -->';
-const BLOCK=`${START}\nFor structural questions, start with sgr brief. Use its coordinates and summaries; check sgr status when results look stale.\n${END}`;
+const ROUTING='Follow the saguri skill: refs/path/trace/impact for relationships, hook/entity for registrations, show/source for known-symbol behavior, flow for stored flows, brief for discovery. Choose the smallest relevant query and reuse evidence; check sgr status when freshness is in question.';
+const BLOCK=`${START}\n${ROUTING}\n${END}`;
 interface Saved {path:string;before:string|null;installed:string;kind:'file'|'marked'|'settings';}
 interface State {files:Saved[];hookCommand:string|null;hookEvents?:string[];}
 export interface InstallOptions {root:string;skill?:boolean;instructions?:boolean;hook?:boolean;preTool?:boolean;}
@@ -16,7 +17,7 @@ try {
   const data=JSON.parse(readFileSync(0,'utf8'));
   const structural=/\\b(hook|handler|callers?|callees?|impact|flow|architecture|schema|dependencies|trace|route|where.*(?:called|used))\\b/i.test(String(data.prompt??''));
   if(structural||data.hook_event_name==='PreToolUse') {
-    process.stdout.write('For this structural question, evaluate sgr brief before broad searches. Use returned IDs and coordinates.\\n');
+    process.stdout.write(${JSON.stringify(ROUTING+'\n')});
     const directory=join(data.cwd??process.cwd(),'.saguri');
     if(existsSync(directory)&&data.hook_event_name!=='PreToolUse') {
       const path=join(directory,'usage.json');
