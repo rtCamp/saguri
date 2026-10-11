@@ -308,6 +308,13 @@ CREATE TABLE flow_diagnostics (
   diagnostics TEXT NOT NULL
 ) STRICT;
 `},
+  {version:13,name:'family-quality',sql:`
+CREATE TABLE cluster_quality (
+  cluster_id TEXT PRIMARY KEY REFERENCES clusters(id) ON DELETE CASCADE,
+  quality TEXT NOT NULL
+) STRICT;
+INSERT INTO meta(key,value) SELECT 'clusters_stale','true' WHERE EXISTS(SELECT 1 FROM clusters) ON CONFLICT(key) DO UPDATE SET value='true';
+`},
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

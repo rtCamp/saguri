@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
 import Graph from 'graphology';
 import louvain from 'graphology-communities-louvain';
-import type { GraphDb } from '@saguri/core';
+import type { GraphDb, FamilyQuality } from '@saguri/core';
+import { buildFamilies, type FamilyOptions } from './families.ts';
 import { trace } from '@saguri/query';
 import type { TraceCap, TraceDiagnostics } from '../../query/src/traversal.ts';
+export type { FamilyOptions } from './families.ts';
 
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 const rows=<T>(db:GraphDb,sql:string)=>db.db.prepare(sql).all() as T[];
 interface ClusterSymbol {qname:string;content_hash:string;}
-interface Candidate {key:string;flows:string[];kind:string;members:string[];effects:string[];tags:string[];}
+interface Candidate {key:string;flows:string[];kind:string;members:string[];effects:string[];tags:string[];quality?:FamilyQuality;}
 function fingerprint(symbols:ReadonlyMap<string,ClusterSymbol>,members:readonly string[]):string {
   return hash([...members].sort().map((id)=>`${id}:${symbols.get(id)?.content_hash??''}`).join('\n'));
 }
@@ -63,22 +65,6 @@ export function updateFlows(db:GraphDb, changedPaths?:readonly string[], changed
   });
   return {entries:entries.length,recomputed,completeness:flowCompleteness(db),flows:rows<{count:number}>(db,'SELECT count(*) count FROM flows')[0]!.count};
 }
-function signature(db:GraphDb,flow:string):Map<string,number> {
-  const signature=new Map<string,number>();
-  for(const row of db.db.prepare("SELECT s.id FROM flow_steps fs JOIN symbols s ON s.id=fs.node_id JOIN files f ON f.id=s.file_id WHERE fs.flow_id=? AND f.provenance='first_party' ORDER BY s.id").all(flow) as {id:string}[])signature.set(`symbol:${row.id}`,1);
-  for(const row of db.db.prepare("SELECT DISTINCT e.type,en.kind,en.name FROM flow_steps fs JOIN edges e ON e.src=fs.node_id JOIN entities en ON en.id=e.dst WHERE fs.flow_id=? AND e.confidence>=0.5 AND (e.type LIKE '%:writes' OR e.type LIKE '%:fires' OR e.type LIKE '%:calls_api') ORDER BY e.type,en.kind,en.name").all(flow) as {type:string;kind:string;name:string}[])signature.set(`effect:${row.type}:${row.kind}:${row.name}`,4);
-  // The entry kind is deliberately not a token: it is shared by nearly every flow
-  // of a type, so it only gates matches (see clusterGraph) and never adds similarity.
-  return signature;
-}
-function jaccard(a:Map<string,number>,b:Map<string,number>):number {
-  let intersection=0,union=0;for(const key of new Set([...a.keys(),...b.keys()])){intersection+=Math.min(a.get(key)??0,b.get(key)??0);union+=Math.max(a.get(key)??0,b.get(key)??0);}return union?intersection/union:1;
-}
-function minhash(tokens:Iterable<string>):number[] {
-  const result=Array<number>(128).fill(0xffffffff);
-  for(const token of tokens){let base=2166136261;for(const char of token)base=Math.imul(base^char.charCodeAt(0),16777619)>>>0;for(let seed=0;seed<128;seed++){let value=(base^Math.imul(seed+1,0x9e3779b1))>>>0;value=Math.imul(value^(value>>>16),0x85ebca6b)>>>0;value=Math.imul(value^(value>>>13),0xc2b2ae35)>>>0;value=(value^(value>>>16))>>>0;result[seed]=Math.min(result[seed]!,value);}}
-  return result;
-}
 function components(nodes:string[],pairs:[string,string][]):string[][] {
   const parent=new Map(nodes.map((id)=>[id,id]));const find=(id:string):string=>{while(parent.get(id)!==id){parent.set(id,parent.get(parent.get(id)!)!);id=parent.get(id)!;}return id;};
   for(const [a,b] of pairs){const x=find(a),y=find(b);if(x!==y)parent.set(x<y?y:x,x<y?x:y);}
@@ -89,28 +75,12 @@ function labelClusters(symbols:ReadonlyMap<string,ClusterSymbol>,candidates:Cand
   const frequency=new Map<string,number>();for(const doc of documents)for(const token of new Set(doc))frequency.set(token,(frequency.get(token)??0)+1);
   documents.forEach((doc,index)=>{const counts=new Map<string,number>();for(const token of doc)counts.set(token,(counts.get(token)??0)+1);candidates[index]!.tags=[...counts].sort((a,b)=>(b[1]*Math.log(1+documents.length/(frequency.get(b[0])??1)))-(a[1]*Math.log(1+documents.length/(frequency.get(a[0])??1)))||a[0].localeCompare(b[0])).slice(0,4).map(([token])=>token);const dominant=candidates[index]!.effects[0]?.split(':').at(-1);if(dominant)candidates[index]!.tags.push(dominant);});
 }
-export function clusterGraph(db:GraphDb) {
+export function clusterGraph(db:GraphDb, options:FamilyOptions={}) {
   const started=performance.now();const candidates:Candidate[]=[];
   // One snapshot serves labels and fingerprints; overlapping families must not
   // repeat an indexed symbol lookup for every membership occurrence.
   const symbols=new Map(rows<{id:string;qname:string;content_hash:string}>(db,'SELECT id,qname,content_hash FROM symbols ORDER BY id').map((row)=>[row.id,row]));
-  const flows=rows<{id:string;entry_id:string;entry_kind:string}>(db,'SELECT id,entry_id,entry_kind FROM flows ORDER BY id');
-  // Flows without first-party steps have no code of ours to group on; matching them
-  // would only cluster on shared effects, and would pile into one oversized bucket.
-  const signatures=new Map<string,Map<string,number>>();
-  for(const flow of flows){const sig=signature(db,flow.id);if([...sig.keys()].some((key)=>key.startsWith('symbol:')))signatures.set(flow.id,sig);}
-  const entryKind=new Map(flows.map((flow)=>[flow.id,flow.entry_kind]));
-  const matchable=flows.filter((flow)=>signatures.has(flow.id));
-  const sharesSymbol=(a:Map<string,number>,b:Map<string,number>)=>{for(const key of a.keys())if(key.startsWith('symbol:')&&b.has(key))return true;return false;};
-  const buckets=new Map<string,number[]>();const pairs:[string,string][]=[];const checked=new Set<number>();
-  // Ownership filtering collapses many flows to the same signature. Identical
-  // matchable signatures with the same entry kind always reach Jaccard 1 and
-  // share a symbol, so link them directly and run LSH once per distinct
-  // signature and entry kind; the connected components are unchanged.
-  const distinct:{id:string;signature:Map<string,number>}[]=[];const byKey=new Map<string,string>();
-  for(const flow of matchable){const signed=signatures.get(flow.id)!;const key=JSON.stringify([flow.entry_kind,[...signed].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0)]);const first=byKey.get(key);if(first)pairs.push([first,flow.id]);else{byKey.set(key,flow.id);distinct.push({id:flow.id,signature:signed});}}
-  distinct.forEach((flow,index)=>{const sketch=minhash(flow.signature.keys());for(let band=0;band<32;band++){const key=`${band}:${sketch.slice(band*4,band*4+4).join(',')}`;const bucket=buckets.get(key)??[];for(const other of bucket){const pair=other*distinct.length+index;if(checked.has(pair))continue;checked.add(pair);if(entryKind.get(flow.id)===entryKind.get(distinct[other]!.id)&&sharesSymbol(flow.signature,distinct[other]!.signature)&&jaccard(flow.signature,distinct[other]!.signature)>=0.65)pairs.push([distinct[other]!.id,flow.id]);}bucket.push(index);buckets.set(key,bucket);}});
-  for(const group of components(matchable.map((flow)=>flow.id),pairs)){const keys=new Set(group.flatMap((id)=>[...signatures.get(id)!.keys()]));candidates.push({key:group.join(','),flows:group,kind:'family',members:[...keys].filter((key)=>key.startsWith('symbol:')).map((key)=>key.slice(7)).sort(),effects:[...keys].filter((key)=>key.startsWith('effect:')).map((key)=>key.slice(7)).sort(),tags:[]});}
+  for(const family of buildFamilies(db,options))candidates.push({...family,key:family.flows.join(','),kind:'family',tags:[]});
   const graph=new Graph({type:'undirected',allowSelfLoops:false});
   for(const row of rows<{id:string}>(db,"SELECT s.id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.provenance='first_party' AND s.kind NOT IN ('file','namespace') ORDER BY s.id"))graph.addNode(row.id);
   for(const edge of rows<{src:string;dst:string;weight:number}>(db,"SELECT e.src,e.dst,e.confidence*COALESCE(k.weight,1) weight FROM edges e LEFT JOIN control_kinds k ON k.kind=e.type WHERE e.confidence>=0.5 ORDER BY e.src,e.dst,e.type")){
@@ -127,7 +97,8 @@ export function clusterGraph(db:GraphDb) {
   labelClusters(symbols,candidates);const memberKeys=new Map(candidates.map((cluster)=>[cluster,cluster.members.join(',')]));candidates.sort((a,b)=>a.kind.localeCompare(b.kind)||memberKeys.get(a)!.localeCompare(memberKeys.get(b)!));
   db.transaction(()=>{db.db.exec('DELETE FROM clusters');for(const cluster of candidates){
     const id=hash(`${cluster.kind}:${cluster.members.join(',')}:${cluster.key}`).slice(0,16);
-    db.db.run('INSERT INTO clusters VALUES(?,?,?,?)',[id,cluster.kind,JSON.stringify(cluster.tags),fingerprint(symbols,cluster.members)]);
+    db.db.run('INSERT INTO clusters VALUES(?,?,?,?)',[id,cluster.kind,JSON.stringify(cluster.tags),cluster.quality?hash(`${fingerprint(symbols,cluster.members)}:${JSON.stringify(cluster.quality)}`):fingerprint(symbols,cluster.members)]);
+    if(cluster.quality)db.db.run('INSERT INTO cluster_quality VALUES(?,?)',[id,JSON.stringify(cluster.quality)]);
     for(const member of cluster.members)db.db.run('INSERT INTO cluster_members VALUES(?,?)',[id,member]);
     for(const flow of cluster.flows)db.db.run('INSERT INTO cluster_flows VALUES(?,?)',[id,flow]);
   }db.setMeta('clusters_stale','false');});
