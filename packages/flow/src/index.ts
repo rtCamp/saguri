@@ -102,8 +102,14 @@ export function clusterGraph(db:GraphDb) {
   const entryKind=new Map(flows.map((flow)=>[flow.id,flow.entry_kind]));
   const matchable=flows.filter((flow)=>signatures.has(flow.id));
   const sharesSymbol=(a:Map<string,number>,b:Map<string,number>)=>{for(const key of a.keys())if(key.startsWith('symbol:')&&b.has(key))return true;return false;};
-  const buckets=new Map<string,string[]>();const pairs:[string,string][]=[];const checked=new Set<string>();
-  for(const flow of matchable){const sketch=minhash(signatures.get(flow.id)!.keys());for(let band=0;band<32;band++){const key=`${band}:${sketch.slice(band*4,band*4+4).join(',')}`;const bucket=buckets.get(key)??[];for(const other of bucket){const pair=[other,flow.id].sort().join(':');if(checked.has(pair))continue;checked.add(pair);if(entryKind.get(flow.id)===entryKind.get(other)&&sharesSymbol(signatures.get(flow.id)!,signatures.get(other)!)&&jaccard(signatures.get(flow.id)!,signatures.get(other)!)>=0.65)pairs.push([other,flow.id]);}bucket.push(flow.id);buckets.set(key,bucket);}}
+  const buckets=new Map<string,number[]>();const pairs:[string,string][]=[];const checked=new Set<number>();
+  // Ownership filtering collapses many flows to the same signature. Identical
+  // matchable signatures with the same entry kind always reach Jaccard 1 and
+  // share a symbol, so link them directly and run LSH once per distinct
+  // signature and entry kind; the connected components are unchanged.
+  const distinct:{id:string;signature:Map<string,number>}[]=[];const byKey=new Map<string,string>();
+  for(const flow of matchable){const signed=signatures.get(flow.id)!;const key=JSON.stringify([flow.entry_kind,[...signed].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0)]);const first=byKey.get(key);if(first)pairs.push([first,flow.id]);else{byKey.set(key,flow.id);distinct.push({id:flow.id,signature:signed});}}
+  distinct.forEach((flow,index)=>{const sketch=minhash(flow.signature.keys());for(let band=0;band<32;band++){const key=`${band}:${sketch.slice(band*4,band*4+4).join(',')}`;const bucket=buckets.get(key)??[];for(const other of bucket){const pair=other*distinct.length+index;if(checked.has(pair))continue;checked.add(pair);if(entryKind.get(flow.id)===entryKind.get(distinct[other]!.id)&&sharesSymbol(flow.signature,distinct[other]!.signature)&&jaccard(flow.signature,distinct[other]!.signature)>=0.65)pairs.push([distinct[other]!.id,flow.id]);}bucket.push(index);buckets.set(key,bucket);}});
   for(const group of components(matchable.map((flow)=>flow.id),pairs)){const keys=new Set(group.flatMap((id)=>[...signatures.get(id)!.keys()]));candidates.push({key:group.join(','),flows:group,kind:'family',members:[...keys].filter((key)=>key.startsWith('symbol:')).map((key)=>key.slice(7)).sort(),effects:[...keys].filter((key)=>key.startsWith('effect:')).map((key)=>key.slice(7)).sort(),tags:[]});}
   const graph=new Graph({type:'undirected',allowSelfLoops:false});
   for(const row of rows<{id:string}>(db,"SELECT s.id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.provenance='first_party' AND s.kind NOT IN ('file','namespace') ORDER BY s.id"))graph.addNode(row.id);
