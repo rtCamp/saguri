@@ -1,7 +1,7 @@
 import type { GraphDb } from '@saguri/core';
 import * as query from '@saguri/query';
 import type { Registry } from '@saguri/registry';
-import { buildTools, type ToolDef } from './tools.ts';
+import { buildTools, withRegistrations, type ToolDef } from './tools.ts';
 
 const schema=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
 const string=(description:string)=>({type:'string',description});
@@ -13,8 +13,8 @@ export function buildCommands(registry:Registry):readonly ToolDef[] {
   const rename=(from:string,name:string):ToolDef=>({...old.get(from)!,name});
   return [
     {...rename('context_pack','brief'),run:(db,args)=>query.contextPack(db,String(args.query),{budget:Math.min(24_000,Math.max(256,Number(args.budget??3000)*4)),limit:Number(args.limit??8)})},
-    {name:'refs',description:'Callers or callees with file coordinates and confidence. Defaults to callers.',inputSchema:schema({symbol:string('Symbol name or stable short ID.'),callers:boolean('Incoming calls.'),callees:boolean('Outgoing calls.'),limit:number('Maximum results.'),min_confidence:number('Minimum confidence, default 0.5.'),provenance:{type:'array',items:{type:'string'},description:'Code origins.'}},['symbol']),run:(db,args)=>(args.callees?query.callees:query.callers)(db,symbol(db,args.symbol),{limit:Number(args.limit??25),minConfidence:Math.max(0.5,Number(args.min_confidence??0.5)),...(typeof args.provenance==='string'?{provenance:args.provenance.split(',')}:{})})},
-    {name:'trace',description:'Breadth-first execution trace with confidence products, depth and fan-out caps.',inputSchema:schema({symbol:string('Start symbol.'),up:boolean('Trace callers instead.'),depth:number('Depth, default 8.'),fanout:number('Maximum edges per node, default 100.'),limit:number('Maximum returned nodes, default 200.')},['symbol']),run:(db,args)=>query.trace(db,symbol(db,args.symbol),{up:args.up===true,depth:Number(args.depth??8),fanout:Number(args.fanout??100),limit:Number(args.limit??200)})},
+    {name:'refs',description:'Callers or callees with file coordinates and confidence. Defaults to callers. Callees also list the hook callbacks the symbol registers or removes.',inputSchema:schema({symbol:string('Symbol name or stable short ID.'),callers:boolean('Incoming calls.'),callees:boolean('Outgoing calls, plus hook registrations.'),limit:number('Maximum results.'),min_confidence:number('Minimum confidence, default 0.5.'),provenance:{type:'array',items:{type:'string'},description:'Code origins.'}},['symbol']),run:(db,args)=>{const id=symbol(db,args.symbol);const options={limit:Number(args.limit??25),minConfidence:Math.max(0.5,Number(args.min_confidence??0.5)),...(typeof args.provenance==='string'?{provenance:args.provenance.split(',')}:{})};return args.callees?withRegistrations(db,query.callees(db,id,options),[id],options):query.callers(db,id,options);}},
+    {name:'trace',description:'Breadth-first execution trace with confidence products, depth and fan-out caps. A downward trace also lists the hook callbacks registered or removed by traced first-party code.',inputSchema:schema({symbol:string('Start symbol.'),up:boolean('Trace callers instead.'),depth:number('Depth, default 8.'),fanout:number('Maximum edges per node, default 100.'),limit:number('Maximum returned nodes, default 200.')},['symbol']),run:(db,args)=>{const result=query.trace(db,symbol(db,args.symbol),{up:args.up===true,depth:Number(args.depth??8),fanout:Number(args.fanout??100),limit:Number(args.limit??200)});return args.up===true?result:withRegistrations(db,result,result.items.filter((item)=>item.depth===0||item.provenance==='first_party').map((item)=>item.id),{limit:Number(args.limit??200),minConfidence:0.5});}},
     {name:'path',description:'Shortest execution path across calls and registered framework hops.',inputSchema:schema({from:string('Start symbol.'),to:string('End symbol.'),max_depth:number('Maximum depth, default 8.')},['from','to']),run:(db,args)=>query.shortestPath(db,symbol(db,args.from),symbol(db,args.to),Number(args.max_depth??8))},
     rename('impact_of','impact'),rename('resolve_hook','hook'),rename('find_entity','entity'),
     {name:'flow',description:'Stored execution flows, optionally filtered by entry symbol.',inputSchema:schema({symbol:string('Optional entry symbol.'),limit:number('Maximum flows, default 25.') }),run:(db,args)=>args.symbol?db.db.prepare('SELECT f.*,fs.node_id,fs.depth,fs.confidence FROM flows f JOIN flow_steps fs ON fs.flow_id=f.id WHERE f.entry_id=? ORDER BY f.id,fs.depth,fs.node_id').all(symbol(db,args.symbol)):db.db.prepare('SELECT * FROM flows ORDER BY id LIMIT ?').all(Math.max(1,Math.min(200,Number(args.limit??25))))},
@@ -50,8 +50,8 @@ function sourceLines(value:unknown):{lines?:number;range?:[number,number]} {
 export function generateSkill(commands:readonly ToolDef[]):string {
   const routes:Record<string,string>={
     brief:'Unknown entry point only: `sgr brief <task words and names>`; returns graph context, small bodies and IDs to reuse. When the question names the symbols, skip brief and use show.',
-    refs:'Direct callers: `sgr refs <symbol>`; callees: `--callees`; `--provenance first_party` for project code only.',
-    trace:'Multi-hop from one symbol: `sgr trace <symbol>` (`--up` for callers); keep `--depth`/`--limit` small.',
+    refs:'Direct callers: `sgr refs <symbol>`; callees and the hook callbacks it registers: `--callees`; `--provenance first_party` for project code only.',
+    trace:'Multi-hop from one symbol: `sgr trace <symbol>` (`--up` for callers), with hook registrations made along the way; keep `--depth`/`--limit` small.',
     path:'How A reaches B: `sgr path <from> <to>`, including framework hops.',
     impact:'What a change could affect: `sgr impact <symbol>`, including hook dispatch.',
     hook:'Handlers, priorities and firing sites of a hook: `sgr hook <name>`.',
