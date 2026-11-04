@@ -71,9 +71,11 @@ export function registrationsBy(db: GraphDb, ids: readonly string[], options: { 
   const callback = db.db.prepare('SELECT s.qname, f.path, s.line_start line FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?');
   // A registration edge is certain when the hook name is literal; whether the
   // callback is the right symbol lives on the dispatch edge, hook -> callback.
+  // Only a single-site dispatch edge speaks for one registration; once sites
+  // merge, its confidence may belong to another, more certain, site.
   const dispatch = db.db.prepare(`SELECT max(e.confidence) c FROM edges e
     JOIN edge_roles r ON r.kind = e.type AND r.role = 'dispatches'
-    WHERE e.src = ? AND e.dst = ?`);
+    WHERE e.src = ? AND e.dst = ? AND COALESCE(json_array_length(e.meta, '$.registrations'), 0) <= 1`);
   const all: Registration[] = [];
   for (const id of new Set(ids)) {
     const own: Registration[] = [];
@@ -98,11 +100,12 @@ export function registrationsBy(db: GraphDb, ids: readonly string[], options: { 
         // Prefer the confidence recorded on the registration itself: the
         // dispatch edge merges every site that wires the same callback, and a
         // removal has none. Indexes built before it was recorded fall back to
-        // the dispatch edge, and a removal without it stays unconfirmed.
+        // a single-site dispatch edge; anything else stays unconfirmed.
         const recorded = typeof record?.target_confidence === 'number' ? record.target_confidence : null;
         const callbackConfidence = !candidate ? null : recorded ?? (row.role === 'removes' ? null
           : (dispatch.get(row.hookId, candidate) as { c: number | null } | undefined)?.c ?? null);
-        const confident = candidate !== null && callbackConfidence !== null && callbackConfidence >= minConfidence;
+        // A lower relation threshold never turns a guessed callback into a resolution.
+        const confident = candidate !== null && callbackConfidence !== null && callbackConfidence >= Math.max(0.5, minConfidence);
         const target = confident ? candidate : null;
         const found = target ? callback.get(target) as { qname: string; path: string; line: number } | undefined : undefined;
         own.push({

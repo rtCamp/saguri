@@ -244,3 +244,34 @@ test('a relation that fits without registrations still fits with them, at every 
     }
   }
 });
+
+test('without per-registration confidence or with a low threshold, a guessed callback is still withheld', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sgr-registrations-'));
+  dirs.push(root);
+  writeFileSync(join(root, 'a.php'), `<?php
+class First { public function handle() {} }
+class Second { public function handle() {} }
+function sure() { add_action('init', ['First', 'handle']); add_action('init', ['Second', 'handle']); }
+function wire($obj) { add_action('init', [$obj, 'handle']); }`);
+  const db = GraphDb.open({ path: ':memory:', root });
+  try {
+    const registry = buildRegistry();
+    await index({ root, db, registry });
+    resolve({ db });
+    for (const pack of registry.packs()) for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+    const tools = toolsByName([...buildTools(registry), ...buildCommands(registry)]);
+    // An agent lowering the relation threshold does not promote a guess to a resolution.
+    const [low] = (tools.get('callees')!.run(db, { symbol: 'wire', min_confidence: 0.1 }) as any).registrations;
+    assert.equal(low.callbackId, null);
+    assert.equal(low.resolution, 'ambiguous');
+    // An index built before registrations carried their own confidence.
+    for (const row of db.db.prepare('SELECT rowid, meta FROM edges WHERE meta LIKE ?').all('%target_confidence%') as { rowid: number; meta: string }[]) {
+      const meta = JSON.parse(row.meta);
+      for (const registration of meta.registrations ?? []) delete registration.target_confidence;
+      db.db.run('UPDATE edges SET meta=? WHERE rowid=?', [JSON.stringify(meta), row.rowid]);
+    }
+    const [legacy] = (tools.get('refs')!.run(db, { symbol: 'wire', callees: true }) as any).registrations;
+    assert.equal(legacy.callbackId, null);
+    assert.equal(legacy.resolution, 'ambiguous');
+  } finally { db.close(); }
+});
