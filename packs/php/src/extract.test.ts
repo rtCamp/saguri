@@ -227,6 +227,125 @@ add_action('b', function() {});
     const values = r.refs.filter((x) => x.name === 'do_action').map((x) => (x.meta?.args as { value: string }[])[0]?.value);
     expect(values).toEqual(['a_b', 'plain']);
   });
+
+  test('a string-literal class constant records its value', () => {
+    const r = run(`<?php
+class Cron { public const HOOK = 'daily_cleanup'; const N = 3; const P = self::HOOK . '_x'; const Q = "q"; }
+const TOP = 'top';
+enum E: string { case A = 'a'; }
+`);
+    expect(sym(r, 'Cron::HOOK')?.meta?.value).toBe('daily_cleanup');
+    expect(sym(r, 'Cron::Q')?.meta?.value).toBe('q');
+    expect(sym(r, 'TOP')?.meta?.value).toBe('top');
+    expect(sym(r, 'Cron::N')?.meta?.value).toBe(undefined);
+    expect(sym(r, 'Cron::P')?.meta?.value).toBe(undefined);
+    expect(sym(r, 'E::A')?.meta?.value).toBe(undefined);
+  });
+
+  test('self::, static::, parent::, Class:: and bare constant arguments are constant references, not expr', () => {
+    const r = run(`<?php
+namespace App;
+use Lib\\Hooks as H;
+class Cron extends Base {
+  function f() {
+    add_action(self::HOOK, 'a');
+    f(static::HOOK);
+    f(parent::HOOK);
+    f(Other::HOOK);
+    f(H::SAVED);
+    f(\\Abs\\K::X);
+    f(MY_CONST);
+    f(\\GLOBAL_C);
+    f(Other::class);
+  }
+}
+`);
+    const first = r.refs.filter((x) => x.name === 'add_action' || x.name === 'f').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    expect(first[0]).toEqual({ kind: 'const', target: 'App\\Cron::HOOK', raw: 'self::HOOK' });
+    expect(first[1]).toEqual({ kind: 'const', target: 'App\\Cron::HOOK', raw: 'static::HOOK', late: true });
+    expect(first[2]).toEqual({ kind: 'const', target: 'App\\Cron::HOOK', raw: 'parent::HOOK', parent: true });
+    expect(first[3]).toEqual({ kind: 'const', target: 'App\\Other::HOOK', raw: 'Other::HOOK' });
+    expect(first[4]).toEqual({ kind: 'const', target: 'Lib\\Hooks::SAVED', raw: 'H::SAVED' });
+    expect(first[5]).toEqual({ kind: 'const', target: 'Abs\\K::X', raw: '\\Abs\\K::X' });
+    expect(first[6]).toEqual({ kind: 'const', target: 'App\\MY_CONST', fallback: 'MY_CONST', raw: 'MY_CONST' });
+    expect(first[7]).toEqual({ kind: 'const', target: 'GLOBAL_C', raw: '\\GLOBAL_C' });
+    expect(first[8]?.kind).toBe('expr');
+  });
+
+  test('constant targets follow use const, namespace aliases and namespace\\ the way PHP resolves them', () => {
+    const r = run(`<?php
+namespace App;
+use const Lib\\HOOK as H;
+use const Lib\\Plain;
+use function Lib\\L;
+use Lib as L;
+use Other\\Klass;
+function f() {
+  g(H);
+  g(L\\HOOK);
+  g(l\\HOOK);
+  g(namespace\\X);
+  g(Plain);
+  g(h);
+  g(klass::C);
+  g(Klass\\Sub::C);
+}
+`);
+    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    // `use const` names one constant: no namespace prefix and no global fallback.
+    expect(first[0]).toEqual({ kind: 'const', target: 'Lib\\HOOK', raw: 'H' });
+    // A qualified name's first segment goes through class/namespace imports, case-insensitively,
+    // never through `use function` or `use const`.
+    expect(first[1]).toEqual({ kind: 'const', target: 'Lib\\HOOK', raw: 'L\\HOOK' });
+    expect(first[2]).toEqual({ kind: 'const', target: 'Lib\\HOOK', raw: 'l\\HOOK' });
+    expect(first[3]).toEqual({ kind: 'const', target: 'App\\X', raw: 'namespace\\X' });
+    expect(first[4]).toEqual({ kind: 'const', target: 'Lib\\Plain', raw: 'Plain' });
+    // Constant imports are case-sensitive.
+    expect(first[5]).toEqual({ kind: 'const', target: 'App\\h', fallback: 'h', raw: 'h' });
+    // Class imports are not.
+    expect(first[6]).toEqual({ kind: 'const', target: 'Other\\Klass::C', raw: 'klass::C' });
+    expect(first[7]).toEqual({ kind: 'const', target: 'Other\\Klass\\Sub::C', raw: 'Klass\\Sub::C' });
+  });
+
+  test('grouped use imports bind each member with its prefix and alias', () => {
+    const r = run(`<?php
+namespace App;
+use Lib\\{K, Sub\\Other as O};
+use const Lib\\{HOOK as H};
+use Lib\\{const PLAIN, function fn_x};
+function f() { g(K::HOOK); g(O::HOOK); g(H); g(PLAIN); g(Fn_x\\Y::Z); }
+`);
+    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    expect(first[0]).toEqual({ kind: 'const', target: 'Lib\\K::HOOK', raw: 'K::HOOK' });
+    expect(first[1]).toEqual({ kind: 'const', target: 'Lib\\Sub\\Other::HOOK', raw: 'O::HOOK' });
+    expect(first[2]).toEqual({ kind: 'const', target: 'Lib\\HOOK', raw: 'H' });
+    expect(first[3]).toEqual({ kind: 'const', target: 'Lib\\PLAIN', raw: 'PLAIN' });
+    // A grouped `function` import is not a class alias.
+    expect(first[4]).toEqual({ kind: 'const', target: 'App\\Fn_x\\Y::Z', raw: 'Fn_x\\Y::Z' });
+    expect(r.bindings.filter((b) => b.kind === 'use').map((b) => [b.localName, b.targetQname]))
+      .toEqual([['K', 'Lib\\K'], ['O', 'Lib\\Sub\\Other'], ['H', 'Lib\\HOOK'], ['PLAIN', 'Lib\\PLAIN'], ['fn_x', 'Lib\\fn_x']]);
+  });
+
+  test('self, static and parent are recognised in any case', () => {
+    const r = run(`<?php
+class C extends P { function f() { g(PARENT::HOOK); g(Self::HOOK); g(STATIC::HOOK); } }
+`);
+    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    expect(first[0]).toEqual({ kind: 'const', target: 'C::HOOK', raw: 'PARENT::HOOK', parent: true });
+    expect(first[1]).toEqual({ kind: 'const', target: 'C::HOOK', raw: 'Self::HOOK' });
+    expect(first[2]).toEqual({ kind: 'const', target: 'C::HOOK', raw: 'STATIC::HOOK', late: true });
+  });
+
+  test('relative constants in a trait are marked for the consuming class to resolve', () => {
+    const r = run(`<?php
+trait T { function f() { g(self::HOOK); g(parent::HOOK); g(static::HOOK); g(T::HOOK); } }
+`);
+    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    expect(first[0]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'self::HOOK', trait: true });
+    expect(first[1]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'parent::HOOK', parent: true, trait: true });
+    expect(first[2]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'static::HOOK', late: true, trait: true });
+    expect(first[3]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'T::HOOK' });
+  });
 });
 
 describe('imports', () => {
@@ -529,5 +648,78 @@ function go($start) {
     const ref = r.refs.find((x) => x.name === 'apply_filters');
     expect(ref?.meta?.argc).toBe(2);
     expect(ref?.meta?.assigns).toBe('$value');
+  });
+  test('a string with an escape sequence is read as its decoded value', () => {
+    // Joining only the plain text of "cleanup\x5fjob" would invent `cleanupjob`.
+    const r = run(`<?php
+class Cron { const HOOK = "cleanup\\x5fjob"; const OK = 'cleanup_job'; }
+add_action("cleanup\\x5fjob", 'h');
+`);
+    const consts = r.symbols.filter((s) => s.kind === 'constant');
+    expect(consts.find((s) => s.name === 'HOOK')?.meta?.value).toBe('cleanup_job');
+    expect(consts.find((s) => s.name === 'OK')?.meta?.value).toBe('cleanup_job');
+    const call = r.refs.find((x) => x.name === 'add_action');
+    expect((call?.meta?.args as unknown[] | undefined)?.[0]).toEqual({ kind: 'string', value: 'cleanup_job' });
+  });
+
+  test('escapes decode by quote style and stay literals, never a bogus prefix pattern', () => {
+    // tree-sitter emits escape nodes for `\\` and `\'` even in single quotes.
+    const r = run(`<?php
+add_action('App\\\\Hooks::boot', 'h');
+add_action('my\\'hook', 'h');
+add_action('a\\nb', 'h');
+add_action("c\\x5fd\\n\\\\e\\$f\\u{41}\\101\\q", 'h');
+add_action('\\'lead', 'h');
+add_action("bin\\xffary", 'h');
+add_action("pre\\x5f{$x}_post", 'h');
+`);
+    const first = r.refs.filter((x) => x.name === 'add_action').map((x) => (x.meta?.args as unknown[])[0]);
+    expect(first[0]).toEqual({ kind: 'string', value: 'App\\Hooks::boot' });
+    expect(first[1]).toEqual({ kind: 'string', value: "my'hook" });
+    // Single quotes leave `\n` alone.
+    expect(first[2]).toEqual({ kind: 'string', value: 'a\\nb' });
+    expect(first[3]).toEqual({ kind: 'string', value: 'c_d\n\\e$fAA\\q' });
+    expect(first[4]).toEqual({ kind: 'string', value: "'lead" });
+    // A raw byte is not text: no literal, and the escape is a wildcard, not dropped.
+    expect(first[5]).toEqual({ kind: 'pattern', prefix: 'bin', segments: ['bin', '*', 'ary'], raw: '"bin\\xffary"' });
+    expect((first[6] as { prefix: string }).prefix).toBe('pre_');
+    expect((first[6] as { segments: string[] }).segments.join('')).toBe('pre_*_post');
+  });
+});
+
+describe('global writes', () => {
+  const writes = (r: ExtractResult, key = 'globalWrites') =>
+    (r.symbols.find((s) => s.kind === 'file')?.meta?.[key] ?? []) as string[];
+
+  test('a destructuring or loop target writes whole variables, not the ones it indexes', () => {
+    const r = run(`<?php
+[$a[$i], $b, 'k' => $c, $key => $d, [$e]] = f();
+list($m, list($n)) = g();
+foreach ($xs as $arr[$k]) {}
+foreach ($xs as $o->p) {}
+foreach ($xs as $fk => [$fv]) {}
+`);
+    expect(writes(r)).toEqual(['$b', '$c', '$d', '$e', '$fk', '$fv', '$m', '$n']);
+  });
+
+  test('a $GLOBALS element in a destructuring target writes that global', () => {
+    const r = run(`<?php function f() { [$GLOBALS['x'], $local] = g(); }`);
+    expect(writes(r)).toEqual(['$x']);
+  });
+
+  test('an increment or decrement writes', () => {
+    const r = run(`<?php $i++; --$j; function f() { global $k; $k++; $local--; }`);
+    expect(writes(r)).toEqual(['$i', '$j', '$k']);
+  });
+
+  test('only a plain `new` assignment is a typed write', () => {
+    const r = run(`<?php
+$typed = new Plug();
+$made = make();
+$GLOBALS['viaGlobals'] = new Plug();
+$count .= 'x';
+`);
+    expect(writes(r)).toEqual(['$count', '$made', '$typed', '$viaGlobals']);
+    expect(writes(r, 'untypedGlobalWrites')).toEqual(['$count', '$made', '$viaGlobals']);
   });
 });

@@ -105,7 +105,10 @@ export interface FileReaderPack {
  * your own code than it is four levels into the framework, and an agent that
  * cannot tell them apart reads the wrong code with confidence.
  */
-export type Provenance = 'first_party' | 'third_party' | 'platform' | 'generated';
+export type Provenance = 'first_party' | 'third_party' | 'platform' | 'generated' | 'test';
+
+/** Every provenance value, for validating rules and query filters. */
+export const PROVENANCES: readonly Provenance[] = ['first_party', 'third_party', 'platform', 'generated', 'test'];
 
 export interface ProvenanceRule {
   /** Glob-ish, matched against repo-relative paths: `*` within a segment, `**` across. */

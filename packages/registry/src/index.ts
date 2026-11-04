@@ -1,7 +1,7 @@
 import { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS, type EdgeKind, type SymbolKind } from './kinds.ts';
 import type { LanguagePack, ModuleMapping, Pack, PlatformCatalog, ProvenanceRule } from './pack.ts';
 
-export { definePack } from './pack.ts';
+export { definePack, PROVENANCES } from './pack.ts';
 export { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS } from './kinds.ts';
 export type { EdgeKind, SymbolKind } from './kinds.ts';
 export type {

@@ -255,6 +255,7 @@ CREATE INDEX idx_sym_scope      ON symbols(scope_id);
 -- third_party  vendored: node_modules, vendor/, a library committed into the tree
 -- platform     the framework this repository runs on, when it is in the tree
 -- generated    machine-produced: a bundle, a compiled asset
+-- test         the repository's own test suites (tests/, *Test.php, *.test.ts)
 ALTER TABLE files ADD COLUMN provenance TEXT NOT NULL DEFAULT 'first_party';
 CREATE INDEX idx_files_provenance ON files(provenance);
 `,

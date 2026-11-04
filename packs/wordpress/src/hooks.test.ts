@@ -11,6 +11,7 @@ import { resolve } from '@saguri/resolve';
 import { resolveHook, lookup, shortestPath } from '@saguri/query';
 
 import { runHookPass } from './hooks.ts';
+import { runWordPressFacts } from './facts.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -303,4 +304,324 @@ function fire_two() { do_action('multiple'); }
   expect(bounded.handlers.length).toBe(1);
   expect(bounded.firedBy.length).toBe(1);
   expect(bounded.truncated).toBe(true);
+});
+
+describe('constant hook names', () => {
+  const notStatic = (notes: string[]) => notes.filter((n) => n.includes('not statically known'));
+  const edgeConfidence = (db: GraphDb, kind: string, name: string, type: string) =>
+    (db.db.prepare(`SELECT e.confidence c FROM entities en JOIN edges e ON (e.src = en.id OR e.dst = en.id) AND e.type = ? WHERE en.kind = ? AND en.name = ?`).get(type, kind, name) as { c: number } | undefined)?.c;
+
+  test('a hook named by a class constant is linked (audit repro)', async () => {
+    const { db, pass } = await build({
+      'ExampleCronJob.php': `<?php
+namespace ProjectName\\Features\\Modules\\Cron;
+class ExampleCronJob {
+  public const HOOK = 'project_name_features_daily_cleanup';
+  public const RECURRENCE = 'daily';
+  public function register() { add_action( self::HOOK, [ $this, 'run' ] ); }
+  public function maybe_schedule() { wp_schedule_event( time(), self::RECURRENCE, self::HOOK ); }
+  public function run() {}
+}`,
+    });
+    try {
+      expect(handlers(db, 'action', 'project_name_features_daily_cleanup').map((h) => h.qname))
+        .toContain('ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::run');
+      expect(entity(db, 'cron_event', 'project_name_features_daily_cleanup')).toBeTruthy();
+      expect(notStatic(pass.notes)).toEqual([]);
+      expect(edgeConfidence(db, 'action', 'project_name_features_daily_cleanup', 'wp:listens')).toBe(1);
+      expect(resolveHook(db, 'project_name_features_daily_cleanup')[0]!.handlers.length).toBe(1);
+
+      runWordPressFacts(db, db.info.root);
+      // The engine registers the pack's control edge kinds; this test runs the passes directly.
+      db.db.run("INSERT OR REPLACE INTO control_kinds VALUES('wordpress:schedules', 8)");
+      const scheduler = lookup(db, 'ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::maybe_schedule')!;
+      const scheduled = db.db.prepare(`SELECT en.name FROM edges e JOIN entities en ON en.id = e.dst WHERE e.src = ? AND e.type = 'wordpress:schedules'`).all(scheduler) as { name: string }[];
+      expect(scheduled.map((r) => r.name)).toEqual(['project_name_features_daily_cleanup']);
+      expect(shortestPath(db, scheduler, lookup(db, 'ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::run')!)).toBeTruthy();
+    } finally { db.close(); }
+  });
+
+  test('constants declared in another file or after use fold too', async () => {
+    const { db } = await build({
+      'plugin.php': `<?php define('MY_HOOK', 'boot_done');`,
+      'other.php': `<?php function go() { do_action(MY_HOOK); }`,
+      'consts.php': `<?php namespace Lib; class Consts { const SAVED = 'saved'; }`,
+      'user.php': `<?php
+use Lib\\Consts;
+function h() {}
+add_action(Consts::SAVED, 'h');
+class Later { public function r() { add_filter(self::LATE, [$this, 'f']); } public function f() {} const LATE = 'late_filter'; }`,
+    });
+    try {
+      expect(firedBy(db, 'boot_done')).toContain('go');
+      expect(handlers(db, 'action', 'saved').map((h) => h.qname)).toContain('h');
+      expect(handlers(db, 'filter', 'late_filter').map((h) => h.qname)).toContain('Later::f');
+    } finally { db.close(); }
+  });
+
+  test('inherited and parent constants fold through the class hierarchy', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+class Base { const HOOK = 'inh'; }
+class Child extends Base {
+  function r() { add_action(self::HOOK, [$this, 'run']); add_action(parent::HOOK, [$this, 'other']); }
+  function run() {}
+  function other() {}
+}`,
+    });
+    try {
+      expect(handlers(db, 'action', 'inh').map((h) => h.qname)).toEqual(['Child::other', 'Child::run']);
+    } finally { db.close(); }
+  });
+
+  test('non-foldable constants stay unresolved and are not guessed', async () => {
+    const { db, pass } = await build({
+      'p.php': `<?php
+define('X', 'a');
+define('X', 'b');
+class K {
+  const BASE = 'base';
+  const P = self::BASE . '_x';
+  const N = 3;
+  function f() { do_action(self::P); do_action(self::N); do_action(X); do_action(UNDEFINED_C); }
+}`,
+    });
+    try {
+      expect(notStatic(pass.notes).length).toBe(4);
+      expect(pass.notes.some((n) => n.includes('self::P'))).toBe(true);
+      expect(pass.notes.some((n) => /X.*conflicting/.test(n))).toBe(true);
+      const unresolved = (db.db.prepare("SELECT count(*) c FROM refs WHERE json_extract(meta,'$.dynamic_hook.unresolved')=1").get() as { c: number }).c;
+      expect(unresolved).toBe(4);
+      for (const name of ['a', 'b', '_x', 'base_x', '3']) expect(entity(db, 'action', name)).toBeFalsy();
+    } finally { db.close(); }
+  });
+
+  test('a namespaced constant with an unreadable value blocks the global fallback', async () => {
+    const { db, pass } = await build({
+      'p.php': `<?php
+namespace { const HOOK = 'global'; }
+namespace App { const HOOK = 'local' . '_hook'; function f() { do_action(HOOK); } }`,
+    });
+    try {
+      expect(entity(db, 'action', 'global')).toBeFalsy();
+      expect(notStatic(pass.notes).length).toBe(1);
+    } finally { db.close(); }
+  });
+
+  test('a define() with an unreadable value competes with a literal one', async () => {
+    const { db, pass } = await build({
+      'p.php': `<?php
+if (PHP_VERSION_ID > 80000) { define('HOOK', 'real' . '_hook'); } else { define('HOOK', 'fake'); }
+function f() { do_action(HOOK); }`,
+    });
+    try {
+      expect(entity(db, 'action', 'fake')).toBeFalsy();
+      expect(notStatic(pass.notes).length).toBe(1);
+    } finally { db.close(); }
+  });
+
+  test('only the builtin define() defines a constant', async () => {
+    const { db } = await build({
+      'method.php': `<?php
+class Store { function define($a, $b) {} }
+$s = new Store;
+$s->define('HOOK', 'fake');
+Store::define('HOOK2', 'fake2');
+function f() { do_action(HOOK); do_action(HOOK2); }`,
+      'ns.php': `<?php
+namespace Mine;
+function define($a, $b) {}
+define('HOOK3', 'fake3');
+function g() { do_action(HOOK3); }`,
+    });
+    try {
+      for (const name of ['fake', 'fake2', 'fake3']) expect(entity(db, 'action', name)).toBeFalsy();
+    } finally { db.close(); }
+  });
+
+  test('use const and namespace aliases reach the imported constant', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+namespace Lib { const HOOK = 'aliased'; }
+namespace App {
+  use const Lib\\HOOK as H;
+  use Lib as L;
+  function f() { do_action(H); }
+  function g() { do_action(L\\HOOK); }
+}`,
+    });
+    try {
+      expect(firedBy(db, 'aliased')).toEqual(['App\\f', 'App\\g']);
+    } finally { db.close(); }
+  });
+
+  test('parent:: looks in the parent class, not in a used trait', async () => {
+    const { db, pass } = await build({
+      'p.php': `<?php
+trait T { const HOOK = 'trait'; }
+class Base { const HOOK = 'base'; }
+class Child extends Base { use T; function f() { do_action(parent::HOOK); } }`,
+    });
+    try {
+      expect(firedBy(db, 'base')).toEqual(['Child::f']);
+      expect(entity(db, 'action', 'trait')).toBeFalsy();
+      expect(notStatic(pass.notes)).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  test('a constant from a used trait, nested or direct, wins over an inherited one', async () => {
+    const { db, pass } = await build({
+      'nested.php': `<?php
+trait Inner { const HOOK = 'actual'; }
+trait Outer { use Inner; }
+class Base { const HOOK = 'wrong'; }
+class Child extends Base { use Outer; function reg() { add_action(self::HOOK, [$this, 'h']); } function h() {} }`,
+      'direct.php': `<?php
+trait Direct { const HOOK2 = 'direct_actual'; }
+class Base2 { const HOOK2 = 'direct_wrong'; }
+class Child2 extends Base2 { use Direct; function reg() { add_action(self::HOOK2, [$this, 'h']); } function h() {} }`,
+      'parent.php': `<?php
+trait PT { const HOOK3 = 'from_parent_trait'; }
+class P3 { use PT; }
+class C3 extends P3 { function reg() { add_action(self::HOOK3, [$this, 'h']); } function h() {} }`,
+    });
+    try {
+      expect(handlers(db, 'action', 'actual').map((h) => h.qname)).toEqual(['Child::h']);
+      expect(entity(db, 'action', 'wrong')).toBeFalsy();
+      expect(handlers(db, 'action', 'direct_actual').map((h) => h.qname)).toEqual(['Child2::h']);
+      expect(entity(db, 'action', 'direct_wrong')).toBeFalsy();
+      expect(handlers(db, 'action', 'from_parent_trait').map((h) => h.qname)).toEqual(['C3::h']);
+      expect(pass.notes.filter((n) => n.includes('conflicting'))).toEqual([]);
+      expect(notStatic(pass.notes)).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  test('an explicitly global \\define() counts even when a namespaced define() exists', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+namespace Other { function define($name, $value) {} }
+namespace { \\define('HOOK', 'actual'); function reg() { add_action(HOOK, 'h'); } function h() {} }`,
+    });
+    try {
+      expect(handlers(db, 'action', 'actual').map((h) => h.qname)).toEqual(['h']);
+    } finally { db.close(); }
+  });
+
+  test('class names in a constant reference match case-insensitively; constant names do not', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+class Hooks { const HOOK = 'case_hook'; const Lower = 'nope'; }
+function f() { do_action(hooks::HOOK); do_action(Hooks::LOWER); }`,
+    });
+    try {
+      expect(firedBy(db, 'case_hook')).toEqual(['f']);
+      expect(entity(db, 'action', 'nope')).toBeFalsy();
+    } finally { db.close(); }
+  });
+
+  test('a grouped use import reaches the imported class, not a same-named local one', async () => {
+    const { db } = await build({
+      'lib.php': `<?php namespace Lib; class K { const HOOK = 'actual'; }`,
+      'app.php': `<?php namespace App; class K { const HOOK = 'wrong'; }`,
+      'use.php': `<?php
+namespace App { use Lib\\{K}; function reg() { do_action(K::HOOK); } }
+namespace App2 { use Lib\\{K as Alias}; function reg() { do_action(Alias::HOOK); } }`,
+    });
+    try {
+      expect(firedBy(db, 'actual')).toEqual(['App2\\reg', 'App\\reg']);
+      expect(entity(db, 'action', 'wrong')).toBeFalsy();
+    } finally { db.close(); }
+  });
+
+  test('self:: and parent:: in a trait method resolve in the consuming class', async () => {
+    const { db, pass } = await build({
+      'p.php': `<?php
+trait Registers { function reg() { add_action(self::HOOK, 'h'); } }
+class C { use Registers; const HOOK = 'actual'; }
+function h() {}
+class Base { const UP = 'parent_actual'; }
+trait Up { function reg2() { add_action(parent::UP, 'h'); } }
+class D extends Base { use Up; const UP = 'own'; }`,
+    });
+    try {
+      expect(handlers(db, 'action', 'actual').map((h) => h.qname)).toEqual(['h']);
+      expect(handlers(db, 'action', 'parent_actual').map((h) => h.qname)).toEqual(['h']);
+      expect(entity(db, 'action', 'own')).toBeFalsy();
+      expect(notStatic(pass.notes)).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  test('a trait constant reference abstains when its consuming classes disagree', async () => {
+    const { db, pass } = await build({
+      'p.php': `<?php
+trait Registers { function reg() { add_action(self::HOOK, 'h'); } }
+class A { use Registers; const HOOK = 'a'; }
+class B { use Registers; const HOOK = 'b'; }
+trait Same { function reg() { do_action(self::SAME); } }
+class E { use Same; const SAME = 'same'; }
+class F { use Same; const SAME = 'same'; }
+function h() {}`,
+    });
+    try {
+      expect(entity(db, 'action', 'a')).toBeFalsy();
+      expect(entity(db, 'action', 'b')).toBeFalsy();
+      expect(entity(db, 'action', 'same')).toBeTruthy();
+      expect(notStatic(pass.notes).length).toBe(1);
+    } finally { db.close(); }
+  });
+
+  test('a mixed-case PARENT:: looks in the parent class', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+class P { const HOOK = 'actual'; }
+class C extends P { const HOOK = 'wrong'; function reg() { do_action(PARENT::HOOK); do_action(Self::HOOK); } }`,
+    });
+    try {
+      expect(firedBy(db, 'actual')).toEqual(['C::reg']);
+      expect(firedBy(db, 'wrong')).toEqual(['C::reg']);
+    } finally { db.close(); }
+  });
+
+  test('a static:: hook name carries less confidence than self::', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+class S {
+  const A = 'self_hook';
+  const B = 'static_hook';
+  function f() { do_action(self::A); do_action(static::B); }
+}`,
+    });
+    try {
+      expect(edgeConfidence(db, 'action', 'self_hook', 'wp:fires')).toBe(1);
+      expect(edgeConfidence(db, 'action', 'static_hook', 'wp:fires')).toBe(0.9);
+    } finally { db.close(); }
+  });
+
+  test('a static:: entity name carries less confidence than self::', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+class S {
+  const A = 'self_type';
+  const B = 'static_type';
+  function f() { register_post_type(self::A, []); register_post_type(static::B, []); }
+}`,
+    });
+    try {
+      expect(edgeConfidence(db, 'post_type', 'self_type', 'wp:registers')).toBe(1);
+      expect(edgeConfidence(db, 'post_type', 'static_type', 'wp:registers')).toBe(0.9);
+    } finally { db.close(); }
+  });
+
+  test('a ref that folds on a later pass drops its stale dynamic marker', async () => {
+    const { db } = await build({
+      'p.php': `<?php class T { const H = 'later'; function f() { do_action(self::H); } }`,
+    });
+    try {
+      const ref = db.db.prepare("SELECT id, meta FROM refs WHERE name='do_action'").get() as { id: number; meta: string };
+      db.db.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({ ...JSON.parse(ref.meta), dynamic_hook: { unresolved: true, candidates: [] } }), ref.id]);
+      runHookPass(db);
+      const after = JSON.parse((db.db.prepare('SELECT meta FROM refs WHERE id=?').get(ref.id) as { meta: string }).meta);
+      expect(after.dynamic_hook).toBe(undefined);
+    } finally { db.close(); }
+  });
 });

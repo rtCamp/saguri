@@ -40,6 +40,8 @@ class Context {
   readonly refs: ExtractedRef[] = [];
   readonly imports: ExtractedImport[] = [];
   readonly warnings: string[] = [];
+  /** `use const` / `use function` bindings: never a class or namespace alias. */
+  readonly memberImports = new Map<ExtractedBinding, 'const' | 'function'>();
 
   /** Stack of open scope local-ids; last is innermost. */
   readonly stack: number[] = [];
@@ -50,6 +52,8 @@ class Context {
   /** Scope of that declaration: where a field's type belongs, since
    *  `$this->headers` means the same thing in every method of the class. */
   containerScope: number | null = null;
+  /** Kind of that declaration: `self::` in a trait means the using class. */
+  containerKind: string | null = null;
   /**
    * The local an assignment's right-hand side flows into, by source offset.
    *
@@ -58,6 +62,10 @@ class Context {
    * call carries the name it assigns and the resolver joins the two up.
    */
   assignTo: { off: number; name: string } | null = null;
+  /** Global variables this file assigns: see recordGlobalWrite. */
+  readonly globalWrites = new Set<string>();
+  /** The subset written by a statement that states no type for the name. */
+  readonly untypedGlobalWrites = new Set<string>();
 
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
@@ -123,6 +131,20 @@ function receiverText(node: Node | null): string | null {
 const elementKey = (text: string) => text.replace(/\[[^\]]*\]/g, '[]');
 const containerKey = (text: string) => text.replace(/\[[^\]]*\]$/, '');
 
+/**
+ * `$GLOBALS['wpdb']` reads the global `$wpdb`, exactly as `global $wpdb;` does.
+ *
+ * Recorded as the global's variable name so the resolver can type it the way
+ * it types a `global` declaration -- or, when nothing in the repository says
+ * what the global holds, decline to guess. Read as a container access it was
+ * neither: `$GLOBALS` has no binding, so the member fell through to the name
+ * rungs and reached whichever same-named method was nearest.
+ */
+const globalKey = (text: string): string | null => {
+  const match = /^\$GLOBALS\[\s*(['"])([A-Za-z_\x80-￿][A-Za-z0-9_\x80-￿]*)\1\s*\]$/.exec(text);
+  return match ? `$${match[2]}` : null;
+};
+
 export function extractPhp(input: ExtractInput): ExtractResult {
   const ctx = new Context(input.source);
   const fileScope = ctx.openScope('file', input.path, input.root);
@@ -146,6 +168,14 @@ export function extractPhp(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
+  if (ctx.globalWrites.size > 0) {
+    const file = ctx.symbols[0]!;
+    file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
+  }
+  if (ctx.untypedGlobalWrites.size > 0) {
+    const file = ctx.symbols[0]!;
+    file.meta = { ...file.meta, untypedGlobalWrites: [...ctx.untypedGlobalWrites].sort() };
+  }
   for(const ref of ctx.refs)if(ref.name === 'spl_autoload_register')ref.meta={...ref.meta,class_loading:{classification:'partial_runtime',unresolved:true,callback:ref.meta?.args,candidates:[]}};
 
   return {
@@ -208,6 +238,27 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'assignment_expression':
       bindAssignment(node, ctx);
       break;
+    case 'foreach_statement':
+      // At file level the loop variables are globals like any other, and the
+      // loop is what writes them: `foreach ( $plugins as $plugin )`.
+      for (const child of node.namedChildren.slice(1)) {
+        if (!child || !FOREACH_TARGETS.includes(child.type)) continue;
+        for (const target of writtenTargets(child)) recordGlobalWrite(target, ctx);
+      }
+      break;
+    case 'reference_assignment_expression':
+    case 'augmented_assignment_expression': {
+      // `$plug =& $this` and `$log .= ...` state no type, but they do write.
+      const left = field(node, 'left');
+      if (left) recordGlobalWrite(left, ctx);
+      break;
+    }
+    case 'update_expression': {
+      // `$i++` and `--$i` write too.
+      const argument = field(node, 'argument');
+      if (argument) recordGlobalWrite(argument, ctx);
+      break;
+    }
     case 'if_statement':
       return visitIf(node, ctx, input);
     case 'global_declaration':
@@ -244,13 +295,23 @@ function visitUse(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
 
-  for (const clause of node.namedChildren) {
-    if (clause.type !== 'namespace_use_clause') continue;
+  // `use const` / `use function`: the keyword sits on the declaration in the
+  // WASM grammar and on each clause in the native one.
+  const memberKind = (n: Node) => n.children.find((c) => c.type === 'const' || c.type === 'function')?.type as 'const' | 'function' | undefined;
+  const declared = memberKind(node);
+  // `use Lib\{A, B as C}`: each group member is relative to the declaration's
+  // prefix. The WASM grammar calls them group clauses, the native one use clauses.
+  const group = node.namedChildren.find((c) => c.type === 'namespace_use_group');
+  const prefix = group ? node.namedChildren.find((c) => c.type === 'namespace_name')?.text ?? '' : '';
+  const clauses = group ? group.namedChildren : node.namedChildren;
+  for (const clause of clauses) {
+    if (clause.type !== 'namespace_use_clause' && clause.type !== 'namespace_use_group_clause') continue;
+    const member = declared ?? memberKind(clause);
 
-    const target = clause.namedChildren.find((c) => c.type === 'qualified_name' || c.type === 'name');
+    const target = clause.namedChildren.find((c) => c.type === 'qualified_name' || c.type === 'namespace_name' || c.type === 'name');
     if (!target) continue;
 
-    const qname = normaliseQualified(target.text);
+    const qname = normaliseQualified(prefix ? `${prefix}\\${target.text}` : target.text);
     const alias = clause.namedChildren.find((c) => c.type === 'namespace_aliasing_clause');
     const localName = fieldText(clause,'alias') ?? (alias
       ? (alias.namedChildren.find((c) => c.type === 'name')?.text ?? qname.split('\\').pop()!)
@@ -259,10 +320,12 @@ function visitUse(node: Node, ctx: Context): void {
     // PHP has no separate module path: `use App\Models\User` names the target
     // and its origin at once, so the namespace prefix is the source.
     const namespacePrefix = qname.split('\\').slice(0, -1).join('\\');
-    ctx.bindings.push({
+    const binding: ExtractedBinding = {
       scopeLocalId: scope, localName, targetQname: qname, kind: 'use',
       ...(namespacePrefix ? { sourceModule: namespacePrefix } : {}),
-    });
+    };
+    ctx.bindings.push(binding);
+    if (member) ctx.memberImports.set(binding, member);
     ctx.imports.push({ specifier: qname, scopeLocalId: scope, line: positionOf(clause).lineStart, kind: 'use' });
   }
 }
@@ -278,7 +341,9 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
 
   const previousContainer = ctx.container;
   const previousContainerScope = ctx.containerScope;
+  const previousContainerKind = ctx.containerKind;
   ctx.container = qname;
+  ctx.containerKind = kind;
   const opened = ctx.openScope('class', name, node);
   ctx.containerScope = opened;
   ctx.addSymbol({
@@ -302,6 +367,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.closeScope();
   ctx.container = previousContainer;
   ctx.containerScope = previousContainerScope;
+  ctx.containerKind = previousContainerKind;
 }
 
 function visitTraitUse(node: Node, ctx: Context): void {
@@ -606,6 +672,12 @@ function bindAssignment(node: Node, ctx: Context): void {
   }
 
   const type = newlyCreatedType(right);
+  // `$GLOBALS['plug'] = ...` counts as a write of `$plug`, but states no type
+  // for it: a binding named `$plug` in this scope would merge with the local
+  // of that name, which is a different variable. Its element binding below is
+  // what types `$GLOBALS['plug']->boot()` in the same scope, as before. Only a
+  // plain `$x = new Foo()` binds a type the resolver reads for the global.
+  recordGlobalWrite(left, ctx, type !== null && left.type === 'variable_name');
   if (!type) return;
 
   if (left.text.includes('[') && ctx.scope !== null) {
@@ -725,6 +797,97 @@ function receiverName(node: Node): string | null {
 }
 
 /**
+ * An assignment to a global variable: at file or namespace level, through a
+ * `global` declaration, or through `$GLOBALS['name']`.
+ *
+ * Recorded on the file symbol whatever the right-hand side is, because the
+ * resolver needs to know that the repository assigns this global at all, not
+ * only what type it gives it. A `global $db;` that nothing here ever assigns is
+ * filled in by the runtime, and a same-named method nearby is no evidence about
+ * it; one assigned `Plug::instance()` or `$this` is the repository's own, and
+ * keeps the usual name rungs.
+ */
+function recordGlobalWrite(left: Node, ctx: Context, typed = false): void {
+  const record = (name: string) => {
+    ctx.globalWrites.add(name);
+    if (!typed) ctx.untypedGlobalWrites.add(name);
+  };
+  const viaGlobals = globalKey(left.text);
+  if (viaGlobals) {
+    record(viaGlobals);
+    return;
+  }
+  // `[$a, $b] = ...` and `list($a, $b) = ...` write each name they list.
+  if (left.type === 'list_literal' || left.type === 'array_creation_expression') {
+    for (const child of writtenTargets(left)) recordGlobalWrite(child, ctx);
+    return;
+  }
+  if (left.type !== 'variable_name') return;
+  if (readsGlobal(ctx, left.text)) record(left.text);
+}
+
+/** What a `foreach` header can write: its value, or its key and value. */
+const FOREACH_TARGETS = ['variable_name', 'pair', 'by_ref', 'list_literal', 'array_creation_expression', 'subscript_expression'];
+
+/**
+ * The variables a destructuring target or a loop header writes.
+ *
+ * Only whole variables: `[$a[$i], $o->p] = ...` writes an element and a
+ * property, and `$a`, `$i` and `$o` are only read. `$GLOBALS['x']` comes back
+ * as itself, for recordGlobalWrite to read as `$x`. A key inside a destructuring
+ * list (`['k' => $v]`, `[$k => $v]`) is read; a `foreach` key is written.
+ */
+function writtenTargets(node: Node): Node[] {
+  switch (node.type) {
+    case 'variable_name':
+      return [node];
+    case 'subscript_expression':
+      return globalKey(node.text) ? [node] : [];
+    case 'by_ref':
+    case 'pair':
+      return node.namedChildren.flatMap((child) => (child ? writtenTargets(child) : []));
+    case 'array_element_initializer': {
+      // `[$k => $v]` in array syntax: the value side is the target.
+      const value = node.namedChildren.at(-1);
+      return value ? writtenTargets(value) : [];
+    }
+    case 'list_literal':
+    case 'array_creation_expression':
+      // The grammar flattens `list('k' => $v)` into siblings, so a key is the
+      // named child a `=>` follows.
+      return node.children.flatMap((child, i) =>
+        !child?.isNamed || node.children[i + 1]?.type === '=>' ? [] : writtenTargets(child));
+    default:
+      return [];
+  }
+}
+
+function atGlobalLevel(ctx: Context): boolean {
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope?.kind === 'block') scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
+  return scope?.kind === 'file' || scope?.kind === 'namespace';
+}
+
+/**
+ * Whether `$name`, written here, is the global of that name.
+ *
+ * At file or namespace level every variable is; inside a function only one it
+ * declares `global`. The search stops at the nearest function: a closure or a
+ * nested function does not inherit its parent's `global` declarations, so its
+ * `$db` parameter is a local whatever the enclosing function said.
+ */
+function readsGlobal(ctx: Context, name: string): boolean {
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope) {
+    const id = scope.localId;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return true;
+    if (scope.kind !== 'block') return scope.kind === 'file' || scope.kind === 'namespace';
+    scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
+  }
+  return false;
+}
+
+/**
  * Which scope an assignment's type belongs to.
  *
  * Normally the scope it is written in. But a name declared global in an
@@ -733,11 +896,15 @@ function receiverName(node: Node): string | null {
  * the global holds is the one place that cannot say so.
  */
 function scopeForAssignment(ctx: Context, name: string): number | null {
-  for (let i = ctx.stack.length - 1; i >= 0; i--) {
-    const scope = ctx.stack[i]!;
-    if (ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global')) {
-      return scope;
-    }
+  // Up through blocks to the nearest function, never past it: a closure does
+  // not inherit its parent's `global` declarations, so its `$db = new Foo()`
+  // types its own `$db` and says nothing about the global.
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope) {
+    const id = scope.localId;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return id;
+    if (scope.kind !== 'block') break;
+    scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
   }
   return ctx.scope;
 }
@@ -904,6 +1071,11 @@ function visitConst(node: Node, ctx: Context, input: ExtractInput): void {
     if (!nameNode) continue;
 
     const qname = ctx.container ? `${ctx.container}::${nameNode.text}` : qualify(ctx.namespace, nameNode.text);
+    // A plain string value is kept so a framework pass can read
+    // `add_action( self::HOOK, ... )` as the hook it names. Concatenations and
+    // interpolations are not values anyone can state without evaluating code.
+    const initial = element.namedChildren.at(-1);
+    const value = initial && initial.startIndex !== nameNode.startIndex ? stringLiteral(initial) : null;
     ctx.addSymbol({
       scopeLocalId: ctx.scope,
       kind: 'constant',
@@ -911,6 +1083,7 @@ function visitConst(node: Node, ctx: Context, input: ExtractInput): void {
       qname,
       ...positionOf(element),
       ...docOf(node, input),
+      ...(value !== null ? { meta: { value } } : {}),
     });
   }
 }
@@ -966,6 +1139,12 @@ function visitMethodCall(node: Node, ctx: Context): void {
     : null;
 
   const writtenReceiver = receiverText(receiverNode);
+  // A global read either way: `$GLOBALS['db']->query()` anywhere, and a plain
+  // `$db->query()` at file or namespace level, where every variable is global.
+  const globalReceiver = !writtenReceiver ? null
+    : globalKey(writtenReceiver)
+      ?? (receiverNode?.type === 'variable_name' && writtenReceiver !== '$this' && atGlobalLevel(ctx)
+        ? writtenReceiver : null);
   const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
   const statedGeneric = genericReceiver !== writtenReceiver && ctx.stack.some((scope) =>
     ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === genericReceiver),
@@ -980,9 +1159,11 @@ function visitMethodCall(node: Node, ctx: Context): void {
     off: pos.offStart,
     ...callMeta(node, ctx, {
       ...(inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
-      ...(writtenReceiver?.includes('[') && !statedGeneric
-        ? { containerReceiver: containerKey(writtenReceiver) }
-        : {}),
+      ...(globalReceiver
+        ? { globalReceiver }
+        : writtenReceiver?.includes('[') && !statedGeneric
+          ? { containerReceiver: containerKey(writtenReceiver) }
+          : {}),
     }),
   });
 }
@@ -1043,7 +1224,9 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
   const outer = ctx.scope;
   const previousContainer = ctx.container;
   const previousContainerScope = ctx.containerScope;
+  const previousContainerKind = ctx.containerKind;
   ctx.container = qname;
+  ctx.containerKind = 'class';
   const opened = ctx.openScope('class', null, node);
   ctx.containerScope = opened;
   ctx.addSymbol({
@@ -1064,6 +1247,7 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
   ctx.closeScope();
   ctx.container = previousContainer;
   ctx.containerScope = previousContainerScope;
+  ctx.containerKind = previousContainerKind;
 }
 
 function visitInclude(node: Node, ctx: Context): void {
@@ -1095,7 +1279,7 @@ function callMeta(
   ctx: Context,
   extra: Record<string, unknown> = {},
 ): { meta: Record<string, unknown> } | Record<string, never> {
-  const args = argumentMeta(node).meta ?? {};
+  const args = argumentMeta(node, ctx).meta ?? {};
   const pending = ctx.assignTo;
   const assigns = pending && pending.off === node.startIndex ? { assigns: pending.name } : {};
   if (pending && pending.off === node.startIndex) ctx.assignTo = null;
@@ -1113,7 +1297,7 @@ function callMeta(
  * without re-parsing. Storing them here is what lets M3 run without touching
  * an AST.
  */
-function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<string, never> {
+function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown> } | Record<string, never> {
   const args = node.namedChildren.find((c) => c.type === 'arguments');
   if (!args) return {};
 
@@ -1127,7 +1311,7 @@ function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<st
       // one would invent a hook and attach handlers to it. Emit a pattern with
       // the static prefix instead, which is what M3 matches concrete fires on.
       const pattern = interpolatedPrefix(inner);
-      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: inner.namedChildren.map((part) => LITERAL_PARTS.includes(part.type) ? part.text : '*'), raw: inner.text.slice(0, 120) };
+      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: stringSegments(inner), raw: inner.text.slice(0, 120) };
       if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
       if (inner.type === 'array_creation_expression') {
         // `[$this, 'method']` — the common WordPress callback shape.
@@ -1146,6 +1330,8 @@ function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<st
       if (ANONYMOUS_CALLABLE.includes(inner.type as typeof ANONYMOUS_CALLABLE[number])) {
         return { kind: 'closure', line: inner.startPosition.row + 1 };
       }
+      const constant = constantReference(inner, ctx);
+      if (constant) return constant;
       return { kind: 'expr', value: inner.text.slice(0, 120) };
     });
 
@@ -1160,7 +1346,113 @@ function argumentMeta(node: Node): { meta: Record<string, unknown> } | Record<st
   return values.length > 0 || !spread ? { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } } : {};
 }
 
+/**
+ * `self::HOOK`, `Foo::HOOK` or `MY_HOOK` as a call argument: a name for a value
+ * declared elsewhere, often in another file or later in this one.
+ *
+ * Extraction sees one file, so it records which constant is meant and the
+ * passes look its value up in the graph. `target` is fully qualified the way
+ * PHP resolves it here; `static::` is marked `late` because a subclass may
+ * redeclare it, and `parent::` starts the lookup above the enclosing class.
+ * An unqualified constant in a namespace falls back to the global one, so it
+ * carries that `fallback` too.
+ */
+const RELATIVE_SCOPES = ['self', 'static', 'parent'];
+
+function constantReference(node: Node, ctx: Context): Record<string, unknown> | null {
+  const raw = node.text.slice(0, 120);
+  if (node.type === 'class_constant_access_expression') {
+    const [scope, name] = node.namedChildren;
+    if (!scope || !name || name.type !== 'name' || name.text === 'class') return null;
+    // The keywords are case-insensitive, and the grammar parses `Self` or
+    // `PARENT` as a plain name rather than a relative scope.
+    const relative = scope.text.toLowerCase();
+    if (scope.type === 'relative_scope' || (scope.type === 'name' && RELATIVE_SCOPES.includes(relative))) {
+      if (!ctx.container) return null;
+      const target = `${ctx.container}::${name.text}`;
+      // In a trait, self/static/parent mean the class that uses it: the folder
+      // resolves them there.
+      const trait = ctx.containerKind === 'trait' ? { trait: true } : {};
+      if (relative === 'static') return { kind: 'const', target, raw, late: true, ...trait };
+      if (relative === 'parent') return { kind: 'const', target, raw, parent: true, ...trait };
+      return { kind: 'const', target, raw, ...trait };
+    }
+    if (scope.type !== 'name' && scope.type !== 'qualified_name') return null;
+    return { kind: 'const', target: `${className(scope.text, ctx)}::${name.text}`, raw };
+  }
+  if (node.type === 'name') {
+    // `use const Lib\HOOK as H` names exactly one constant; PHP neither
+    // prefixes it nor falls back to a global one.
+    const imported = importedName(ctx, (b) => ctx.memberImports.get(b) === 'const' && b.localName === node.text);
+    if (imported) return { kind: 'const', target: imported, raw };
+    const target = qualify(ctx.namespace, node.text);
+    return { kind: 'const', target, ...(target !== node.text ? { fallback: node.text } : {}), raw };
+  }
+  if (node.type === 'qualified_name') return { kind: 'const', target: className(node.text, ctx), raw };
+  return null;
+}
+
+/**
+ * A qualified class or constant name as written, resolved the way PHP does:
+ * `\A\B` as is, `namespace\B` in the current namespace, otherwise the first
+ * segment through the class and namespace `use` aliases in scope (matched
+ * case-insensitively, as PHP matches them), else the current namespace.
+ */
+function className(written: string, ctx: Context): string {
+  if (written.startsWith('\\')) return normaliseQualified(written);
+  const [head, ...rest] = written.split('\\');
+  if (rest.length && head!.toLowerCase() === 'namespace') return qualify(ctx.namespace, rest.join('\\'));
+  const lower = head!.toLowerCase();
+  const imported = importedName(ctx, (b) => !ctx.memberImports.has(b) && b.localName.toLowerCase() === lower);
+  if (imported) return [imported, ...rest].join('\\');
+  return qualify(ctx.namespace, written);
+}
+
+/** The target of the innermost `use` binding in scope that `match` accepts. */
+function importedName(ctx: Context, match: (binding: ExtractedBinding) => boolean): string | null {
+  for (let i = ctx.stack.length - 1; i >= 0; i--) {
+    const scope = ctx.stack[i]!;
+    const alias = ctx.bindings.find((b) => b.scopeLocalId === scope && b.kind === 'use' && match(b));
+    if (alias?.targetQname) return alias.targetQname;
+  }
+  return null;
+}
+
 const LITERAL_PARTS = ['string_content', 'escape_sequence'];
+
+/** PHP's double-quoted escapes, as one alternation so each match is one escape. */
+const DOUBLE_QUOTED_ESCAPE = /\\(?:u\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|([nrtvef\\$"]))/g;
+const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', v: '\v', e: '\x1b', f: '\f', '\\': '\\', $: '$', '"': '"' };
+
+/**
+ * The value of one literal part of a string, decoded the way PHP decodes it,
+ * or null when it cannot be stated as text.
+ *
+ * Single quotes unescape only `\\` and `\'`; double quotes have the usual set,
+ * and anything unrecognised (`\q`, `\'`) stays as written. An octal or hex
+ * escape above 0x7F is a raw byte, not a character, so it declines rather than
+ * invent one.
+ */
+function literalPart(part: Node, single: boolean): string | null {
+  if (part.type !== 'escape_sequence') return part.text;
+  if (single) return part.text.replace(/\\([\\'])/g, '$1');
+  let ok = true;
+  const value = part.text.replace(DOUBLE_QUOTED_ESCAPE, (whole, unicode?: string, hex?: string, octal?: string, simple?: string) => {
+    if (simple !== undefined) return SIMPLE_ESCAPES[simple]!;
+    if (unicode !== undefined) {
+      const code = parseInt(unicode, 16);
+      if (code > 0x10ffff) { ok = false; return whole; }
+      return String.fromCodePoint(code);
+    }
+    const byte = hex !== undefined ? parseInt(hex, 16) : parseInt(octal!, 8) & 0xff;
+    if (byte > 0x7f) { ok = false; return whole; }
+    return String.fromCharCode(byte);
+  });
+  return ok ? value : null;
+}
+
+/** Whether a string node is single-quoted (`'a'`, `b'a'`): only `\\` and `\'` escape. */
+const singleQuoted = (node: Node) => /^[bB]?'/.test(node.text);
 
 /** The full value of a string, or null if any part of it is interpolated. */
 function stringLiteral(node: Node): string | null {
@@ -1169,21 +1461,43 @@ function stringLiteral(node: Node): string | null {
   // Any child that is not literal text means the value is not known statically.
   if (node.namedChildren.some((c) => !LITERAL_PARTS.includes(c.type))) return null;
 
-  const parts = node.namedChildren.filter((c) => c.type === 'string_content');
-  if (parts.length > 0) return parts.map((p) => p.text).join('');
+  // An escape (`\x5f`, `\'`) is not its source text: decode it, since joining
+  // only the plain text would invent a different name.
+  if (node.namedChildren.length > 0) {
+    const single = singleQuoted(node);
+    let value = '';
+    for (const part of node.namedChildren) {
+      const decoded = literalPart(part, single);
+      if (decoded === null) return null;
+      value += decoded;
+    }
+    return value;
+  }
 
   // No content node: either an empty string, or something unrecognised.
   return /^(''|"")$/.test(node.text) ? '' : null;
+}
+
+/** Each part of a string that is not a literal: its decoded text, or `*` for
+ *  an interpolation or an escape that has no textual value. */
+function stringSegments(node: Node): string[] {
+  const single = singleQuoted(node);
+  return node.namedChildren.map((part) => (LITERAL_PARTS.includes(part.type) ? literalPart(part, single) : null) ?? '*');
 }
 
 /** The static prefix of an interpolated string, e.g. `save_post_` from
  *  `"save_post_{$type}"`. Null when the node is not an interpolated string. */
 function interpolatedPrefix(node: Node): string | null {
   if (node.type !== 'string' && node.type !== 'encapsed_string') return null;
-  const first = node.namedChildren[0];
-  if (!first) return null;
-  if (!LITERAL_PARTS.includes(first.type)) return '';
-  return first.text;
+  if (node.namedChildren.length === 0) return null;
+  const single = singleQuoted(node);
+  let prefix = '';
+  for (const part of node.namedChildren) {
+    const decoded = LITERAL_PARTS.includes(part.type) ? literalPart(part, single) : null;
+    if (decoded === null) break;
+    prefix += decoded;
+  }
+  return prefix;
 }
 
 function docOf(node: Node, input: ExtractInput): { doc: string } | Record<string, never> {

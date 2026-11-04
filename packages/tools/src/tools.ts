@@ -154,14 +154,14 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'callers',
     description:
-      "Who calls this symbol, with exact file:line call sites so you never need to open a file to find them. Every answer says whose code it is -- first_party, platform, third_party, generated -- and `provenance` filters to the side of that boundary you care about. Low-confidence (ambiguous) edges are excluded by default.",
+      "Who calls this symbol, with exact file:line call sites so you never need to open a file to find them. Every answer says whose code it is -- first_party, platform, third_party, generated, test -- and `provenance` filters to the side of that boundary you care about. Low-confidence (ambiguous) edges are excluded by default.",
     inputSchema: schema(
       {
         symbol: str('Symbol name, qualified name, or id.'),
         limit: num('Default 25.'),
         min_confidence: num('0-1. Default 0.5, which excludes ambiguous matches.'),
         provenance: strs(
-          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated. Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
+          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated, test (this repository's test suites). Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
         ),
       },
       ['symbol'],
@@ -176,24 +176,27 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'callees',
     description:
-      "What this symbol calls, with exact call sites. Every answer says whose code it is, so a call that leaves your project for the framework is visible as such rather than looking like one more of your own functions.",
+      "What this symbol calls, with exact call sites, plus `registrations`: every callback it registers on or removes from a framework hook (hook, callback, priority, site). Every answer says whose code it is, so a call that leaves your project for the framework is visible as such rather than looking like one more of your own functions.",
     inputSchema: schema(
       {
         symbol: str('Symbol name, qualified name, or id.'),
         limit: num('Default 25.'),
         min_confidence: num('0-1. Default 0.5.'),
         provenance: strs(
-          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated. Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
+          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated, test (this repository's test suites). Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
         ),
       },
       ['symbol'],
     ),
-    run: (db, a) =>
-      q.callees(db, mustLookup(db, a.symbol, 'symbol'), {
+    run: (db, a) => {
+      const id = mustLookup(db, a.symbol, 'symbol');
+      const options = {
         ...(asNumber(a.limit) !== undefined ? { limit: asNumber(a.limit)! } : {}),
         ...(asNumber(a.min_confidence) !== undefined ? { minConfidence: asNumber(a.min_confidence)! } : {}),
         ...(asStrings(a.provenance) ? { provenance: asStrings(a.provenance)! } : {}),
-      }),
+      };
+      return withRegistrations(db, q.callees(db, id, options), [id], options);
+    },
   },
   {
     name: 'path_between',
@@ -219,6 +222,27 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
     }),
   },
   ];
+}
+
+/**
+ * Attach what the given symbols register to an outgoing answer.
+ *
+ * Additive: the relation fields are untouched, so a consumer reading `items`
+ * sees exactly what it saw before. Bounded by the same limit as the relations.
+ */
+export function withRegistrations<T extends object>(
+  db: GraphDb,
+  result: T,
+  ids: readonly string[],
+  options: { limit?: number; minConfidence?: number },
+): T & q.Registrations {
+  return {
+    ...result,
+    ...q.registrationsBy(db, ids, {
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      ...(options.minConfidence !== undefined ? { minConfidence: options.minConfidence } : {}),
+    }),
+  };
 }
 
 export function toolsByName(tools: readonly ToolDef[]): Map<string, ToolDef> {
