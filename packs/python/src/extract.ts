@@ -38,6 +38,8 @@ class Context {
   containerScope: number | null = null;
   /** Module-level names this file assigns: see recordGlobalWrite. */
   readonly globalWrites = new Set<string>();
+  /** The subset written by a statement that states no type for the name. */
+  readonly untypedGlobalWrites = new Set<string>();
   anonymousCount = 0;
   #next = 0;
 
@@ -83,6 +85,10 @@ export function extractPython(input: ExtractInput): ExtractResult {
     const file = ctx.symbols[0]!;
     file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
   }
+  if (ctx.untypedGlobalWrites.size > 0) {
+    const file = ctx.symbols[0]!;
+    file.meta = { ...file.meta, untypedGlobalWrites: [...ctx.untypedGlobalWrites].sort() };
+  }
 
   return {
     scopes: ctx.scopes, symbols: ctx.symbols, bindings: ctx.bindings,
@@ -103,8 +109,12 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       visitImportFrom(node, ctx);
       break;
     case 'class_definition':
+      // `class x:` and `def x():` bind `x` in the scope they are written in,
+      // which at module level (or under `global x`) is the global.
+      recordGlobalName(ctx, fieldText(node, 'name'));
       return visitClass(node, ctx, input);
     case 'function_definition':
+      recordGlobalName(ctx, fieldText(node, 'name'));
       return visitFunction(node, ctx, input);
     case 'lambda':
       return visitLambda(node, ctx, input);
@@ -126,6 +136,18 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       if (left) recordGlobalWrite(ctx, left);
       break;
     }
+    case 'named_expression': {
+      // `if (store := make()):` binds `store` in the enclosing scope.
+      const name = field(node, 'name');
+      if (name) recordGlobalWrite(ctx, name);
+      break;
+    }
+    case 'as_pattern': {
+      // `with open() as f:`, `except E as e:` and `case P() as p:`.
+      const alias = field(node, 'alias');
+      if (alias) recordGlobalWrite(ctx, alias);
+      break;
+    }
     case 'if_statement':
       return visitIf(node, ctx, input);
     case 'global_statement':
@@ -145,12 +167,14 @@ function visitImport(node: Node, ctx: Context): void {
     if (child.type === 'dotted_name') {
       const full = child.text;
       const local = full.split('.')[0]!;
+      recordGlobalName(ctx, local);
       ctx.bindings.push({ scopeLocalId: scope, localName: local, targetQname: full, kind: 'import', sourceModule: full });
       ctx.imports.push({ specifier: full, scopeLocalId: scope, line: positionOf(child).lineStart, kind: 'import' });
     } else if (child.type === 'aliased_import') {
       const name = child.namedChildren.find((c) => c.type === 'dotted_name');
       const alias = fieldText(child, 'alias') ?? child.namedChildren.at(-1)?.text;
       if (name && alias) {
+        recordGlobalName(ctx, alias);
         ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: name.text, kind: 'import', sourceModule: name.text });
         ctx.imports.push({ specifier: name.text, scopeLocalId: scope, line: positionOf(child).lineStart, kind: 'import' });
       }
@@ -172,11 +196,13 @@ function visitImportFrom(node: Node, ctx: Context): void {
   for (const child of children.slice(1)) {
     if (child.type === 'dotted_name') {
       const name = child.text.split('.').pop()!;
+      recordGlobalName(ctx, name);
       ctx.bindings.push({ scopeLocalId: scope, localName: name, targetQname: name, kind: 'import', ...(module ? { sourceModule: module } : {}) });
     } else if (child.type === 'aliased_import') {
       const original = child.namedChildren.find((c) => c.type === 'dotted_name')?.text;
       const alias = fieldText(child, 'alias') ?? child.namedChildren.at(-1)?.text;
       if (original && alias) {
+        recordGlobalName(ctx, alias);
         ctx.bindings.push({
           scopeLocalId: scope, localName: alias,
           targetQname: original.split('.').pop()!, kind: 'import',
@@ -385,7 +411,6 @@ function visitAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const scope = ctx.scope;
   if (!left || scope === null) return;
-  recordGlobalWrite(ctx, left);
 
   // `doc = get_doc(...)`: the call is visited next and records that its result
   // becomes `doc`. What it returns is a question only the resolver can answer.
@@ -395,6 +420,9 @@ function visitAssignment(node: Node, ctx: Context): void {
   }
 
   const type = annotatedType(node) ?? constructedType(right);
+  // Typed only when the binding below states the type; anything else is a
+  // write whose value the resolver cannot read.
+  recordGlobalWrite(ctx, left, type !== null && left.type === 'identifier');
   if (!type) return;
 
   if (left.type === 'identifier') {
@@ -480,25 +508,43 @@ function isinstanceNarrowing(condition: Node | null): { name: string; type: stri
  * evidence about it; one assigned `make_store()` or `{}` is the repository's
  * own, and keeps the usual name rungs.
  */
-function recordGlobalWrite(ctx: Context, target: Node): void {
-  // `a, b = ...` and `[a, b] = ...` write each name they list.
-  if (['pattern_list', 'tuple_pattern', 'list_pattern'].includes(target.type)) {
+function recordGlobalWrite(ctx: Context, target: Node, typed = false): void {
+  // `a, b = ...`, `[a, *b] = ...` and `with f() as (a, b):` write each name
+  // they list.
+  if (DESTRUCTURING.includes(target.type)) {
     for (const child of target.namedChildren) if (child) recordGlobalWrite(ctx, child);
     return;
   }
-  if (target.type !== 'identifier') return;
-  const name = target.text;
+  if (target.type === 'identifier') recordGlobalName(ctx, target.text, typed);
+}
+
+const DESTRUCTURING = [
+  'pattern_list', 'tuple_pattern', 'list_pattern', 'list_splat_pattern',
+  'as_pattern_target', 'tuple', 'list', 'parenthesized_expression',
+];
+
+/**
+ * A write of `name`, if it is the module-level one. `typed` says the statement
+ * also bound a type for it; every other write is one whose value the resolver
+ * cannot read, and makes the global's type a matter of disagreement.
+ */
+function recordGlobalName(ctx: Context, name: string | null, typed = false): void {
+  if (!name) return;
+  const record = () => {
+    ctx.globalWrites.add(name);
+    if (!typed) ctx.untypedGlobalWrites.add(name);
+  };
   // The nearest function decides, never an outer one: a nested function's
   // assignment is its own local whatever its parent declared global.
   let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
   while (scope) {
     const id = scope.localId;
     if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) {
-      ctx.globalWrites.add(name);
+      record();
       return;
     }
     if (scope.kind !== 'block') {
-      if (scope.kind === 'file') ctx.globalWrites.add(name);
+      if (scope.kind === 'file') record();
       return;
     }
     scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);

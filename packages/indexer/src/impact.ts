@@ -61,8 +61,10 @@ export function resolutionShape(result: ExtractResult, ids: ReadonlyMap<Extracte
   // Whether a global is assigned anywhere decides whether readers in other
   // files abstain on it, so the set of globals this file writes is part of the
   // environment too, whatever the right-hand sides are.
+  // Which of them are written untyped decides whether the global is typed.
   const writes = file?.meta?.globalWrites ?? [];
-  return { symbols, module, environment: fileContentHash(JSON.stringify([evidence.get(null) ?? [], globals, result.imports.map(({specifier,kind}) => [specifier,kind]), ...(Array.isArray(writes) && writes.length > 0 ? [writes] : [])])) };
+  const untyped = file?.meta?.untypedGlobalWrites ?? [];
+  return { symbols, module, environment: fileContentHash(JSON.stringify([evidence.get(null) ?? [], globals, result.imports.map(({specifier,kind}) => [specifier,kind]), ...(Array.isArray(writes) && writes.length > 0 ? [writes] : []), ...(Array.isArray(untyped) && untyped.length > 0 ? [untyped] : [])])) };
 }
 
 export class Impact {

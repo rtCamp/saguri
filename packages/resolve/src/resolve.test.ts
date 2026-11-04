@@ -1783,6 +1783,107 @@ def flush():
     expect(JSON.parse(memberRef(db, 'save', 'store')!.meta).runtime).toBeUndefined();
   });
 
+  test('a Python global bound by any module-level binding form keeps the name rungs', async () => {
+    const { db } = await build({
+      'app.py': `import store_mod
+from m import thing as aliased
+if (walrus := make()): pass
+with open() as handle: pass
+try: pass
+except E as err: pass
+head, *rest = items
+def fn(): pass
+class Klass: pass
+
+class Store:
+    def save(self): pass
+
+def flush():
+    global store_mod, aliased, walrus, handle, err, rest, fn, Klass
+    store_mod.save()
+    aliased.save()
+    walrus.save()
+    handle.save()
+    err.save()
+    rest.save()
+    fn.save()
+    Klass.save()
+`,
+    });
+    for (const receiver of ['store_mod', 'aliased', 'walrus', 'handle', 'err', 'rest', 'fn', 'Klass']) {
+      expect(JSON.parse(memberRef(db, 'save', receiver)!.meta).runtime).toBeUndefined();
+    }
+  });
+
+  test('a PHP global written only by an increment keeps the name rungs', async () => {
+    const { db } = await build({
+      'src/Query.php': `<?php class Query { public function boot() {} }`,
+      'counter.php': `<?php $count++;`,
+      'src/go.php': `<?php function go() { global $count; $count->boot(); }`,
+    });
+    expect(JSON.parse(memberRef(db, 'boot', '$count')!.meta).runtime).toBeUndefined();
+  });
+
+  test('an indexed or property loop target does not write the variables it reads', async () => {
+    const { db } = await build({
+      'src/Query.php': `<?php class Query { public function prepare() {} }`,
+      'boot.php': `<?php
+[ $a[ $i ], $b ] = pair();
+foreach ( $xs as $arr[ $k ] ) {}
+foreach ( $xs as $o->p ) {}
+function seed() { [ $GLOBALS['x'] ] = one(); }
+`,
+      'src/go.php': `<?php function go() { global $a, $i, $arr, $k, $o, $x; $a->prepare(); $i->prepare(); $arr->prepare(); $k->prepare(); $o->prepare(); $x->prepare(); }`,
+    });
+    for (const receiver of ['$a', '$i', '$arr', '$k', '$o']) {
+      expect(JSON.parse(memberRef(db, 'prepare', receiver)!.meta).runtime).toBe(receiver);
+    }
+    expect(JSON.parse(memberRef(db, 'prepare', '$x')!.meta).runtime).toBeUndefined();
+  });
+
+  test('an untyped write disagrees with a typed one', async () => {
+    // `make()` may return anything: the global is not typed `Plug` on the
+    // strength of the one statement that says so.
+    const { db } = await build({
+      'src/Plug.php': `<?php class Plug { public function boot() {} }`,
+      'src/Other.php': `<?php class Other { public function boot() {} }`,
+      'a.php': `<?php function init() { global $plug; $plug = make(); }`,
+      'b.php': `<?php $plug = new Plug();`,
+      'src/go.php': `<?php function go() { global $plug; $plug->boot(); }`,
+      'app.py': `class Store:
+    def save(self): pass
+
+class Other:
+    def save(self): pass
+
+store = Store()
+
+def init():
+    global store
+    store = make()
+
+def flush():
+    global store
+    store.save()
+`,
+    });
+    const php = memberRef(db, 'boot', '$plug');
+    expect(php?.confidence).toBe(0.25);
+    expect(JSON.parse(php!.meta).runtime).toBeUndefined();
+    expect(memberRef(db, 'save', 'store')?.confidence).toBe(0.25);
+  });
+
+  test('a global declaration is not a write, and does not untype the global', async () => {
+    const { db } = await build({
+      'src/Plug.php': `<?php class Plug { public function boot() {} }`,
+      'src/Other.php': `<?php class Other { public function boot() {} }`,
+      'plugin.php': `<?php $plug = new Plug();`,
+      'src/read.php': `<?php function read() { global $plug; return $plug; }`,
+      'src/go.php': `<?php function go() { global $plug; $plug->boot(); }`,
+    });
+    expect(edge(db, 'go', 'Plug::boot')?.confidence).toBe(0.9);
+  });
+
   test('an untyped parameter still takes the same-file rung', async () => {
     // The narrower rule is deliberate: a parameter is usually the caller's
     // own kind of object, and refusing the name rungs for every untyped

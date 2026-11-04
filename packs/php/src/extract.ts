@@ -60,6 +60,8 @@ class Context {
   assignTo: { off: number; name: string } | null = null;
   /** Global variables this file assigns: see recordGlobalWrite. */
   readonly globalWrites = new Set<string>();
+  /** The subset written by a statement that states no type for the name. */
+  readonly untypedGlobalWrites = new Set<string>();
 
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
@@ -166,6 +168,10 @@ export function extractPhp(input: ExtractInput): ExtractResult {
     const file = ctx.symbols[0]!;
     file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
   }
+  if (ctx.untypedGlobalWrites.size > 0) {
+    const file = ctx.symbols[0]!;
+    file.meta = { ...file.meta, untypedGlobalWrites: [...ctx.untypedGlobalWrites].sort() };
+  }
   for(const ref of ctx.refs)if(ref.name === 'spl_autoload_register')ref.meta={...ref.meta,class_loading:{classification:'partial_runtime',unresolved:true,callback:ref.meta?.args,candidates:[]}};
 
   return {
@@ -232,8 +238,8 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       // At file level the loop variables are globals like any other, and the
       // loop is what writes them: `foreach ( $plugins as $plugin )`.
       for (const child of node.namedChildren.slice(1)) {
-        if (!child || !['variable_name', 'pair', 'by_ref', 'list_literal'].includes(child.type)) continue;
-        for (const name of variablesIn(child)) recordGlobalWrite(name, ctx);
+        if (!child || !FOREACH_TARGETS.includes(child.type)) continue;
+        for (const target of writtenTargets(child)) recordGlobalWrite(target, ctx);
       }
       break;
     case 'reference_assignment_expression':
@@ -241,6 +247,12 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       // `$plug =& $this` and `$log .= ...` state no type, but they do write.
       const left = field(node, 'left');
       if (left) recordGlobalWrite(left, ctx);
+      break;
+    }
+    case 'update_expression': {
+      // `$i++` and `--$i` write too.
+      const argument = field(node, 'argument');
+      if (argument) recordGlobalWrite(argument, ctx);
       break;
     }
     case 'if_statement':
@@ -633,11 +645,6 @@ function bindAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const right = field(node, 'right');
   if (!left || !right) return;
-  // `$GLOBALS['plug'] = ...` counts as a write of `$plug`, but states no type
-  // for it: a binding named `$plug` in this scope would merge with the local
-  // of that name, which is a different variable. Its element binding below is
-  // what types `$GLOBALS['plug']->boot()` in the same scope, as before.
-  recordGlobalWrite(left, ctx);
 
   // `$x = something()`: the call is visited next, and records that its result
   // becomes `$x`. What it returns is a question only the resolver can answer.
@@ -646,6 +653,12 @@ function bindAssignment(node: Node, ctx: Context): void {
   }
 
   const type = newlyCreatedType(right);
+  // `$GLOBALS['plug'] = ...` counts as a write of `$plug`, but states no type
+  // for it: a binding named `$plug` in this scope would merge with the local
+  // of that name, which is a different variable. Its element binding below is
+  // what types `$GLOBALS['plug']->boot()` in the same scope, as before. Only a
+  // plain `$x = new Foo()` binds a type the resolver reads for the global.
+  recordGlobalWrite(left, ctx, type !== null && left.type === 'variable_name');
   if (!type) return;
 
   if (left.text.includes('[') && ctx.scope !== null) {
@@ -775,19 +788,23 @@ function receiverName(node: Node): string | null {
  * it; one assigned `Plug::instance()` or `$this` is the repository's own, and
  * keeps the usual name rungs.
  */
-function recordGlobalWrite(left: Node, ctx: Context): void {
+function recordGlobalWrite(left: Node, ctx: Context, typed = false): void {
+  const record = (name: string) => {
+    ctx.globalWrites.add(name);
+    if (!typed) ctx.untypedGlobalWrites.add(name);
+  };
   const viaGlobals = globalKey(left.text);
   if (viaGlobals) {
-    ctx.globalWrites.add(viaGlobals);
+    record(viaGlobals);
     return;
   }
   // `[$a, $b] = ...` and `list($a, $b) = ...` write each name they list.
   if (left.type === 'list_literal' || left.type === 'array_creation_expression') {
-    for (const child of variablesIn(left)) recordGlobalWrite(child, ctx);
+    for (const child of writtenTargets(left)) recordGlobalWrite(child, ctx);
     return;
   }
   if (left.type !== 'variable_name') return;
-  if (readsGlobal(ctx, left.text)) ctx.globalWrites.add(left.text);
+  if (readsGlobal(ctx, left.text)) record(left.text);
 }
 
 /**
@@ -798,10 +815,40 @@ function recordGlobalWrite(left: Node, ctx: Context): void {
  * nested function does not inherit its parent's `global` declarations, so its
  * `$db` parameter is a local whatever the enclosing function said.
  */
-/** Every `$name` written inside a destructuring target or a loop header. */
-function variablesIn(node: Node): Node[] {
-  if (node.type === 'variable_name') return [node];
-  return node.namedChildren.flatMap((child) => (child ? variablesIn(child) : []));
+/** What a `foreach` header can write: its value, or its key and value. */
+const FOREACH_TARGETS = ['variable_name', 'pair', 'by_ref', 'list_literal', 'array_creation_expression', 'subscript_expression'];
+
+/**
+ * The variables a destructuring target or a loop header writes.
+ *
+ * Only whole variables: `[$a[$i], $o->p] = ...` writes an element and a
+ * property, and `$a`, `$i` and `$o` are only read. `$GLOBALS['x']` comes back
+ * as itself, for recordGlobalWrite to read as `$x`. A key inside a destructuring
+ * list (`['k' => $v]`, `[$k => $v]`) is read; a `foreach` key is written.
+ */
+function writtenTargets(node: Node): Node[] {
+  switch (node.type) {
+    case 'variable_name':
+      return [node];
+    case 'subscript_expression':
+      return globalKey(node.text) ? [node] : [];
+    case 'by_ref':
+    case 'pair':
+      return node.namedChildren.flatMap((child) => (child ? writtenTargets(child) : []));
+    case 'array_element_initializer': {
+      // `[$k => $v]` in array syntax: the value side is the target.
+      const value = node.namedChildren.at(-1);
+      return value ? writtenTargets(value) : [];
+    }
+    case 'list_literal':
+    case 'array_creation_expression':
+      // The grammar flattens `list('k' => $v)` into siblings, so a key is the
+      // named child a `=>` follows.
+      return node.children.flatMap((child, i) =>
+        !child?.isNamed || node.children[i + 1]?.type === '=>' ? [] : writtenTargets(child));
+    default:
+      return [];
+  }
 }
 
 function atGlobalLevel(ctx: Context): boolean {

@@ -531,3 +531,40 @@ function go($start) {
     expect(ref?.meta?.assigns).toBe('$value');
   });
 });
+
+describe('global writes', () => {
+  const writes = (r: ExtractResult, key = 'globalWrites') =>
+    (r.symbols.find((s) => s.kind === 'file')?.meta?.[key] ?? []) as string[];
+
+  test('a destructuring or loop target writes whole variables, not the ones it indexes', () => {
+    const r = run(`<?php
+[$a[$i], $b, 'k' => $c, $key => $d, [$e]] = f();
+list($m, list($n)) = g();
+foreach ($xs as $arr[$k]) {}
+foreach ($xs as $o->p) {}
+foreach ($xs as $fk => [$fv]) {}
+`);
+    expect(writes(r)).toEqual(['$b', '$c', '$d', '$e', '$fk', '$fv', '$m', '$n']);
+  });
+
+  test('a $GLOBALS element in a destructuring target writes that global', () => {
+    const r = run(`<?php function f() { [$GLOBALS['x'], $local] = g(); }`);
+    expect(writes(r)).toEqual(['$x']);
+  });
+
+  test('an increment or decrement writes', () => {
+    const r = run(`<?php $i++; --$j; function f() { global $k; $k++; $local--; }`);
+    expect(writes(r)).toEqual(['$i', '$j', '$k']);
+  });
+
+  test('only a plain `new` assignment is a typed write', () => {
+    const r = run(`<?php
+$typed = new Plug();
+$made = make();
+$GLOBALS['viaGlobals'] = new Plug();
+$count .= 'x';
+`);
+    expect(writes(r)).toEqual(['$count', '$made', '$typed', '$viaGlobals']);
+    expect(writes(r, 'untypedGlobalWrites')).toEqual(['$count', '$made', '$viaGlobals']);
+  });
+});

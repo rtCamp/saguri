@@ -758,7 +758,11 @@ const NAME_FALLBACK_ALLOWED = `(
  * class, so `new Plug` under a `use` and `new \App\Plug` agree; a type the index
  * does not hold still counts as a statement, so `new Known` here and `new
  * Vendor` there disagree rather than electing `Known`. Two different classes
- * and the global stays untyped, which is the same rule a local gets.
+ * and the global stays untyped, which is the same rule a local gets. A write
+ * that states no type (`make()`, `$this`, a loop variable) is a statement too,
+ * and one this cannot read: the packs list those names separately, and any one
+ * of them leaves the global untyped. A `global $x;` declaration writes nothing
+ * and is no such statement.
  *
  * A row exists for every global the repository *assigns*, typed or not: the
  * packs list each file's global writes (any right-hand side) on its file
@@ -770,21 +774,27 @@ function typeGlobals(raw: Raw): void {
   raw.exec(`
     CREATE TEMP TABLE _globaltype AS
     WITH facts AS (
-      SELECT sc.file_id AS file_id, b.local_name AS name, b.target_qname AS type, b.target_symbol AS sym
+      SELECT sc.file_id AS file_id, b.local_name AS name, b.target_qname AS type, b.target_symbol AS sym,
+             0 AS unknown
         FROM bindings b
         JOIN scopes sc ON sc.id = b.scope_id
        WHERE b.target_qname IS NOT NULL
          AND (b.kind = 'global' OR (b.kind = 'assign' AND sc.kind IN ('file', 'namespace')))
        UNION ALL
-      SELECT s.file_id, w.value, NULL, NULL
+      SELECT s.file_id, w.value, NULL, NULL, 0
         FROM symbols s, json_each(s.meta, '$.globalWrites') w
        WHERE s.kind = 'file' AND json_type(s.meta, '$.globalWrites') = 'array'
+       UNION ALL
+      SELECT s.file_id, w.value, NULL, NULL, 1
+        FROM symbols s, json_each(s.meta, '$.untypedGlobalWrites') w
+       WHERE s.kind = 'file' AND json_type(s.meta, '$.untypedGlobalWrites') = 'array'
     ),
     keyed AS (
       SELECT fg.grp AS grp,
              CASE WHEN fg.is_module = 1 THEN f.file_id END AS home,
              f.name AS name, f.sym AS sym,
-             CASE WHEN f.type IS NOT NULL THEN COALESCE(f.sym, 'unindexed:' || f.type) END AS k
+             CASE WHEN f.type IS NOT NULL THEN COALESCE(f.sym, 'unindexed:' || f.type)
+                  WHEN f.unknown = 1 THEN 'unknown' END AS k
         FROM facts f
         JOIN _filegrp fg ON fg.file_id = f.file_id
     )
