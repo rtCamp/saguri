@@ -649,16 +649,40 @@ function go($start) {
     expect(ref?.meta?.argc).toBe(2);
     expect(ref?.meta?.assigns).toBe('$value');
   });
-  test('a string with an escape sequence is not read as a literal', () => {
+  test('a string with an escape sequence is read as its decoded value', () => {
     // Joining only the plain text of "cleanup\x5fjob" would invent `cleanupjob`.
     const r = run(`<?php
 class Cron { const HOOK = "cleanup\\x5fjob"; const OK = 'cleanup_job'; }
 add_action("cleanup\\x5fjob", 'h');
 `);
     const consts = r.symbols.filter((s) => s.kind === 'constant');
-    expect(consts.find((s) => s.name === 'HOOK')?.meta?.value).toBeUndefined();
+    expect(consts.find((s) => s.name === 'HOOK')?.meta?.value).toBe('cleanup_job');
     expect(consts.find((s) => s.name === 'OK')?.meta?.value).toBe('cleanup_job');
     const call = r.refs.find((x) => x.name === 'add_action');
-    expect((call?.meta?.args as {kind: string}[] | undefined)?.[0]?.kind).not.toBe('string');
+    expect((call?.meta?.args as unknown[] | undefined)?.[0]).toEqual({ kind: 'string', value: 'cleanup_job' });
+  });
+
+  test('escapes decode by quote style and stay literals, never a bogus prefix pattern', () => {
+    // tree-sitter emits escape nodes for `\\` and `\'` even in single quotes.
+    const r = run(`<?php
+add_action('App\\\\Hooks::boot', 'h');
+add_action('my\\'hook', 'h');
+add_action('a\\nb', 'h');
+add_action("c\\x5fd\\n\\\\e\\$f\\u{41}\\101\\q", 'h');
+add_action('\\'lead', 'h');
+add_action("bin\\xffary", 'h');
+add_action("pre\\x5f{$x}_post", 'h');
+`);
+    const first = r.refs.filter((x) => x.name === 'add_action').map((x) => (x.meta?.args as unknown[])[0]);
+    expect(first[0]).toEqual({ kind: 'string', value: 'App\\Hooks::boot' });
+    expect(first[1]).toEqual({ kind: 'string', value: "my'hook" });
+    // Single quotes leave `\n` alone.
+    expect(first[2]).toEqual({ kind: 'string', value: 'a\\nb' });
+    expect(first[3]).toEqual({ kind: 'string', value: 'c_d\n\\e$fAA\\q' });
+    expect(first[4]).toEqual({ kind: 'string', value: "'lead" });
+    // A raw byte is not text: no literal, and the escape is a wildcard, not dropped.
+    expect(first[5]).toEqual({ kind: 'pattern', prefix: 'bin', segments: ['bin', '*', 'ary'], raw: '"bin\\xffary"' });
+    expect((first[6] as { prefix: string }).prefix).toBe('pre_');
+    expect((first[6] as { segments: string[] }).segments.join('')).toBe('pre_*_post');
   });
 });

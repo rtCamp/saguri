@@ -1155,7 +1155,7 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
       // one would invent a hook and attach handlers to it. Emit a pattern with
       // the static prefix instead, which is what M3 matches concrete fires on.
       const pattern = interpolatedPrefix(inner);
-      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: inner.namedChildren.map((part) => LITERAL_PARTS.includes(part.type) ? part.text : '*'), raw: inner.text.slice(0, 120) };
+      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: stringSegments(inner), raw: inner.text.slice(0, 120) };
       if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
       if (inner.type === 'array_creation_expression') {
         // `[$this, 'method']` — the common WordPress callback shape.
@@ -1264,6 +1264,40 @@ function importedName(ctx: Context, match: (binding: ExtractedBinding) => boolea
 
 const LITERAL_PARTS = ['string_content', 'escape_sequence'];
 
+/** PHP's double-quoted escapes, as one alternation so each match is one escape. */
+const DOUBLE_QUOTED_ESCAPE = /\\(?:u\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|([nrtvef\\$"]))/g;
+const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', v: '\v', e: '\x1b', f: '\f', '\\': '\\', $: '$', '"': '"' };
+
+/**
+ * The value of one literal part of a string, decoded the way PHP decodes it,
+ * or null when it cannot be stated as text.
+ *
+ * Single quotes unescape only `\\` and `\'`; double quotes have the usual set,
+ * and anything unrecognised (`\q`, `\'`) stays as written. An octal or hex
+ * escape above 0x7F is a raw byte, not a character, so it declines rather than
+ * invent one.
+ */
+function literalPart(part: Node, single: boolean): string | null {
+  if (part.type !== 'escape_sequence') return part.text;
+  if (single) return part.text.replace(/\\([\\'])/g, '$1');
+  let ok = true;
+  const value = part.text.replace(DOUBLE_QUOTED_ESCAPE, (whole, unicode?: string, hex?: string, octal?: string, simple?: string) => {
+    if (simple !== undefined) return SIMPLE_ESCAPES[simple]!;
+    if (unicode !== undefined) {
+      const code = parseInt(unicode, 16);
+      if (code > 0x10ffff) { ok = false; return whole; }
+      return String.fromCodePoint(code);
+    }
+    const byte = hex !== undefined ? parseInt(hex, 16) : parseInt(octal!, 8) & 0xff;
+    if (byte > 0x7f) { ok = false; return whole; }
+    return String.fromCharCode(byte);
+  });
+  return ok ? value : null;
+}
+
+/** Whether a string node is single-quoted (`'a'`, `b'a'`): only `\\` and `\'` escape. */
+const singleQuoted = (node: Node) => /^[bB]?'/.test(node.text);
+
 /** The full value of a string, or null if any part of it is interpolated. */
 function stringLiteral(node: Node): string | null {
   if (node.type !== 'string' && node.type !== 'encapsed_string') return null;
@@ -1271,25 +1305,43 @@ function stringLiteral(node: Node): string | null {
   // Any child that is not literal text means the value is not known statically.
   if (node.namedChildren.some((c) => !LITERAL_PARTS.includes(c.type))) return null;
 
-  // An escape (`\x5f`, `\'`) is not its source text, and dropping it would
-  // invent a different name; decline rather than guess.
-  if (node.namedChildren.some((c) => c.type === 'escape_sequence')) return null;
-
-  const parts = node.namedChildren.filter((c) => c.type === 'string_content');
-  if (parts.length > 0) return parts.map((p) => p.text).join('');
+  // An escape (`\x5f`, `\'`) is not its source text: decode it, since joining
+  // only the plain text would invent a different name.
+  if (node.namedChildren.length > 0) {
+    const single = singleQuoted(node);
+    let value = '';
+    for (const part of node.namedChildren) {
+      const decoded = literalPart(part, single);
+      if (decoded === null) return null;
+      value += decoded;
+    }
+    return value;
+  }
 
   // No content node: either an empty string, or something unrecognised.
   return /^(''|"")$/.test(node.text) ? '' : null;
+}
+
+/** Each part of a string that is not a literal: its decoded text, or `*` for
+ *  an interpolation or an escape that has no textual value. */
+function stringSegments(node: Node): string[] {
+  const single = singleQuoted(node);
+  return node.namedChildren.map((part) => (LITERAL_PARTS.includes(part.type) ? literalPart(part, single) : null) ?? '*');
 }
 
 /** The static prefix of an interpolated string, e.g. `save_post_` from
  *  `"save_post_{$type}"`. Null when the node is not an interpolated string. */
 function interpolatedPrefix(node: Node): string | null {
   if (node.type !== 'string' && node.type !== 'encapsed_string') return null;
-  const first = node.namedChildren[0];
-  if (!first) return null;
-  if (!LITERAL_PARTS.includes(first.type)) return '';
-  return first.text;
+  if (node.namedChildren.length === 0) return null;
+  const single = singleQuoted(node);
+  let prefix = '';
+  for (const part of node.namedChildren) {
+    const decoded = LITERAL_PARTS.includes(part.type) ? literalPart(part, single) : null;
+    if (decoded === null) break;
+    prefix += decoded;
+  }
+  return prefix;
 }
 
 function docOf(node: Node, input: ExtractInput): { doc: string } | Record<string, never> {
