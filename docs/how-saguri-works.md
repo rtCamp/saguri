@@ -158,7 +158,7 @@ Resolution links every reference to the symbol it means, using the strongest evi
 | 1.00 | Qualified in source: `\Foo\bar()` |
 | 0.95 | A binding in the enclosing scope chain: `use`, `import`, parameter type, `self`. The import resolves to the file it names |
 | 0.92 | A declaration in the enclosing scope chain |
-| 0.90 | A receiver with a stated type: type hint, `@param`, `new`, property type, `@var`, `instanceof` guard, typed global |
+| 0.90 | A receiver with a stated type: type hint, `@param`, `new`, property type, `@var`, `instanceof` guard, typed global (read through `global $x` or `$GLOBALS['x']`) |
 | 0.89 | A receiver that is a call, typed by its return type |
 | 0.88 / 0.86 | A member inherited from an ancestor |
 | 0.87 | A receiver that names a class outright (`Foo::bar()`) |
@@ -166,7 +166,7 @@ Resolution links every reference to the symbol it means, using the strongest evi
 | 0.60 / 0.45 | Globally unique name (right kind / any kind) |
 | 0.25 | Ambiguous: best candidate plus the full list in meta. Not treated as an answer |
 
-**It abstains when a guess would be wrong.** Bare function and type names in ES modules and Python modules do not become trusted cross-module links without import evidence. An import of another package is recorded as external. A receiver whose stated type lacks the member, a call on a runtime global (`Math`, `$`, `_`), a language builtin (`substr`, `len`) and a cross-language name match all stay unresolved instead of being guessed.
+**It abstains when a guess would be wrong.** Bare function and type names in ES modules and Python modules do not become trusted cross-module links without import evidence. An import of another package is recorded as external. A receiver whose stated type lacks the member, a call on a runtime global (`Math`, `$`, `_`), a call on a global variable the repository never assigns (`global $db; $db->query()`, `$GLOBALS['db']->query()` or a PHP `$db->query()` at file level, with no write to `$db` anywhere; any assignment, reference assignment, destructuring or loop variable counts as a write), a language builtin (`substr`, `len`) and a cross-language name match all stay unresolved instead of being guessed. A global is typed when every statement in the repository names one class for it: a `new` assigned in a function that declares it `global`, or at the top level of a file. A write through `$GLOBALS['x']` counts as an assignment but types only `$GLOBALS['x']` in the scope that wrote it. Script files share one global namespace per language group; a module's globals (a Python `global`) are its own top level. A global the repository assigns without a readable type (a factory call, `$this`, two classes that disagree) keeps the name rungs, as do untyped parameters and locals: refusing those for every untyped receiver loses more correct edges than it removes.
 
 **Tie-breaks and inference.** Argument count only breaks ties inside an ambiguous rung. Typed rungs run to a fixpoint (up to 4 rounds) so a fluent chain resolves one link per round. Inferred types live in a temp table and never in `bindings`, so inference does not persist history-dependent binding state. A name assigned two different types in one scope is treated as untyped.
 

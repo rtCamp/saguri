@@ -178,3 +178,52 @@ i(**kw)
     expect(argc('i')).toBeUndefined();
   });
 });
+
+describe('global writes', () => {
+  const writes = (r: ExtractResult, key = 'globalWrites') =>
+    (r.symbols.find((s) => s.kind === 'file')?.meta?.[key] ?? []) as string[];
+
+  test('every module-level binding form writes the name', () => {
+    const r = run(`
+import os.path, sys as system
+from m import x as alias, plain
+if (walrus := make()): pass
+with open() as handle, g() as (left, right): pass
+try: pass
+except E as err: pass
+head, *rest = items
+[*spread] = items
+def fn(): pass
+class Klass: pass
+del gone
+`);
+    expect(writes(r)).toEqual([
+      'Klass', 'alias', 'err', 'fn', 'handle', 'head', 'left', 'os', 'plain', 'rest', 'right',
+      'spread', 'system', 'walrus',
+    ]);
+  });
+
+  test('inside a function only names it declares global', () => {
+    const r = run(`
+def init():
+    global store, helper
+    with open() as store: pass
+    def helper(): pass
+    if (local := 1): pass
+    class Local: pass
+`);
+    // `init` itself is a module-level `def`.
+    expect(writes(r)).toEqual(['helper', 'init', 'store']);
+  });
+
+  test('only a stated type makes a typed write', () => {
+    const r = run(`
+typed = Store()
+annotated: Store = make()
+made = make()
+counter += 1
+`);
+    expect(writes(r)).toEqual(['annotated', 'counter', 'made', 'typed']);
+    expect(writes(r, 'untypedGlobalWrites')).toEqual(['counter', 'made']);
+  });
+});
