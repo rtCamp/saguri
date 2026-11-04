@@ -75,7 +75,8 @@ export function indexingClassifier(packRules: readonly ProvenanceRule[] = []): (
 
 /** `*` within a segment, `**` across them -- the same shape fileReaders use. */
 function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  // `?` is a literal, never a regex quantifier.
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
   const body = escaped
     .replace(/\*\*\//g, '\u0000')
     .replace(/\*\*/g, '\u0001')
