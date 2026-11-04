@@ -115,8 +115,10 @@ function textResult(result:any, body:boolean):string {
     text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
   }
   const registrations=registrationText(result);
-  if(registrations)text=text?text+'\n'+registrations:registrations;
-  if(result.error)text+='\n'+result.error;
+  if(registrations)text=text?text+'
+'+registrations:registrations;
+  if(result.error)text=text?text+'
+'+result.error:result.error;
   if(result.truncated)text+=`\n+more, cursor=${result.cursor??'narrow-query'}`;
   return text;
 }
