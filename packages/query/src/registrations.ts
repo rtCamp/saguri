@@ -95,10 +95,13 @@ export function registrationsBy(db: GraphDb, ids: readonly string[], options: { 
       }
       for (const record of records) {
         const candidate = typeof record?.target_id === 'string' ? record.target_id : null;
-        // Removals never get a dispatch edge; their target is as sure as the removal itself.
-        const callbackConfidence = candidate
-          ? row.role === 'removes' ? row.confidence : (dispatch.get(row.hookId, candidate) as { c: number | null } | undefined)?.c ?? null
-          : null;
+        // Prefer the confidence recorded on the registration itself: the
+        // dispatch edge merges every site that wires the same callback, and a
+        // removal has none. Indexes built before it was recorded fall back to
+        // the dispatch edge, and a removal without it stays unconfirmed.
+        const recorded = typeof record?.target_confidence === 'number' ? record.target_confidence : null;
+        const callbackConfidence = !candidate ? null : recorded ?? (row.role === 'removes' ? null
+          : (dispatch.get(row.hookId, candidate) as { c: number | null } | undefined)?.c ?? null);
         const confident = candidate !== null && callbackConfidence !== null && callbackConfidence >= minConfidence;
         const target = confident ? candidate : null;
         const found = target ? callback.get(target) as { qname: string; path: string; line: number } | undefined : undefined;

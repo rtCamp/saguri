@@ -195,3 +195,52 @@ test('registrations never stop a cursor from advancing through the relations', (
     assert.deepEqual(seen, ['id0', 'id1', 'id2'], json ? 'json' : 'text');
   }
 });
+
+test('callback confidence is per registration, for removals and for a hook shared with a certain registration', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sgr-registrations-'));
+  dirs.push(root);
+  writeFileSync(join(root, 'a.php'), `<?php
+class First { public function handle() {} }
+class Second { public function handle() {} }
+function sure() { add_action('init', ['First', 'handle']); add_action('init', ['Second', 'handle']); }
+function wire($obj) { add_action('init', [$obj, 'handle']); }
+function unwire($obj) { remove_action('init', [$obj, 'handle']); }`);
+  const db = GraphDb.open({ path: ':memory:', root });
+  try {
+    const registry = buildRegistry();
+    await index({ root, db, registry });
+    resolve({ db });
+    for (const pack of registry.packs()) for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+    const refs = toolsByName(buildCommands(registry)).get('refs')!;
+    const registrations = (symbol: string) => (refs.run(db, { symbol, callees: true }) as any).registrations;
+    for (const certain of registrations('sure')) {
+      assert.ok(certain.callbackConfidence >= 0.5, `sure: ${certain.callbackConfidence}`);
+      assert.match(certain.callbackQname, /^(First|Second)::handle$/);
+      assert.equal(certain.resolution, 'local');
+    }
+    for (const symbol of ['wire', 'unwire']) {
+      const [guess] = registrations(symbol);
+      assert.equal(guess.role, symbol === 'wire' ? 'listens' : 'removes');
+      assert.ok(guess.callbackConfidence < 0.5, `${symbol}: ${guess.callbackConfidence}`);
+      assert.equal(guess.callbackId, null);
+      assert.equal(guess.resolution, 'ambiguous');
+    }
+  } finally { db.close(); }
+});
+
+test('a relation that fits without registrations still fits with them, at every size', () => {
+  const registration = { registeredBy: 'owner', registeredByQname: 'Assets::register_hooks', role: 'listens', hook: 'init', hookId: 'hook0', hookKind: 'action',
+    framework: 'x', pattern: false, callback: '$this::boot', callbackId: 'cb0', callbackQname: 'Assets::boot', callbackConfidence: 1, callbackPath: 'a.php',
+    callbackLine: 3, priority: 10, resolution: 'local', external: false, confidence: 1, path: 'a.php', line: 5 };
+  for (const json of [true, false]) {
+    for (let length = 1; length <= 400; length += 3) {
+      const path = 'p'.repeat(length);
+      const items = [0, 1].map((i) => ({ id: `id${i}`, qname: `helper_${i}`, kind: 'method', path, line: i, type: 'calls', confidence: 1, provenance: 'first_party',
+        callSites: Array.from({ length: 5 }, (_, line) => ({ path, line, col: 0 })) }));
+      const shown = (value: any) => { const text = formatResult(value, { json, budget: 400 }).text; return json ? JSON.parse(text).items?.length ?? 0 : (text.match(/id=id\d/g) ?? []).length; };
+      const baseline = shown({ items, truncated: false, total: 2 });
+      if (!baseline) continue;
+      assert.ok(shown({ items, truncated: false, total: 2, registrations: [registration], registrationsTotal: 1, registrationsTruncated: false }) >= 1, `${json ? 'json' : 'text'} path length ${length}`);
+    }
+  }
+});

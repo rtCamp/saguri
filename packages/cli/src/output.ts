@@ -176,7 +176,9 @@ function fitRegistrations(value:any,options:{json:boolean;compact?:boolean;body?
   let kept=all.length;
   const page=(count:number)=>count===all.length?value:{...value,registrations:all.slice(0,count),registrationsTruncated:true};
   while(kept>0&&(size(all.slice(0,kept))>cap/2||!fits(page(kept))))kept--;
-  return page(kept);
+  if(fits(page(kept)))return page(kept);
+  // Even empty fields would push the first relation out: answer as before.
+  const {registrations:_r,registrationsTotal:_t,registrationsTruncated:_c,...rest}=value;return rest;
 }
 
 function nestedPage(item:any, positions:Record<string,number>, cap:number) {
