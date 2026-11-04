@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync,rmSync } from 'node:fs';
+import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GraphDb,entityId } from '@saguri/core';
@@ -59,7 +59,50 @@ test('hook CLI text and JSON show the same resolved handlers',()=>{
       assert.equal(child.status,0,child.stderr);return child.stdout;
     };
     const structured=JSON.parse(run(true));const text=run(false);
-    assert.equal(structured.items[0].handlers.length,1);
+    assert.equal(structured.items[0].handlers.length,1);assert.equal(structured.error,undefined);
     for(const handler of structured.items[0].handlers)assert.ok(text.includes(`${handler.path}:${handler.line} ${handler.qname}`));
   }finally{db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('hook with no match says so and counts unresolved dynamic registrations',()=>{
+  const root=mkdtempSync(join(tmpdir(),'saguri-hook-missing-'));
+  const db=GraphDb.open({root});
+  try{
+    db.db.run("INSERT INTO files(id,path,lang,content_hash,size,indexed_at) VALUES(1,'plugin.php','php','h',0,0)");
+    for(const [id,line] of [[1,12],[2,40]] as const)db.db.run("INSERT INTO refs(id,file_id,scope_id,name,receiver,role,line,col,off,meta) VALUES(?,1,NULL,'register','x','call',?,0,?,?)",[id,line,line,JSON.stringify({dynamic_hook:{unresolved:true,role:'listens',candidates:[]}})]);
+    const run=(name:string,json:boolean)=>{
+      const child=spawnSync(process.execPath,['packages/cli/src/bin.ts','hook',name,'--repo',root,...(json?['--json']:[])],{encoding:'utf8'});
+      assert.equal(child.status,0,child.stderr);return child.stdout;
+    };
+    const text=run('missing_hook',false);
+    assert.match(text,/^no hook named "missing_hook"/);
+    assert.match(text,/2 registrations use a hook name that is not statically known, e\.g\. plugin\.php:12, plugin\.php:40/);
+    const structured=JSON.parse(run('missing_hook',true));
+    assert.deepEqual(structured.items,[]);assert.equal(structured.total,0);
+    assert.match(structured.error,/no hook named "missing_hook"; 2 registrations use a hook name that is not statically known/);
+  }finally{db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('an empty hook lookup counts only registrations with computed names, not firing or removal sites',()=>{
+  const index=(files:Record<string,string>)=>{
+    const root=mkdtempSync(join(tmpdir(),'saguri-hook-roles-'));
+    for(const [path,content] of Object.entries(files))writeFileSync(join(root,path),content);
+    const child=spawnSync(process.execPath,['packages/cli/src/bin.ts','index',root],{encoding:'utf8',env:{...process.env,SAGURI_CACHE_DIR:join(root,'.cache')}});
+    assert.equal(child.status,0,child.stderr);
+    return root;
+  };
+  const lookup=(root:string,json:boolean)=>{
+    const child=spawnSync(process.execPath,['packages/cli/src/bin.ts','hook','missing','--repo',root,...(json?['--json']:[])],{encoding:'utf8'});
+    assert.equal(child.status,0,child.stderr);return child.stdout;
+  };
+  const roots:string[]=[];
+  try{
+    for(const source of ['<?php function fire($x) { do_action($x); }','<?php function drop($x) { remove_action($x, "h"); }']){
+      const root=index({'plugin.php':source});roots.push(root);
+      assert.match(lookup(root,false),/^no hook named "missing"\n?$/);
+      assert.equal(JSON.parse(lookup(root,true)).error,'no hook named "missing"');
+    }
+    const root=index({'plugin.php':'<?php function h() {} function reg($x) { add_action($x, "h"); do_action($x); }'});roots.push(root);
+    assert.match(lookup(root,false),/1 registration uses a hook name that is not statically known, e\.g\. plugin\.php:1/);
+  }finally{for(const root of roots)rmSync(root,{recursive:true,force:true});}
 });
