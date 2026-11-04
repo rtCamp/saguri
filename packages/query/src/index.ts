@@ -606,6 +606,9 @@ export function classifyUnresolved(
   /** The platform declaration the resolver matched this reference to. */
   platform?: string | null,
 ): RefClass {
+  // The resolver matched an import's target (or the name) to a platform
+  // catalog, which is more specific than the import naming some module.
+  if (platform) return 'platform';
   // Evidence beats vocabulary: an import statement naming the module is a fact
   // about this reference, while the builtin lists are a guess about the name.
   if (externalModule) return 'dependency';
@@ -613,7 +616,6 @@ export function classifyUnresolved(
   // `$( root ).find()` is a call on `$`, which comparing the receiver whole
   // cannot see.
   if (runtime) return 'global';
-  if (platform) return 'platform';
   const vocab = lang ? vocabulary.get(lang) : undefined;
   if (!vocab) return 'unknown';
   // A receiver decides the question on its own: `Math.round` is external

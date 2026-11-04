@@ -2004,17 +2004,15 @@ function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | 
 }
 
 /**
- * References the platform answers, once every rung has had its turn.
+ * What each unresolved reference means, for matching against `_platform`.
  *
- * Only what is still unresolved, so a repository's own declaration of a name --
- * a polyfill, a test double -- always wins. A bare call matches a platform
- * function and a class reference a platform class; a static call on a platform
- * class names that class's member. A namespace-qualified name is someone else's.
- * Records `$.platform` with the leaf's qualified name and kind.
+ * An unqualified name means the target of the nearest `use` import of it
+ * (`use function Host\escape as e` makes `e()` mean `Host\escape`); a
+ * qualified one means what was written, because imports never rewrite it.
+ * Evidence of a dependency is not consulted: an import whose target the
+ * catalog declares is the platform, whatever an earlier pass concluded.
  */
-function markPlatform(raw: Raw): number {
-  // The name a reference means: the target of the nearest `use` import of it
-  // (`use function Host\escape as e` makes `e()` mean `Host\escape`), else what was written.
+function buildPlatformNames(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _platform_name`);
   raw.exec(`
     CREATE TEMP TABLE _platform_name AS
@@ -2022,10 +2020,12 @@ function markPlatform(raw: Raw): number {
              WHEN r.receiver IS NULL THEN r.name
              WHEN substr(r.receiver, 1, 1) = '$' THEN NULL
              ELSE ltrim(r.receiver, '\\') END AS written,
+           CASE
+             WHEN r.receiver IS NULL THEN json_extract(r.meta, '$.qualified') IS NULL
+             ELSE instr(r.receiver, '\\') = 0 END AS importable,
            NULL AS target
       FROM refs r JOIN _target_files t ON t.file_id = r.file_id
      WHERE r.resolved_symbol IS NULL
-       AND json_extract(r.meta, '$.external') IS NULL
        AND json_extract(r.meta, '$.runtime') IS NULL
   `);
   raw.exec(`DELETE FROM _platform_name WHERE written IS NULL`);
@@ -2036,7 +2036,21 @@ function markPlatform(raw: Raw): number {
         JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = _platform_name.written AND b.kind = 'use'
        WHERE c.ref_id = _platform_name.ref_id AND b.target_qname IS NOT NULL
        ORDER BY c.depth LIMIT 1)
+     WHERE importable
   `);
+}
+
+/**
+ * References the platform answers, once every rung has had its turn.
+ *
+ * Only what is still unresolved, so a repository's own declaration of a name --
+ * a polyfill, a test double -- always wins. A bare call matches a platform
+ * function and a class reference a platform class; a static call on a platform
+ * class names that class's member. A namespace-qualified name is someone else's.
+ * Records `$.platform` with the leaf's qualified name and kind.
+ */
+function markPlatform(raw: Raw): number {
+  buildPlatformNames(raw);
   raw.exec(`DROP TABLE IF EXISTS _platform_ref`);
   raw.exec(`
     CREATE TEMP TABLE _platform_ref AS
@@ -2049,6 +2063,7 @@ function markPlatform(raw: Raw): number {
       JOIN _platform p ON p.lang = f.lang AND p.name = COALESCE(n.target, n.written)
      WHERE (n.target IS NOT NULL OR r.receiver IS NOT NULL OR json_extract(r.meta, '$.qualified') IS NULL
             OR ltrim(json_extract(r.meta, '$.qualified'), '\\') = r.name)
+       AND (n.target IS NOT NULL OR json_extract(r.meta, '$.external') IS NULL)
        AND CASE
              WHEN r.receiver IS NOT NULL THEN r.role = 'call' AND p.kind != 'function'
              WHEN r.role = 'call' THEN p.kind = 'function'
@@ -2117,13 +2132,21 @@ function recordAmbiguous(raw: Raw, builtins: ReadonlyMap<string, ReadonlySet<str
   }
   // The same holds for the platform a plugin runs on: `\get_option()` is the
   // platform's function, not a guess between local methods of that name.
+  // Matched on what the name means, so an imported alias of a platform function is refused too.
   raw.exec(`INSERT OR IGNORE INTO _builtin (lang, name) SELECT lang, name FROM _platform`);
+  buildPlatformNames(raw);
   raw.exec(`
     DELETE FROM _want WHERE ref_id IN (
       SELECT w.ref_id FROM _want w
         JOIN refs r  ON r.id = w.ref_id AND r.receiver IS NULL
         JOIN files f ON f.id = r.file_id
         JOIN _builtin b ON b.lang = f.lang AND b.name = r.name
+      UNION
+      SELECT w.ref_id FROM _want w
+        JOIN refs r  ON r.id = w.ref_id AND r.receiver IS NULL
+        JOIN files f ON f.id = r.file_id
+        JOIN _platform_name n ON n.ref_id = r.id AND n.target IS NOT NULL
+        JOIN _platform p ON p.lang = f.lang AND p.name = n.target
     )
   `);
 

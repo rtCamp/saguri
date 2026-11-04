@@ -147,6 +147,47 @@ function boot() { $e = new Failure( 'x' ); return esc( host_url( 'y' ) ); }`,
     expect(leaves(db, 'Acme\\boot').map((l) => l.dst)).toEqual(['platform:host:Host_Error', 'platform:host:host_escape']);
   });
 
+  test('a static call on an imported platform class is the platform, aliased or not', async () => {
+    const { db } = await build({
+      'src/blocks.php': `<?php
+namespace Acme;
+use Host_Registry;
+use Host_Widget as Widget;
+host_hook( 'init', 'Acme\\boot' );
+function boot() { $a = Host_Registry::get_instance(); return Widget::make(); }`,
+    });
+    expect(platform(db, 'get_instance', 'Host_Registry')).toBe('Host_Registry::get_instance');
+    expect(platform(db, 'make', 'Widget')).toBe('Host_Widget::make');
+  });
+
+  test('an imported alias is refused a candidate guess between local methods of that name', async () => {
+    const { db } = await build({
+      'src/view.php': `<?php
+namespace Acme;
+use function host_escape as esc;
+host_hook( 'init', 'Acme\\View::boot' );
+class View { public static function boot() { return esc( 'x' ); } public function esc( $s ) { return $s; } }
+class Other { public function esc( $s ) { return $s; } }`,
+    });
+    const ref = db.db.query<{ resolved_symbol: string | null; p: string | null }, []>(
+      `SELECT resolved_symbol, json_extract(meta, '$.platform.qname') p FROM refs WHERE name = 'esc' AND role = 'call'`).get()!;
+    expect(ref.resolved_symbol).toBeNull();
+    expect(ref.p).toBe('host_escape');
+  });
+
+  test('an import never rewrites a qualified name', async () => {
+    const { db } = await build({
+      'src/q.php': `<?php
+namespace Acme;
+use function host_escape as esc;
+host_hook( 'init', 'Acme\\q' );
+function q() { return Vendor\\esc( 'x' ) . \\esc( 'y' ); }`,
+    });
+    const rows = db.db.query<{ p: string | null }, []>(
+      `SELECT json_extract(meta, '$.platform.qname') p FROM refs WHERE name = 'esc' ORDER BY col`).all();
+    expect(rows.map((row) => row.p)).toEqual([null, null]);
+  });
+
   test('a scoped resolve revisits every file when the catalog starts to apply', async () => {
     const { db, update } = await build({ 'lib.php': `<?php function boot() { return host_escape( 'x' ); }` });
     expect(platform(db, 'host_escape')).toBeNull();
