@@ -338,7 +338,8 @@ function visitTraitUse(node: Node, ctx: Context): void {
 function qualifiedClassName(ctx: Context, text: string): string | null {
   if (text.startsWith('\\')) return normaliseQualified(text);
   const [head, ...rest] = text.split('\\');
-  const imported = ctx.bindings.find((b) => b.kind === 'use' && b.localName === head);
+  // Only an import in force here: each namespace block has its own.
+  const imported = ctx.bindings.find((b) => b.kind === 'use' && b.localName === head && ctx.stack.includes(b.scopeLocalId));
   // `Mods\One` under `use Vendor\Modules as Mods` is `Vendor\Modules\One`. A
   // bare imported name is the import binding's to answer, as before.
   if (imported) return rest.length > 0 && imported.targetQname ? [imported.targetQname, ...rest].join('\\') : null;
@@ -1233,11 +1234,18 @@ function visitForeach(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.loopClasses = loops;
 }
 
+/** An assignment to the variable in this function's own body -- not in a
+ *  closure or nested declaration, whose variables are its own. */
 function reassigns(node: Node, variable: string): boolean {
   if ((node.type === 'assignment_expression' || node.type === 'reference_assignment_expression')
     && field(node, 'left')?.text === variable) return true;
-  return node.namedChildren.some((child) => reassigns(child, variable));
+  return node.namedChildren.some((child) =>
+    !OWN_VARIABLES.includes(child.type) && reassigns(child, variable));
 }
+
+const OWN_VARIABLES = [
+  ...ANONYMOUS_CALLABLE, 'function_definition', 'method_declaration', 'class_declaration',
+];
 
 /** The body of `new class(...) { ... }`, or null for `new Foo(...)`. */
 function anonymousClassBody(node: Node): Node | null {

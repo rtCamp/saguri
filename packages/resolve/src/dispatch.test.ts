@@ -259,6 +259,19 @@ class Child extends Base { public function run() {} public static function helpe
     expect(edge(db, 'App\\Base::go', 'App\\Child::helper')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
   });
 
+  test('a private method binds only in the class that declares it', async () => {
+    // B's $this->run() cannot see A's private run, so PHP looks it up on the
+    // object and runs C's public one.
+    const { db } = await build({
+      'a.php': `<?php
+namespace App;
+class A { private function run() {} }
+class B extends A { public function go() { $this->run(); } }
+class C extends B { public function run() {} }`,
+    });
+    expect(edge(db, 'App\\B::go', 'App\\C::run')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+  });
+
   test('TypeScript #private and Python __private names never dispatch', async () => {
     const { db } = await build({
       'src/base.ts': `export class Job { start() { this.#run(); this.go(); } #run() {} go() {} }`,
@@ -362,6 +375,23 @@ class Make { public function run(): void { new ExampleController(); new Own(); }
       JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
       WHERE s.name='make' AND s.lang='python' AND d.qname='Task.__init__' AND e.type='calls'`).get();
     expect(py!.c).toBe(1);
+  });
+
+  test("a trait's constructor runs ahead of the parent's, and an interface's never does", async () => {
+    const { db } = await build({
+      'a.php': `<?php
+namespace App;
+interface Shape { public function __construct(); }
+trait Boots { public function __construct() {} }
+class B { public function __construct() {} }
+class C extends B implements Shape { use Boots; }
+class D extends B implements Shape {}
+class Make { public function run() { new C(); new D(); } }`,
+    });
+    const reached = db.db.query<{ qname: string }, []>(`SELECT d.qname FROM edges e
+      JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
+      WHERE s.qname='App\\Make::run' AND e.type='calls' ORDER BY d.qname`).all().map((row) => row.qname);
+    expect(reached).toEqual(['App\\B::__construct', 'App\\Boots::__construct']);
   });
 
   test('a constructor inherited from one of several Python bases is not guessed', async () => {

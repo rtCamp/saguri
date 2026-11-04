@@ -2126,7 +2126,8 @@ function buildInitializerEdges(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _init_cand`);
   raw.exec(`
     CREATE TEMP TABLE _init_cand AS
-    SELECT c.child AS type_id, c.ancestor AS owner, m.id AS init, c.depth AS depth
+    SELECT c.child AS type_id, c.ancestor AS owner, m.id AS init, c.depth AS depth,
+           k.kind = 'trait' AS trait
       FROM (
         SELECT type_id AS child, type_id AS ancestor, 0 AS depth FROM _built
          UNION ALL
@@ -2134,6 +2135,7 @@ function buildInitializerEdges(raw: Raw): void {
           FROM _ancestors a JOIN _built b ON b.type_id = a.child
          WHERE a.weakest >= 0.5
       ) c
+      JOIN symbols k ON k.id = c.ancestor AND k.kind != 'interface'
       JOIN scopes sc ON sc.symbol_id = c.ancestor
       JOIN _sym m    ON m.scope_id = sc.id AND m.klass IN ('method', 'function')
                     AND json_extract(m.meta, '$.initializer') = 1
@@ -2142,18 +2144,21 @@ function buildInitializerEdges(raw: Raw): void {
   // chain. With several bases (Python's `class Child(Left, Right)`), which
   // constructor runs is a matter of method-resolution order: Left's ancestor's
   // can beat Right's nearer one. Two branches each offering one is left alone.
+  // A trait's members are the using class's own, so a trait's constructor beats
+  // anything at its depth or deeper; an interface declares and never runs one.
   raw.exec(`DROP TABLE IF EXISTS _init`);
   raw.exec(`
     CREATE TEMP TABLE _init AS
     SELECT n.type_id, n.init FROM (
-      SELECT type_id, owner, init,
-             ROW_NUMBER() OVER (PARTITION BY type_id ORDER BY depth, init) AS rn
+      SELECT type_id, owner, init, depth, trait,
+             ROW_NUMBER() OVER (PARTITION BY type_id ORDER BY depth, trait DESC, init) AS rn
         FROM _init_cand
     ) n
      WHERE n.rn = 1
        AND NOT EXISTS (
          SELECT 1 FROM _init_cand o
           WHERE o.type_id = n.type_id AND o.owner != n.owner
+            AND NOT (n.trait AND o.depth >= n.depth)
             AND NOT EXISTS (SELECT 1 FROM _ancestors a WHERE a.child = n.owner AND a.ancestor = o.owner)
        )
   `);
@@ -2200,9 +2205,10 @@ function buildInitializerEdges(raw: Raw): void {
  * its subclasses implement), these are the only edges the call gets that name
  * a real target.
  *
- * A call bound to a private method is left alone: a subclass method of the
- * same name is a different method, and the call never reaches it -- unless the
- * pack marked the call `lateBound`, looked up by name on the runtime class.
+ * A call bound to a private method of its own class is left alone: a subclass
+ * method of the same name is a different method, and the call never reaches it
+ * -- unless the pack marked the call `lateBound`, looked up by name on the
+ * runtime class.
  *
  * A stronger edge between the same two symbols wins and is left as it is. A
  * weaker one -- a name-rung guess that happened to pick one of the overrides --
@@ -2225,13 +2231,17 @@ function buildOverrideEdges(raw: Raw): void {
       JOIN _sym m          ON m.scope_id = msc.id AND m.name = r.name AND m.klass IN ('method', 'function')
       JOIN _scope_owner o  ON o.scope_id = r.scope_id
       LEFT JOIN _sym bound ON bound.id = r.resolved_symbol
+      LEFT JOIN scopes bsc ON bsc.id = bound.scope_id
      WHERE r.role = 'call'
        AND o.symbol_id != m.id
-       -- A private method is never overridden: the call stays where it is.
-       -- Unless the call is late-bound, looked up by name on the runtime class
-       -- whatever the class it is written in declares (PHP's static::).
-       AND (json_extract(bound.meta, '$.visibility') IS NOT 'private'
-            OR json_extract(r.meta, '$.lateBound') = 1)
+       -- A private method of the class the call is written in is never
+       -- overridden: the call stays where it is. An ancestor's private method
+       -- is invisible from here, so the call is looked up on the object. And a
+       -- late-bound call is looked up on the runtime class regardless (PHP's
+       -- static::).
+       AND NOT (json_extract(bound.meta, '$.visibility') IS 'private'
+                AND bsc.symbol_id = v.target_symbol
+                AND json_extract(r.meta, '$.lateBound') IS NOT 1)
      GROUP BY o.symbol_id, m.id
     ON CONFLICT(src, dst, type) DO UPDATE SET
       confidence = excluded.confidence,

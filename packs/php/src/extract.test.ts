@@ -734,3 +734,23 @@ class L {
     expect(r.refs.find((x) => x.name === 'c')?.meta?.lateBound).toBeUndefined();
   });
 });
+
+describe('loader lists, round three', () => {
+  test('a closure assigning its own parameter does not cancel the loop', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load() {
+    foreach ( self::MODULES as $c ) { $cb = function ( $c ) { $c = 'other'; }; new $c(); }
+  }
+}`);
+    expect(r.refs.filter((x) => x.role === 'new').map((x) => x.name)).toEqual(['A']);
+  });
+
+  test('an import in another namespace block does not expand this one', () => {
+    const r = run(`<?php
+namespace One { use Vendor\\First as Mods; class X extends Mods\\Base {} }
+namespace Two { use Vendor\\Second as Mods; class Y extends Mods\\Base {} }`);
+    const parents = r.refs.filter((x) => x.role === 'extends').map((x) => x.qualified);
+    expect(parents).toEqual(['Vendor\\First\\Base', 'Vendor\\Second\\Base']);
+  });
+});
