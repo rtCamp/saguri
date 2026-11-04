@@ -394,6 +394,21 @@ export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo
   });
 }
 
+/**
+ * Registrations whose hook name a framework pass could not read statically,
+ * e.g. a variable or a constant with no single string value. Counted so that an
+ * empty hook lookup can say how many registrations it could not have matched.
+ * Only calls the pass marked as `listens`: a computed name at a firing or
+ * removal site cannot hide a handler.
+ */
+export function unresolvedHookRegistrations(db: GraphDb, limit = 3): { total: number; sites: { path: string; line: number }[] } {
+  const where = `json_extract(r.meta,'$.dynamic_hook.unresolved') = 1 AND json_extract(r.meta,'$.dynamic_hook.role') = 'listens'`;
+  const total = (db.db.prepare(`SELECT count(*) c FROM refs r WHERE ${where}`).get() as { c: number }).c;
+  const sites = total ? db.db.prepare(`SELECT f.path,r.line FROM refs r JOIN files f ON f.id=r.file_id WHERE ${where} ORDER BY f.path,r.line LIMIT ?`)
+    .all(Math.max(0, limit)) as { path: string; line: number }[] : [];
+  return { total, sites };
+}
+
 export interface EntityHit {
   id: string;
   framework: string;
