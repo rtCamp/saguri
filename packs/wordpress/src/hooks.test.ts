@@ -597,6 +597,21 @@ class S {
     } finally { db.close(); }
   });
 
+  test('a static:: entity name carries less confidence than self::', async () => {
+    const { db } = await build({
+      'p.php': `<?php
+class S {
+  const A = 'self_type';
+  const B = 'static_type';
+  function f() { register_post_type(self::A, []); register_post_type(static::B, []); }
+}`,
+    });
+    try {
+      expect(edgeConfidence(db, 'post_type', 'self_type', 'wp:registers')).toBe(1);
+      expect(edgeConfidence(db, 'post_type', 'static_type', 'wp:registers')).toBe(0.9);
+    } finally { db.close(); }
+  });
+
   test('a ref that folds on a later pass drops its stale dynamic marker', async () => {
     const { db } = await build({
       'p.php': `<?php class T { const H = 'later'; function f() { do_action(self::H); } }`,

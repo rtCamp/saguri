@@ -441,7 +441,8 @@ function handleEntity(
   }
 
   const entity = addEntity(spec.kind, nameArg.value, owner, meta);
-  addEdge(owner, entity, 'wp:registers', 1.0, {
+  // Below 1 only for a `static::` constant, which a subclass may redeclare.
+  addEdge(owner, entity, 'wp:registers', nameArg.confidence ?? 1.0, {
     call_sites: [{ path: row.path, line: row.line, col: row.col, off: row.off }],
   });
 }
