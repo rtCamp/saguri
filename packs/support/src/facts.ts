@@ -66,6 +66,7 @@ export class ConstantFolder {
   readonly #cache = new Map<string, string | null>();
   #definitions: Map<string, Definitions> | undefined;
   #assigns: Map<string, Set<string>> | undefined;
+  #subclasses: Map<string, string[]> | undefined;
   #hierarchy: Map<string, { kind: string; extends: string[]; traits: string[]; inherited: string[] }> | undefined;
   constructor(db: GraphDb, notes: string[]) { this.#db = db; this.#notes = notes; }
 
@@ -95,17 +96,38 @@ export class ConstantFolder {
 
   /**
    * `$this->name` as the string default its class declares, when nothing in
-   * that class or its ancestors reassigns it. Late-bound, like `static::`: a
-   * subclass may redeclare the default, so the result carries confidence 0.9.
+   * that class, its ancestors or its subclasses reassigns it, and no subclass
+   * redeclares a different default: `$this` may be any subclass instance, so
+   * `parent::__construct(); $this->namespace = 'v2';` in a child changes the
+   * value a parent method reads. Writes from outside (`$obj->name = ...`) are
+   * not recorded, so the result still carries confidence 0.9.
    */
   #propertyPart(part: Literal): Literal {
     const target = part.target!;
     const split = target.lastIndexOf('::');
     const name = target.slice(split + 3);
     const owners = part.trait ? this.#users(target.slice(0, split).toLowerCase()) : [target.slice(0, split).toLowerCase()];
-    if (!owners.length || owners.some((cls) => this.#lineage(cls).some((c) => this.#assigned().get(c)?.has(name)))) return part;
+    const assigns = (cls: string) => this.#lineage(cls).some((c) => this.#assigned().get(c)?.has(name));
+    if (!owners.length || owners.some(assigns)) return part;
     const value = this.value(part);
-    return value === null ? part : { kind: 'string', value, constant: part.raw ?? target, confidence: 0.9 };
+    if (value === null) return part;
+    const property = target.slice(split + 2);
+    for (const sub of owners.flatMap((cls) => this.#descendants(cls))) {
+      if (assigns(sub) || this.value({ kind: 'property', target: `${sub}::${property}` }) !== value) return part;
+    }
+    return { kind: 'string', value, constant: part.raw ?? target, confidence: 0.9 };
+  }
+
+  /** Every class or trait whose lineage includes `cls`, excluding `cls` itself. */
+  #descendants(cls: string): string[] {
+    if (!this.#subclasses) {
+      this.#bases([], 'traits');
+      this.#subclasses = new Map();
+      for (const c of this.#hierarchy!.keys()) {
+        for (const base of this.#lineage(c)) if (base !== c) this.#subclasses.set(base, [...(this.#subclasses.get(base) ?? []), c]);
+      }
+    }
+    return this.#subclasses.get(cls) ?? [];
   }
 
   /** A class, the traits it composes and everything it inherits, nearest first. */

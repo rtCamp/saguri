@@ -143,6 +143,42 @@ class ExampleRESTController extends \\WP_REST_Controller {
     } finally { db.close(); }
   });
 
+  test('a parent default a subclass constructor reassigns is not folded', async () => {
+    const { db } = await build({
+      'base.php': `<?php class Sub_Base {
+  protected $namespace = 'acme/v1';
+  public function register_routes() { register_rest_route( $this->namespace, '/items', [ 'callback' => [ $this, 'get' ] ] ); }
+  public function get() {}
+}`,
+      'child.php': `<?php class Sub_Child extends Sub_Base {
+  public function __construct() { parent::__construct(); $this->namespace = 'acme/v2'; }
+}`,
+    });
+    try {
+      expect(routes(db).map((r) => r.name)).toEqual(['/*/items']);
+    } finally { db.close(); }
+  });
+
+  test('a parent default a subclass redeclares differently is not folded; an equal one still folds', async () => {
+    const { db } = await build({
+      'base.php': `<?php class Redecl_Base {
+  protected $namespace = 'acme/v1';
+  public function register_routes() { register_rest_route( $this->namespace, '/items', [ 'callback' => [ $this, 'get' ] ] ); }
+  public function get() {}
+}
+class Same_Base {
+  protected $namespace = 'same/v1';
+  public function register_routes() { register_rest_route( $this->namespace, '/same', [ 'callback' => [ $this, 'get' ] ] ); }
+  public function get() {}
+}`,
+      'child.php': `<?php class Redecl_Child extends Redecl_Base { protected $namespace = 'acme/v2'; }
+class Same_Child extends Same_Base { protected $namespace = 'same/v1'; }`,
+    });
+    try {
+      expect(routes(db).map((r) => r.name)).toEqual(['/*/items', '/same/v1/same']);
+    } finally { db.close(); }
+  });
+
   test('a property the class reassigns is not folded; the route is kept as a pattern', async () => {
     const { db } = await build({
       'c.php': `<?php class Reassigned {
