@@ -1571,16 +1571,25 @@ $plug = new Plug();
     expect(edge(db, 'go', 'App\\Plug::boot')?.confidence).toBe(0.9);
   });
 
-  test('a global assigned through $GLOBALS is typed for both kinds of reader', async () => {
+  test('a global assigned through $GLOBALS keeps its readers on the ladder', async () => {
+    // The write is recorded but types nothing (a `$plug` binding in that scope
+    // would merge with the local of the same name), so both readers take the
+    // name rungs exactly as they did before: here, two candidates.
     const { db } = await build({
       'src/Plug.php': `<?php class Plug { public function boot() {} }`,
       'src/Other.php': `<?php class Other { public function boot() {} }`,
-      'plugin.php': `<?php function setup() { $GLOBALS['plug'] = new Plug(); }`,
+      'plugin.php': `<?php function setup() { $GLOBALS['plug'] = new Plug(); $GLOBALS['plug']->boot(); }`,
       'src/go.php': `<?php function go() { global $plug; $plug->boot(); }`,
       'src/run.php': `<?php function run() { $GLOBALS['plug']->boot(); }`,
     });
-    expect(edge(db, 'go', 'Plug::boot')?.confidence).toBe(0.9);
-    expect(edge(db, 'run', 'Plug::boot')?.confidence).toBe(0.9);
+    for (const receiver of ['$plug', "$GLOBALS['plug']"]) {
+      const rows = db.db
+        .query<{ meta: string; confidence: number }, [string]>(`SELECT meta, confidence FROM refs WHERE name = 'boot' AND receiver = ?`)
+        .all(receiver);
+      for (const r of rows) expect(JSON.parse(r.meta).runtime).toBeUndefined();
+    }
+    // In the scope that wrote it, the element binding still types it.
+    expect(edge(db, 'setup', 'Plug::boot')?.confidence).toBe(0.9);
   });
 
   test('a global assigned from a call keeps the name rungs', async () => {
@@ -1712,6 +1721,66 @@ foreach ( $queries as $query ) { $query->boot(); }
     expect(JSON.parse(r!.meta).runtime).toBe('$wpdb');
     // A loop variable is written by the loop, so it keeps the name rungs.
     expect(memberRef(db, 'boot', '$query')?.qname).toBe('Query::boot');
+  });
+
+  test('a $GLOBALS write does not retype an inferred local or an enclosing parameter', async () => {
+    const { db } = await build({
+      'src/Plug.php': `<?php class Plug { public function boot() {} }`,
+      'src/Local.php': `<?php class Local { public function boot() {} }`,
+      'src/make.php': `<?php function make_local(): Local { return new Local(); }`,
+      'src/a.php': `<?php function a() { $plug = make_local(); $GLOBALS['plug'] = new Plug(); $plug->boot(); }`,
+      'src/b.php': `<?php function b( Local $plug, $x ) { if ( $x instanceof Plug ) { $GLOBALS['plug'] = new Plug(); } $plug->boot(); }`,
+    });
+    expect(edge(db, 'a', 'Plug::boot')).toBeFalsy();
+    expect(edge(db, 'b', 'Plug::boot')).toBeFalsy();
+    expect(edge(db, 'b', 'Local::boot')?.confidence).toBeGreaterThanOrEqual(0.9);
+  });
+
+  test('a typed assignment in a nested callable does not type the outer global', async () => {
+    const { db } = await build({
+      'src/Query.php': `<?php
+class Query {
+	public function prepare() {}
+	public function run() {
+		global $wpdb;
+		add( function ( $wpdb ) { $wpdb = new Query(); } );
+		return $wpdb->prepare( 'SELECT 1' );
+	}
+}
+`,
+      'app.py': `class Store:
+    def save(self): pass
+
+def outer():
+    global store
+    def inner():
+        store = Store()
+
+def flush():
+    global store
+    store.save()
+`,
+    });
+    expect(edge(db, 'Query::run', 'Query::prepare')).toBeFalsy();
+    expect(edge(db, 'flush', 'Store.save')).toBeFalsy();
+  });
+
+  test('a Python for-loop target counts as a global write', async () => {
+    const { db } = await build({
+      'app.py': `class Store:
+    def save(self): pass
+
+def init():
+    global store
+    for store in make_stores():
+        pass
+
+def flush():
+    global store
+    store.save()
+`,
+    });
+    expect(JSON.parse(memberRef(db, 'save', 'store')!.meta).runtime).toBeUndefined();
   });
 
   test('an untyped parameter still takes the same-file rung', async () => {

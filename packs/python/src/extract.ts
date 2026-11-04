@@ -114,6 +114,12 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'assignment':
       visitAssignment(node, ctx);
       break;
+    case 'for_statement': {
+      // `for store in make_stores():` writes its target like an assignment.
+      const left = field(node, 'left');
+      if (left) recordGlobalWrite(ctx, left);
+      break;
+    }
     case 'augmented_assignment': {
       // `counter += 1` states no type, but it does write.
       const left = field(node, 'left');
@@ -508,11 +514,14 @@ function recordGlobalWrite(ctx: Context, target: Node): void {
  * the global holds is the one place that cannot say so.
  */
 function scopeForAssignment(ctx: Context, name: string): number | null {
-  for (let i = ctx.stack.length - 1; i >= 0; i--) {
-    const scope = ctx.stack[i]!;
-    if (ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global')) {
-      return scope;
-    }
+  // Up through blocks to the nearest function, never past it: a nested def's
+  // assignment is its own local whatever its parent declared global.
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope) {
+    const id = scope.localId;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return id;
+    if (scope.kind !== 'block') break;
+    scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
   }
   return ctx.scope;
 }

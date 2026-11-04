@@ -60,8 +60,6 @@ class Context {
   assignTo: { off: number; name: string } | null = null;
   /** Global variables this file assigns: see recordGlobalWrite. */
   readonly globalWrites = new Set<string>();
-  /** `$GLOBALS['name'] = new T()` statements: see bindGlobalsArrayWrites. */
-  readonly globalsArrayTypes: { scope: number; name: string; type: string }[] = [];
 
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
@@ -164,7 +162,6 @@ export function extractPhp(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
-  bindGlobalsArrayWrites(ctx);
   if (ctx.globalWrites.size > 0) {
     const file = ctx.symbols[0]!;
     file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
@@ -636,17 +633,11 @@ function bindAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const right = field(node, 'right');
   if (!left || !right) return;
+  // `$GLOBALS['plug'] = ...` counts as a write of `$plug`, but states no type
+  // for it: a binding named `$plug` in this scope would merge with the local
+  // of that name, which is a different variable. Its element binding below is
+  // what types `$GLOBALS['plug']->boot()` in the same scope, as before.
   recordGlobalWrite(left, ctx);
-
-  // `$GLOBALS['plug'] = new Plug()` states the global's type exactly as
-  // `global $plug; $plug = new Plug();` does, so it is recorded the same way.
-  // Held back until the file is read: see bindGlobalsArrayWrites.
-  const viaGlobals = globalKey(left.text);
-  if (viaGlobals) {
-    const type = newlyCreatedType(right);
-    if (type && ctx.scope !== null) ctx.globalsArrayTypes.push({ scope: ctx.scope, name: viaGlobals, type });
-    return;
-  }
 
   // `$x = something()`: the call is visited next, and records that its result
   // becomes `$x`. What it returns is a question only the resolver can answer.
@@ -800,26 +791,6 @@ function recordGlobalWrite(left: Node, ctx: Context): void {
 }
 
 /**
- * `$GLOBALS['plug'] = new Plug()` types the global `$plug`.
- *
- * Recorded as a `global` binding in the scope it was written in, which is how
- * `global $plug; $plug = new Plug();` is recorded and what the resolver reads
- * a global's type from. Unless that scope already binds `$plug` some other way:
- * `function go( Local $plug ) { $GLOBALS['plug'] = new Plug(); }` has a local
- * `$plug` of its own, and one row per name and scope would merge the two. The
- * write is still listed in `globalWrites`, so the global is not left to the
- * runtime; it just goes untyped.
- */
-function bindGlobalsArrayWrites(ctx: Context): void {
-  for (const write of ctx.globalsArrayTypes) {
-    const taken = ctx.bindings.some((b) =>
-      b.scopeLocalId === write.scope && b.localName === write.name && b.kind !== 'global');
-    if (taken) continue;
-    ctx.bindings.push({ scopeLocalId: write.scope, localName: write.name, targetQname: write.type, kind: 'global' });
-  }
-}
-
-/**
  * Whether `$name`, written here, is the global of that name.
  *
  * At file or namespace level every variable is; inside a function only one it
@@ -859,11 +830,15 @@ function readsGlobal(ctx: Context, name: string): boolean {
  * the global holds is the one place that cannot say so.
  */
 function scopeForAssignment(ctx: Context, name: string): number | null {
-  for (let i = ctx.stack.length - 1; i >= 0; i--) {
-    const scope = ctx.stack[i]!;
-    if (ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global')) {
-      return scope;
-    }
+  // Up through blocks to the nearest function, never past it: a closure does
+  // not inherit its parent's `global` declarations, so its `$db = new Foo()`
+  // types its own `$db` and says nothing about the global.
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope) {
+    const id = scope.localId;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return id;
+    if (scope.kind !== 'block') break;
+    scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
   }
   return ctx.scope;
 }
