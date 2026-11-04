@@ -59,7 +59,13 @@ export type BindingKind =
   | 'use'
   | 'alias'
   | 'param'
+  /** A name for the class the code is written in: PHP's `self`, `parent`. */
   | 'self'
+  /**
+   * A name for the object's *runtime* class: `$this`, `static`, `this`, Python's
+   * `self`. A method call on it can land in an override in any subclass.
+   */
+  | 'this'
   | 'catch'
   /** A local whose type an assignment states: `$errors = new WP_Error()`. */
   | 'assign'

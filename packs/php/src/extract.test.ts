@@ -723,3 +723,246 @@ $count .= 'x';
     expect(writes(r, 'untypedGlobalWrites')).toEqual(['$count', '$made', '$viaGlobals']);
   });
 });
+
+describe('receivers that dispatch on the runtime class', () => {
+  test('$this and static dispatch; self and parent name a fixed class', () => {
+    const r = run(`<?php namespace App; class Child extends Base { function f() {} }`);
+    const kind = (name: string) => r.bindings.find((b) => b.localName === name)?.kind;
+    expect(kind('$this')).toBe('this');
+    expect(kind('static')).toBe('this');
+    expect(kind('self')).toBe('self');
+    expect(kind('parent')).toBe('self');
+  });
+});
+
+describe('a constant list of classes iterated by a loader', () => {
+  const LOADER = `<?php
+namespace App;
+use App\\REST\\Example;
+class Loader {
+  const MODULES = [ Example::class, \\App\\Other::class, 'not-a-class' ];
+  const NAMES = [ 'a', 'b' ];
+  public function load() {
+    foreach ( self::MODULES as $class_name ) { new $class_name(); }
+    foreach ( static::MODULES as $key => $module ) { $module::instance(); }
+    foreach ( self::NAMES as $name ) { new $name(); }
+    foreach ( [ Example::class ] as $inline ) { new $inline(); }
+    new $class_name();
+  }
+}`;
+
+  test('new $class_name() constructs every class the constant lists', () => {
+    const r = run(LOADER);
+    const created = r.refs.filter((x) => x.role === 'new');
+    expect(created.map((x) => [x.name, x.qualified ?? null])).toEqual([
+      ['Example', null],
+      ['Other', 'App\\Other'],
+      ['Example', null],
+    ]);
+    // At the construction site, inside the method that does it.
+    const site = LOADER.split('\n').findIndex((line) => line.includes('self::MODULES as')) + 1;
+    expect(created[0]!.line).toBe(site);
+    expect(created[1]!.line).toBe(site);
+    expect(created[0]!.meta?.classList).toBe('self::MODULES');
+  });
+
+  test('a static call on the loop variable is a call on each listed class', () => {
+    const r = run(LOADER);
+    const calls = r.refs.filter((x) => x.name === 'instance');
+    expect(calls.map((x) => x.receiver)).toEqual(['Example', '\\App\\Other']);
+  });
+
+  test('a list declared after the method is still found', () => {
+    const r = run(`<?php class L {
+  public function load() { foreach ( self::LIST as $c ) { new $c(); } }
+  const LIST = [ A::class ];
+}`);
+    expect(r.refs.filter((x) => x.role === 'new').map((x) => x.name)).toEqual(['A']);
+  });
+
+  test('a static:: loop is marked late-bound, and a subclass records its own list', () => {
+    const r = run(`<?php
+namespace App;
+class Base {
+  const MODULES = [ A::class ];
+  public function boot() { foreach ( static::MODULES as $c ) { new $c(); } foreach ( self::MODULES as $d ) { new $d(); } }
+}
+class Child extends Base { const MODULES = [ B::class ]; }
+class Plain { const MODULES = [ C::class ]; }`);
+    const created = r.refs.filter((x) => x.role === 'new');
+    expect(created.map((x) => [x.name, x.meta?.staticList ?? null, x.meta?.listClass ?? null, x.meta?.listedIn ?? null]))
+      .toEqual([
+        ['A', 'MODULES', 'App\\Base', null],
+        ['A', null, null, null],
+        // Only a class that extends another can be redeclaring a parent's list.
+        ['B', null, null, 'MODULES'],
+      ]);
+    expect(created[2]!.qualified).toBe('App\\B');
+  });
+
+  test('a list in another class, or reassigned in the loop, is not assumed', () => {
+    const r = run(`<?php
+class A { const LIST = [ X::class ]; }
+class B {
+  public function f() { foreach ( self::LIST as $c ) { new $c(); } }
+  public function g() { foreach ( A::LIST as $c ) { $c = 'Y'; new $c(); } }
+}`);
+    expect(r.refs.filter((x) => x.role === 'new')).toEqual([]);
+  });
+});
+
+describe('a class named in extends, implements or use', () => {
+  test('an unimported name means the class in the current namespace', () => {
+    const r = run(`<?php
+namespace App\\Types;
+use Vendor\\Contracts\\Shape;
+use Vendor\\Lib;
+class Example extends Base implements Shape, Sub\\Marker, Lib\\Thing, \\Countable { use Helper; }`);
+    const q = (name: string) => r.refs.find((x) => x.name === name && x.role !== 'call')?.qualified;
+    expect(q('Base')).toBe('App\\Types\\Base');
+    expect(q('Marker')).toBe('App\\Types\\Sub\\Marker');
+    expect(q('Helper')).toBe('App\\Types\\Helper');
+    expect(q('Countable')).toBe('Countable');
+    // A bare imported name is the import's to answer; an imported prefix expands.
+    expect(q('Shape')).toBeUndefined();
+    expect(q('Thing')).toBe('Vendor\\Lib\\Thing');
+  });
+
+  test('outside a namespace the bare name is left to the resolver', () => {
+    const r = run(`<?php class ftp_sockets extends ftp_base {}`);
+    expect(r.refs.find((x) => x.name === 'ftp_base')?.qualified).toBeUndefined();
+  });
+});
+
+describe('loader lists, as PHP reads them', () => {
+  const news = (r: ExtractResult) => r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
+
+  test('a keyed registry lists its values', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ 'mailer' => Mailer::class, 'cache' => Cache::class, ...self::MORE ];
+  public function load() { foreach ( self::MODULES as $slug => $c ) { new $c(); } }
+}`);
+    expect(news(r)).toEqual([['Mailer', null], ['Cache', null]]);
+  });
+
+  test('entries resolve against the namespace and its imports', () => {
+    const r = run(`<?php
+namespace App;
+use Vendor\\Imported;
+class L {
+  const MODULES = [ Local::class, Modules\\Nested::class, Imported::class, \\Root\\Abs::class ];
+  public function load() { foreach ( self::MODULES as $c ) { new $c(); $c::boot(); } }
+}`);
+    expect(news(r)).toEqual([
+      ['Local', 'App\\Local'],
+      ['Nested', 'App\\Modules\\Nested'],
+      ['Imported', null],
+      ['Abs', 'Root\\Abs'],
+    ]);
+    expect(r.refs.filter((x) => x.name === 'boot').map((x) => x.receiver)).toEqual([
+      '\\App\\Local', '\\App\\Modules\\Nested', 'Imported', '\\Root\\Abs',
+    ]);
+  });
+
+  test('a closure parameter or a nested loop rebinding the variable is not the listed class', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load( $unknown ) {
+    foreach ( self::MODULES as $c ) {
+      $make = function ( $c ) { return new $c(); };
+      $other = function () { return new $c(); };
+      foreach ( $unknown as $c ) { new $c(); }
+      foreach ( $unknown as $c => $v ) { new $c(); }
+    }
+  }
+}`);
+    expect(news(r)).toEqual([]);
+  });
+
+  test('a closure that captures the variable, or an arrow function, still sees the class', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load() {
+    foreach ( self::MODULES as $c ) {
+      $make = function () use ( $c ) { return new $c(); };
+      $arrow = fn() => new $c();
+      $param = fn( $c ) => new $c();
+    }
+  }
+}`);
+    expect(news(r)).toEqual([['A', null], ['A', null]]);
+  });
+});
+
+describe('method facts the hierarchy needs', () => {
+  test('a constructor and a private method say so', () => {
+    const r = run(`<?php class K {
+  public function __construct() {}
+  private function hidden() {}
+  private static function shared() {}
+  protected function open() {}
+}`);
+    expect(sym(r, 'K::__construct')?.meta?.initializer).toBe(true);
+    expect(sym(r, 'K::hidden')?.meta?.visibility).toBe('private');
+    expect(sym(r, 'K::shared')?.meta?.visibility).toBe('private');
+    expect(sym(r, 'K::open')?.meta?.visibility).toBeUndefined();
+    expect(sym(r, 'K::open')?.meta?.initializer).toBeUndefined();
+  });
+});
+
+describe('loader lists, round two', () => {
+  const news = (r: ExtractResult) => r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
+
+  test('an imported namespace prefix expands', () => {
+    const r = run(`<?php
+namespace App;
+use Vendor\\Modules as Mods;
+class L {
+  const MODULES = [ Mods\\One::class ];
+  public function load() { foreach ( self::MODULES as $c ) { new $c(); $c::boot(); } }
+}`);
+    expect(news(r)).toEqual([['One', 'Vendor\\Modules\\One']]);
+    expect(r.refs.find((x) => x.name === 'boot')?.receiver).toBe('\\Vendor\\Modules\\One');
+  });
+
+  test('after a nested loop rebinds the variable, it no longer holds the listed class', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load() {
+    foreach ( self::MODULES as $c ) {
+      new $c();
+      foreach ( [ B::class ] as $c ) {}
+      new $c();
+    }
+  }
+}`);
+    expect(news(r)).toEqual([['A', null]]);
+  });
+
+  test('static:: says it is late-bound, $this-> does not need to', () => {
+    const r = run(`<?php class K { function f() { static::a(); $this->b(); self::c(); } }`);
+    expect(r.refs.find((x) => x.name === 'a')?.meta?.lateBound).toBe(true);
+    expect(r.refs.find((x) => x.name === 'b')?.meta?.lateBound).toBeUndefined();
+    expect(r.refs.find((x) => x.name === 'c')?.meta?.lateBound).toBeUndefined();
+  });
+});
+
+describe('loader lists, round three', () => {
+  test('a closure assigning its own parameter does not cancel the loop', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load() {
+    foreach ( self::MODULES as $c ) { $cb = function ( $c ) { $c = 'other'; }; new $c(); }
+  }
+}`);
+    expect(r.refs.filter((x) => x.role === 'new').map((x) => x.name)).toEqual(['A']);
+  });
+
+  test('an import in another namespace block does not expand this one', () => {
+    const r = run(`<?php
+namespace One { use Vendor\\First as Mods; class X extends Mods\\Base {} }
+namespace Two { use Vendor\\Second as Mods; class Y extends Mods\\Base {} }`);
+    const parents = r.refs.filter((x) => x.role === 'extends').map((x) => x.qualified);
+    expect(parents).toEqual(['Vendor\\First\\Base', 'Vendor\\Second\\Base']);
+  });
+});

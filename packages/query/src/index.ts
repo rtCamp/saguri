@@ -299,6 +299,12 @@ export interface Relation {
    * and an agent that cannot tell them apart reads the wrong file confidently.
    */
   provenance: string;
+  /**
+   * Present only on an edge to an override the call may land in, rather than
+   * to the declaration it names: `$this->run()` in a base class, reaching a
+   * subclass's `run`. Such an edge carries a lower confidence than a direct one.
+   */
+  dispatch?: 'override';
   /** Exact locations, so the caller need never open the file. */
   callSites: { path: string; line: number; col: number }[];
 }
@@ -370,10 +376,14 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
     )
     .get(...params) as { c: number };
 
-  const items = rows.map(({ meta, ...rest }) => ({
-    ...rest,
-    callSites: (JSON.parse(meta || '{}').call_sites ?? []).slice(0, 5),
-  }));
+  const items = rows.map(({ meta, ...rest }) => {
+    const parsed = JSON.parse(meta || '{}');
+    return {
+      ...rest,
+      ...(parsed.dispatch === 'override' ? { dispatch: 'override' as const } : {}),
+      callSites: (parsed.call_sites ?? []).slice(0, 5),
+    };
+  });
   return bounded(items, n, total.c);
 }
 

@@ -114,7 +114,7 @@ function textResult(result:any, body:boolean):string {
     // A platform leaf (`platform:<id>:<qname>`) has no file and no id to query further.
     const leaf=(item:any)=>typeof item.id==='string'&&item.id.startsWith('platform:')&&!item.path;
     for(const item of items){const path=leaf(item)?`(platform ${item.id.split(':')[1]}, not in this index)`:item.path??'(graph)';groups.set(path,[...(groups.get(path)??[]),item]);}
-    text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>leaf(item)?`  ${item.kind??''} ${item.qname}`:`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
+    text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>leaf(item)?`  ${item.kind??''} ${item.qname}`:`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${item.dispatch==='override'?` (override dispatch, confidence=${item.confidence})`:''}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
   }
   const registrations=registrationText(result);
   if(registrations)text=text?text+'\n'+registrations:registrations;

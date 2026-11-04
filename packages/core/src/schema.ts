@@ -93,7 +93,7 @@ CREATE TABLE bindings (
   local_name    TEXT    NOT NULL,
   target_qname  TEXT,
   target_symbol TEXT REFERENCES symbols(id) ON DELETE SET NULL,
-  kind          TEXT    NOT NULL,         -- import|use|alias|param|self
+  kind          TEXT    NOT NULL,         -- import|use|alias|param|self|this|...
   PRIMARY KEY (scope_id, local_name)
 ) STRICT;
 

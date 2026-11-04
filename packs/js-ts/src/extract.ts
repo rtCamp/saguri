@@ -272,7 +272,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   });
 
   // `this` inside the body refers to this class.
-  ctx.bindings.push({ scopeLocalId: opened, localName: 'this', targetQname: name, kind: 'self' });
+  ctx.bindings.push({ scopeLocalId: opened, localName: 'this', targetQname: name, kind: 'this' });
 
   for (const heritage of node.namedChildren) {
     if (heritage.type !== 'class_heritage') continue;
@@ -314,7 +314,14 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input),
     ...inlineOf(node, input),
-    meta: { ...arityOf(node), exported: documentable(node).type === 'export_statement' },
+    meta: {
+      ...arityOf(node),
+      exported: documentable(node).type === 'export_statement',
+      // Runs whenever the class, or a subclass declaring none, is constructed.
+      ...(isMethod && name === 'constructor' ? { initializer: true } : {}),
+      // `#run` is private to its class: a subclass's `#run` is another method.
+      ...(isMethod && name.startsWith('#') ? { visibility: 'private' } : {}),
+    },
   });
 
   pushReturnTypeRef(node, ctx);
