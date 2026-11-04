@@ -9,26 +9,32 @@ export interface TraceDiagnostics {
   truncated:boolean;
 }
 export interface TraceResult { items:TraceNode[]; truncated:boolean; depth:number; visited:number; diagnostics:TraceDiagnostics; }
+// A platform leaf (`platform:<id>:<qname>`) has no symbol row; its edge carries the name and kind.
 function details(db:GraphDb) {
-  return db.db.prepare(`SELECT s.id,s.qname,f.path,s.line_start line,s.kind,f.provenance FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.id=? UNION ALL SELECT id,name qname,'' path,0 line,kind,'first_party' provenance FROM entities WHERE id=?`);
+  return db.db.prepare(`SELECT s.id,s.qname,f.path,s.line_start line,s.kind,f.provenance FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.id=? UNION ALL SELECT id,name qname,'' path,0 line,kind,'first_party' provenance FROM entities WHERE id=?
+    UNION ALL SELECT * FROM (SELECT dst id,json_extract(meta,'$.qname') qname,'' path,0 line,json_extract(meta,'$.kind') kind,'platform' provenance FROM edges WHERE dst=? AND type='platform' LIMIT 1)`);
 }
 export function trace(db:GraphDb, id:string, options:{up?:boolean;depth?:number;fanout?:number;limit?:number;minConfidence?:number}={}):TraceResult {
   const cap=(value:number|undefined,fallback:number,min:number,max:number)=>Math.max(min,Math.min(max,Number.isFinite(value)?Math.floor(value!):fallback));
   const maxDepth=cap(options.depth,8,0,32),fanout=cap(options.fanout,100,1,1000),limit=cap(options.limit,200,1,5000);
   const floor=Math.max(0.5,Math.min(1,Number.isFinite(options.minConfidence)?options.minConfidence!:0.5));
   const endpoint=options.up?'src':'dst';
+  // Platform leaves come last, so the caps cut them before this repository's own code.
   const edge=db.db.prepare(`SELECT id,type,confidence FROM (
     SELECT e.${endpoint} id,e.type,e.confidence,COALESCE(json_extract(e.meta,'$.priority'),10) priority,
       row_number() OVER (PARTITION BY e.${endpoint} ORDER BY COALESCE(json_extract(e.meta,'$.priority'),10),e.type) ordinal
     FROM edges e WHERE e.${options.up?'dst':'src'}=? AND e.confidence>=?
-      AND (e.type IN ('calls','constructs') OR e.type IN(SELECT kind FROM control_kinds))
-      AND (EXISTS(SELECT 1 FROM symbols s WHERE s.id=e.${endpoint}) OR EXISTS(SELECT 1 FROM entities n WHERE n.id=e.${endpoint}))
-    ) WHERE ordinal=1 ORDER BY priority,type,id`);
+      AND ((e.type IN ('calls','constructs') OR e.type IN(SELECT kind FROM control_kinds))
+        AND (EXISTS(SELECT 1 FROM symbols s WHERE s.id=e.${endpoint}) OR EXISTS(SELECT 1 FROM entities n WHERE n.id=e.${endpoint}))
+        ${options.up?'':"OR e.type='platform'"})
+    ) WHERE ordinal=1 ORDER BY type='platform',priority,type,id`);
   const node=details(db);
   type NodeDetails=Omit<TraceNode,'depth'|'confidence'|'via'|'parent'>;
   const cache=new Map<string,NodeDetails|null>();
-  const lookup=(id:string)=>{if(!cache.has(id))cache.set(id,node.get(id,id) as NodeDetails|null);return cache.get(id)!;};
+  const lookup=(id:string)=>{if(!cache.has(id))cache.set(id,node.get(id,id,id) as NodeDetails|null);return cache.get(id)!;};
   const seen=new Set<string>();
+  // Leaves into the platform have their own budget: they never cost a first-party node.
+  let leaves=0;
   const queue:[string,number,number,string|null,string|null][]=[];
   if(lookup(id)){seen.add(id);queue.push([id,0,1,null,null]);}
   const items:TraceNode[]=[];
@@ -48,9 +54,13 @@ export function trace(db:GraphDb, id:string, options:{up?:boolean;depth?:number;
       const product=confidence*step.confidence;
       if(seen.has(step.id)||product<floor)continue;
       if(depth>=maxDepth){diagnostics.omitted.depth++;continue;}
+      if(step.type==='platform'){
+        if(leaves>=limit){diagnostics.omitted.nodes++;continue;}
+        leaves++;seen.add(step.id);queue.push([step.id,depth+1,product,step.type,current]);continue;
+      }
       if(expanded>=fanout){diagnostics.omitted.fanout++;continue;}
       expanded++;
-      if(seen.size>=limit){diagnostics.omitted.nodes++;continue;}
+      if(seen.size-leaves>=limit){diagnostics.omitted.nodes++;continue;}
       seen.add(step.id);queue.push([step.id,depth+1,product,step.type,current]);
     }
   }
@@ -69,7 +79,7 @@ export function shortestPath(db:GraphDb,from:string,to:string,maxDepth=8):TraceN
     const up=right.length<left.length;const frontier=up?right:left,own=up?backward:forward,other=up?forward:backward;const following:string[]=[];let best=Infinity;
     for(const current of frontier){
       const record=own.get(current)!;if(record.depth>=maxDepth)continue;
-      const info=node.get(current,current) as {provenance:string}|null;
+      const info=node.get(current,current,current) as {provenance:string}|null;
       if(!up && current!==from && ['platform','third_party','generated'].includes(info?.provenance??''))continue;
       for(const step of (up?incoming:outgoing).all(current) as {id:string;type:string;confidence:number}[]){
         const product=record.total*step.confidence;if(product<0.5)continue;
@@ -84,5 +94,5 @@ export function shortestPath(db:GraphDb,from:string,to:string,maxDepth=8):TraceN
   const ids:string[]=[];for(let id:string|null=meeting;id;id=forward.get(id)?.parent??null)ids.unshift(id);
   for(let id=backward.get(meeting)?.parent??null;id;id=backward.get(id)?.parent??null)ids.push(id);
   let confidence=1;
-  return ids.map((id,depth)=>{const info=node.get(id,id) as TraceNode;const record=depth===0?null:(depth<=forward.get(meeting!)!.depth?forward.get(id):backward.get(ids[depth-1]!));confidence*=record?.confidence??1;return {...info,depth,confidence,via:record?.via??null,parent:ids[depth-1]??null};}).filter(Boolean);
+  return ids.map((id,depth)=>{const info=node.get(id,id,id) as TraceNode;const record=depth===0?null:(depth<=forward.get(meeting!)!.depth?forward.get(id):backward.get(ids[depth-1]!));confidence*=record?.confidence??1;return {...info,depth,confidence,via:record?.via??null,parent:ids[depth-1]??null};}).filter(Boolean);
 }

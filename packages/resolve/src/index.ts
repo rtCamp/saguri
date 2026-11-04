@@ -83,6 +83,19 @@ export interface ResolveOptions {
    */
   builtins?: ReadonlyMap<string, ReadonlySet<string>>;
   /**
+   * Declarations of the platform a repository runs on, from
+   * `Registry.platforms()`, for when the platform itself is not in the tree.
+   *
+   * A reference still unresolved after every rung, whose name the platform
+   * declares, is marked `$.platform` and gets a `platform` edge to a leaf node
+   * `platform:<id>:<qname>` -- so a trace ends at the platform call instead of
+   * stopping silently, and the blind-spot tiers stop counting it. A catalog
+   * applies only when the index references one of its markers and declares
+   * fewer than half of its functions: an index of the platform itself resolves
+   * those names to real symbols.
+   */
+  platforms?: readonly PlatformDeclarations[];
+  /**
    * First-party module prefixes, from `Registry.moduleMap(root)`: composer.json's
    * psr-4 map, tsconfig's path aliases.
    *
@@ -106,6 +119,8 @@ export interface ResolveReport {
   receiverExternal: number;
   /** Member refs dropped because the receiver is a runtime or library global. */
   runtimeReceiver: number;
+  /** Unresolved because a platform catalog declares the name. */
+  platform: number;
   ambiguous: number;
   edges: number;
   byConfidence: Record<string, number>;
@@ -113,6 +128,24 @@ export interface ResolveReport {
 }
 
 type Raw = GraphDb['db'];
+
+/** One platform's declarations, as a pack ships them. */
+export interface PlatformDeclarations {
+  /** Stable id, used in leaf node ids. */
+  readonly id: string;
+  readonly label: string;
+  /** The language whose files may call into it. */
+  readonly language: string;
+  /** Catalog version; a change re-resolves everything. */
+  readonly version: string;
+  /** Function names only code written for this platform calls. */
+  readonly markers: readonly string[];
+  /** Name -> kind (`function`, `class`, `interface`, `trait`), loaded lazily. */
+  readonly declarations: () => ReadonlyMap<string, string>;
+}
+
+/** Edge type from a symbol to a platform leaf. */
+export const PLATFORM_EDGE = 'platform';
 
 const ROLE_TO_EDGE: Record<string, string> = {
   call: 'calls',
@@ -180,7 +213,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
   const report: ResolveReport = {
     paths: [], filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0, external: 0,
-    receiverExternal: 0, runtimeReceiver: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
+    receiverExternal: 0, runtimeReceiver: 0, platform: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
   };
 
   db.transaction(() => {
@@ -188,7 +221,12 @@ export function resolve(options: ResolveOptions): ResolveReport {
     // interop-group rule the resolution rungs use.
     buildLanguageGroups(raw, options.interop);
 
-    scopeToFiles(raw, options.files, options.changes);
+    // Whether a catalog applies depends on the whole index, so a change in that
+    // answer revisits every file rather than only the edited ones.
+    const platforms = activePlatforms(raw, options.platforms);
+    const platformKey = JSON.stringify(platforms.map((p) => `${p.id}@${p.version}`));
+    const platformChanged = (db.getMeta('platforms') ?? '[]') !== platformKey;
+    scopeToFiles(raw, platformChanged ? undefined : options.files, platformChanged ? undefined : options.changes);
     report.paths = (raw.prepare('SELECT f.path FROM files f JOIN _target_files t ON t.file_id=f.id ORDER BY f.path').all() as {path:string}[]).map((row) => row.path);
     report.filesResolved = count(raw, `SELECT count(*) c FROM _target_files`);
     report.refsConsidered = count(
@@ -277,8 +315,12 @@ export function resolve(options: ResolveOptions): ResolveReport {
     progress('undeclared names');
     markUndeclared(raw);
 
+    progress('platform names');
+    report.platform = markPlatform(raw);
+
     progress('edges');
     buildEdges(raw);
+    buildPlatformEdges(raw);
 
     progress('dependencies');
     buildDeps(raw);
@@ -296,6 +338,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
     report.byConfidence = confidenceHistogram(raw);
 
     dropTemp(raw);
+    db.setMeta('platforms', platformKey);
     db.setMeta('resolved_at', String(Date.now()));
   });
 
@@ -370,12 +413,13 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: R
     UPDATE refs SET
       resolved_symbol = NULL,
       confidence = 0.0,
-      meta = json_remove(meta, '$.external', '$.runtime', '$.undeclared', '$.candidates', '$.ambiguous', '$.candidateKind')
+      meta = json_remove(meta, '$.external', '$.runtime', '$.undeclared', '$.candidates', '$.ambiguous', '$.candidateKind', '$.platform')
     WHERE file_id IN (SELECT file_id FROM _target_files)
       AND (resolved_symbol IS NOT NULL OR confidence != 0
         OR json_type(meta,'$.external') IS NOT NULL OR json_type(meta,'$.runtime') IS NOT NULL
         OR json_type(meta,'$.undeclared') IS NOT NULL OR json_type(meta,'$.candidates') IS NOT NULL
-        OR json_type(meta,'$.ambiguous') IS NOT NULL OR json_type(meta,'$.candidateKind') IS NOT NULL)
+        OR json_type(meta,'$.ambiguous') IS NOT NULL OR json_type(meta,'$.candidateKind') IS NOT NULL
+        OR json_type(meta,'$.platform') IS NOT NULL)
   `);
   raw.exec(`DELETE FROM deps WHERE file_id IN (SELECT file_id FROM _target_files)`);
   // Binding targets are resolver output too. Reset the bindings owned by this
@@ -1917,6 +1961,115 @@ function markUndeclared(raw: Raw): void {
 }
 
 /**
+ * Which platform catalogs apply to this index, loaded into `_platform`.
+ *
+ * Two facts about the index decide it, never the checkout's directory names. A
+ * plugin references the platform's markers (its hook functions) and declares
+ * none of the platform; an index of the platform itself declares most of the
+ * catalog, and every one of those names already resolves to a real symbol.
+ * Requiring a marker keeps a PHP application that happens to call `__()` from
+ * being read as code for a platform it never runs on.
+ */
+function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | undefined): PlatformDeclarations[] {
+  raw.exec(`DROP TABLE IF EXISTS _platform`);
+  raw.exec(`CREATE TEMP TABLE _platform (lang TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, platform TEXT NOT NULL, PRIMARY KEY (lang, name))`);
+  const active: PlatformDeclarations[] = [];
+  for (const platform of platforms ?? []) {
+    if (platform.markers.length === 0) continue;
+    const marks = platform.markers.map(() => '?').join(',');
+    const referenced = raw.prepare(
+      `SELECT 1 FROM refs r JOIN files f ON f.id = r.file_id
+        WHERE f.lang = ? AND r.receiver IS NULL AND r.name IN (${marks}) LIMIT 1`,
+    ).get(platform.language, ...platform.markers);
+    if (!referenced) continue;
+    const declarations = platform.declarations();
+    const functions = [...declarations].filter(([, kind]) => kind === 'function').map(([name]) => name);
+    raw.exec(`DROP TABLE IF EXISTS _platform_fn`);
+    raw.exec(`CREATE TEMP TABLE _platform_fn (name TEXT PRIMARY KEY)`);
+    const fn = raw.prepare(`INSERT OR IGNORE INTO _platform_fn (name) VALUES (?)`);
+    for (const name of functions) fn.run(name);
+    const declared = count(raw, `SELECT count(DISTINCT s.qname) c FROM symbols s JOIN _platform_fn p ON p.name = s.qname
+      WHERE s.kind = 'function' AND s.lang = '${platform.language.replace(/'/g, "''")}'`);
+    raw.exec(`DROP TABLE IF EXISTS _platform_fn`);
+    if (declared * 2 >= functions.length) continue;
+    const insert = raw.prepare(`INSERT OR IGNORE INTO _platform (lang, name, kind, platform) VALUES (?, ?, ?, ?)`);
+    for (const [name, kind] of declarations) insert.run(platform.language, name, kind, platform.id);
+    active.push(platform);
+  }
+  return active;
+}
+
+/**
+ * References the platform answers, once every rung has had its turn.
+ *
+ * Only what is still unresolved, so a repository's own declaration of a name --
+ * a polyfill, a test double -- always wins. A bare call matches a platform
+ * function and a class reference a platform class; a static call on a platform
+ * class names that class's member. A namespace-qualified name is someone else's.
+ * Records `$.platform` with the leaf's qualified name and kind.
+ */
+function markPlatform(raw: Raw): number {
+  raw.exec(`DROP TABLE IF EXISTS _platform_ref`);
+  raw.exec(`
+    CREATE TEMP TABLE _platform_ref AS
+    SELECT r.id AS ref_id, p.platform AS platform,
+           CASE WHEN r.receiver IS NULL THEN p.name ELSE p.name || '::' || r.name END AS qname,
+           CASE WHEN r.receiver IS NULL THEN p.kind ELSE 'method' END AS kind
+      FROM refs r
+      JOIN _target_files t ON t.file_id = r.file_id
+      JOIN files f ON f.id = r.file_id
+      JOIN _platform p ON p.lang = f.lang AND p.name = CASE
+             WHEN r.receiver IS NULL THEN r.name
+             WHEN substr(r.receiver, 1, 1) = '$' THEN NULL
+             ELSE ltrim(r.receiver, '\\') END
+     WHERE r.resolved_symbol IS NULL
+       AND json_extract(r.meta, '$.external') IS NULL
+       AND json_extract(r.meta, '$.runtime') IS NULL
+       AND (r.receiver IS NOT NULL OR json_extract(r.meta, '$.qualified') IS NULL
+            OR ltrim(json_extract(r.meta, '$.qualified'), '\\') = r.name)
+       AND CASE
+             WHEN r.receiver IS NOT NULL THEN r.role = 'call' AND p.kind != 'function'
+             WHEN r.role = 'call' THEN p.kind = 'function'
+             ELSE r.role IN ('new', 'extends', 'implements', 'return-type') AND p.kind != 'function'
+           END
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _platform_ref_id ON _platform_ref(ref_id)`);
+  raw.exec(`
+    UPDATE refs SET meta = json_set(meta, '$.platform',
+      json_object('id', (SELECT platform FROM _platform_ref p WHERE p.ref_id = refs.id),
+                  'qname', (SELECT qname FROM _platform_ref p WHERE p.ref_id = refs.id),
+                  'kind', (SELECT kind FROM _platform_ref p WHERE p.ref_id = refs.id)))
+     WHERE id IN (SELECT ref_id FROM _platform_ref)
+  `);
+  return count(raw, `SELECT count(*) c FROM _platform_ref`);
+}
+
+/**
+ * Edges from the calling symbol to each platform leaf it calls or constructs.
+ *
+ * The leaf has no row in `symbols`: its id, `platform:<id>:<qname>`, is the
+ * whole node, and the edge's meta carries its kind and call sites. Kept out of
+ * the control kinds, so flows and clusters -- which are about this repository's
+ * own code -- are unchanged; traces render it as a leaf.
+ */
+function buildPlatformEdges(raw: Raw): void {
+  raw.exec(`
+    INSERT INTO edges (src, dst, type, confidence, weight, meta)
+    SELECT o.symbol_id AS src,
+           'platform:' || p.platform || ':' || p.qname AS dst,
+           '${PLATFORM_EDGE}', 0.9, COUNT(*),
+           json_object('kind', p.kind, 'qname', p.qname, 'role', MIN(r.role), 'call_sites', json_group_array(
+             json_object('path', f.path, 'line', r.line, 'col', r.col, 'off', r.off)))
+      FROM _platform_ref p
+      JOIN refs r  ON r.id = p.ref_id AND r.role IN ('call', 'new')
+      JOIN files f ON f.id = r.file_id
+      JOIN _scope_owner o ON o.scope_id = r.scope_id
+     GROUP BY o.symbol_id, p.platform, p.qname
+    ON CONFLICT(src, dst, type) DO UPDATE SET weight = weight + excluded.weight
+  `);
+}
+
+/**
  * Ambiguous names.
  *
  * Prototype drops these outright -- it resolves only when a name is globally unique.
@@ -1940,6 +2093,9 @@ function recordAmbiguous(raw: Raw, builtins: ReadonlyMap<string, ReadonlySet<str
     const insert = raw.prepare(`INSERT OR IGNORE INTO _builtin (lang, name) VALUES (?, ?)`);
     for (const [lang, names] of builtins) for (const name of names) insert.run(lang, name);
   }
+  // The same holds for the platform a plugin runs on: `\get_option()` is the
+  // platform's function, not a guess between local methods of that name.
+  raw.exec(`INSERT OR IGNORE INTO _builtin (lang, name) SELECT lang, name FROM _platform`);
   raw.exec(`
     DELETE FROM _want WHERE ref_id IN (
       SELECT w.ref_id FROM _want w
@@ -2113,7 +2269,7 @@ function dropTemp(raw: Raw): void {
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
     '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names',
-    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain',
+    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

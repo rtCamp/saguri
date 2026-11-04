@@ -40,6 +40,7 @@ resolve({
   interop: registry.languageInterop(),
   globals: registry.runtimeGlobals(),
   builtins: registry.languageVocabulary(),
+  platforms: registry.platforms(),
 });
 
 const rows = db.db

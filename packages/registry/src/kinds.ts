@@ -42,6 +42,7 @@ export const CORE_EDGE_KINDS: readonly EdgeKind[] = [
   { id: 'returns', label: 'returns', weight: 5, control: false, color: '#a3a3a3', description: 'Declared return type.' },
   { id: 'reads', label: 'reads', weight: 2, control: false, color: '#84cc16', description: 'Reads a symbol.' },
   { id: 'writes', label: 'writes', weight: 2, control: false, color: '#eab308', description: 'Writes a symbol.' },
+  { id: 'platform', label: 'platform', weight: 1, control: false, color: '#94a3b8', description: 'A call into the platform the repository runs on, which is not in the tree. The target is a leaf: `platform:<id>:<qname>`.' },
 ];
 
 export const CORE_SYMBOL_KINDS: readonly SymbolKind[] = [

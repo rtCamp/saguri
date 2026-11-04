@@ -150,7 +150,7 @@ export function handle(request: Request, api: ReturnType<typeof buildApi>): Resp
   if (path === '/api/blind-spots') {
     const raw = url.searchParams.get('category');
     const category =
-      raw === 'builtin' || raw === 'global' || raw === 'dependency' ||
+      raw === 'builtin' || raw === 'global' || raw === 'platform' || raw === 'dependency' ||
       raw === 'undeclared' || raw === 'unknown'
         ? raw
         : undefined;

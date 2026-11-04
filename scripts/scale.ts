@@ -188,6 +188,7 @@ async function measure(fileCount: number): Promise<Run> {
       interop: registry.languageInterop(),
       globals: registry.runtimeGlobals(),
       builtins: registry.languageVocabulary(),
+      platforms: registry.platforms(),
       moduleMap: await registry.moduleMap(root),
       ...(wantPhases
         ? {

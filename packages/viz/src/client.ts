@@ -89,6 +89,7 @@ export const PAGE = String.raw`<!doctype html>
         <option value="dependency">dependencies</option>
         <option value="builtin">language builtins</option>
         <option value="global">runtime / external</option>
+        <option value="platform">platform it runs on</option>
       </select>
     </div>
     <div class="row">
