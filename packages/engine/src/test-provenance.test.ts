@@ -82,3 +82,32 @@ test('facts a test derives about production code are not recorded either',async(
     }finally{db.close();}
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('fixture manifests and hook declarations under tests are not read as the product',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'sgr-test-prov-fixtures-'));
+  try{
+    write(root,'app/hooks.py','app_name = "app"\nscheduler_events = {"daily": ["app.tasks.nightly"]}\n');
+    write(root,'app/tasks.py','def nightly():\n    pass\n\ndef hourly():\n    pass\n');
+    // A fixture app the test suite loads, pointing at production code.
+    write(root,'tests/fixtures/hooks.py','app_name = "fixture"\nscheduler_events = {"hourly": ["app.tasks.hourly"]}\n');
+    write(root,'package.json',JSON.stringify({name:'client',dependencies:{'left-pad':'1.0.0'}}));
+    write(root,'tests/fixtures/package.json',JSON.stringify({name:'fixture',dependencies:{'fixture-only-dep':'1.0.0'}}));
+    const check=async()=>{
+      const db=GraphDb.open({root,readonly:true});try{
+        const names=(db.db.prepare('SELECT kind,name FROM entities ORDER BY kind,name').all() as {kind:string;name:string}[]).map((row)=>`${row.kind}:${row.name}`);
+        assert.ok(names.some((name)=>name.startsWith('package:left-pad')),names.join(','));
+        assert.ok(!names.some((name)=>name.includes('fixture-only-dep')),'fixture manifest dependency');
+        assert.ok(!names.some((name)=>name.includes('tests/fixtures')),'fixture manifest entity');
+        const hourly=db.db.prepare("SELECT count(*) c FROM edges e JOIN symbols s ON s.id=e.dst WHERE s.name='hourly' AND e.type LIKE '%:%'").get() as {c:number};
+        assert.equal(hourly.c,0,'fixture scheduler entry');
+        const nightly=db.db.prepare("SELECT count(*) c FROM edges e JOIN symbols s ON s.id=e.dst WHERE s.name='nightly' AND e.type LIKE '%:%'").get() as {c:number};
+        assert.ok(nightly.c>0,'production scheduler entry');
+      }finally{db.close();}
+    };
+    await indexGraph(root,{parallel:false});await check();
+    // An index from before tests had a provenance converges on the next incremental run.
+    const db=GraphDb.open({root});try{db.db.run("UPDATE files SET provenance='first_party'");db.setMeta('provenance_signature','before-test-provenance');}finally{db.close();}
+    await indexGraph(root,{parallel:false});
+    await check();
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

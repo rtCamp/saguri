@@ -55,7 +55,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
   const contributions: ClassContribution[] = [];
 
   const aux = raw
-    .query<AuxFile, []>(`SELECT id, path FROM files WHERE lang IS NULL`)
+    .query<AuxFile, []>(`SELECT id, path FROM files WHERE lang IS NULL AND provenance <> 'test'`)
     .all();
 
   const hooksFiles = aux.filter((f) => f.path.endsWith('hooks.py') || f.path.endsWith('/hooks.py'));
@@ -64,7 +64,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
   // hooks.py is Python, so it is also indexed as source; read it from the
   // auxiliary list or fall back to the source list.
   const hooksFromSource = raw
-    .query<AuxFile, []>(`SELECT id, path FROM files WHERE path LIKE '%hooks.py'`)
+    .query<AuxFile, []>(`SELECT id, path FROM files WHERE path LIKE '%hooks.py' AND provenance <> 'test'`)
     .all();
   const allHooks = dedupe([...hooksFiles, ...hooksFromSource]);
 
