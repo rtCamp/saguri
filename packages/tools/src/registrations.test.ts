@@ -145,3 +145,53 @@ test('many registrations never crowd the relations out of the response budget', 
   assert.equal(small.registrations.length, 2);
   assert.equal(small.registrationsTruncated, false);
 });
+
+test('an ambiguous callback target is not presented as resolved', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sgr-registrations-'));
+  dirs.push(root);
+  writeFileSync(join(root, 'a.php'), `<?php
+class First { public function handle() {} }
+class Second { public function handle() {} }
+function wire($obj) { add_action('init', [$obj, 'handle']); }`);
+  const db = GraphDb.open({ path: ':memory:', root });
+  try {
+    const registry = buildRegistry();
+    await index({ root, db, registry });
+    resolve({ db });
+    for (const pack of registry.packs()) for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+    const tools = toolsByName(buildCommands(registry));
+    const [registration] = (tools.get('refs')!.run(db, { symbol: 'wire', callees: true }) as any).registrations;
+    assert.equal(registration.hook, 'init');
+    assert.equal(registration.callback, '$obj::handle');
+    assert.ok(registration.callbackConfidence < 0.5, `callback confidence ${registration.callbackConfidence}`);
+    assert.equal(registration.callbackId, null);
+    assert.equal(registration.callbackQname, null);
+    assert.equal(registration.resolution, 'ambiguous');
+  } finally { db.close(); }
+});
+
+test('registrations never stop a cursor from advancing through the relations', () => {
+  const sites = Array.from({ length: 5 }, (_, i) => ({ path: 'inc/classes/class-assets.php', line: 10 + i, col: 4 }));
+  const items = Array.from({ length: 3 }, (_, i) => ({ id: `id${i}`, qname: `Plugin\\Assets::helper_${i}`, kind: 'method', path: 'inc/classes/class-assets.php', line: i, type: 'calls', confidence: 1, provenance: 'first_party', callSites: sites }));
+  const registration = { registeredBy: 'owner0123456789', registeredByQname: 'Plugin\\Assets::register_hooks', role: 'listens', hook: 'init', hookId: 'hook0',
+    hookKind: 'action', framework: 'x', pattern: false, callback: '$this::boot', callbackId: 'cb0', callbackQname: 'Plugin\\Assets::boot', callbackConfidence: 1,
+    callbackPath: 'inc/classes/class-assets.php', callbackLine: 3, priority: 10, resolution: 'local', external: false, confidence: 1, path: 'inc/classes/class-assets.php', line: 5 };
+  const value = { items, truncated: false, total: 3, registrations: [registration], registrationsTotal: 1, registrationsTruncated: false };
+  for (const json of [true, false]) {
+    let cursor: string | undefined;
+    const seen: string[] = [];
+    for (let page = 0; page < 10; page++) {
+      const text = formatResult(value, { json, budget: 400, ...(cursor ? { cursor } : {}) }).text;
+      if (json) {
+        const parsed = JSON.parse(text);
+        seen.push(...parsed.items.map((item: any) => item.id));
+        cursor = parsed.cursor ?? undefined;
+      } else {
+        seen.push(...[...text.matchAll(/id=(id\d)/g)].map((match) => match[1]!));
+        cursor = /cursor=([A-Za-z0-9_-]+)/.exec(text)?.[1];
+      }
+      if (!cursor) break;
+    }
+    assert.deepEqual(seen, ['id0', 'id1', 'id2'], json ? 'json' : 'text');
+  }
+});

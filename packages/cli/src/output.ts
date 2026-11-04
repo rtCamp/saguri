@@ -131,14 +131,21 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
   const stamp=digest(value);let offset=0;let parts:Record<string,number>={};
   if(options.cursor){try{const cursor=JSON.parse(Buffer.from(options.cursor,'base64url').toString());if(cursor.stamp!==stamp)throw new Error();offset=cursor.offset;parts=cursor.parts??{};if(!Number.isInteger(offset)||offset<0||!parts||typeof parts!=='object'||Object.values(parts).some((position)=>!Number.isInteger(position)||Number(position)<0))throw new Error();}catch{throw new Error('invalid or stale cursor; repeat the query without --cursor');}}
   const emitted:any[]=[];let result:any=value;
-  if(list&&!Array.isArray(value)&&Array.isArray(value?.registrations))value=fitRegistrations(value,options,cap,offset===0&&!Object.keys(parts).length);
+  const measure=(next:any,item:any)=>Array.isArray(item?.members)||options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
+  if(list&&!Array.isArray(value)&&Array.isArray(value?.registrations)){
+    // The first relation must still fit beside the registrations, or the
+    // cursor would hand back the same empty page forever.
+    const first=list[offset];
+    const fits=(candidate:any)=>first===undefined||measure({...candidate,[key!]:[first]},first)<=cap-256;
+    value=fitRegistrations(value,options,cap,offset===0&&!Object.keys(parts).length,fits);
+  }
   if(list){
     const response:any[]=[];let nextOffset=offset;let nextParts:Record<string,number>={};
     for(let index=offset;index<list.length;index++){
       const item=list[index];const next=Array.isArray(value)?{items:[...response,item],total:list.length}:{...value,[key!]:[...response,item]};
       // Export receipts cover the structured cluster, even when its text
       // summary is small. Preserve member paging before acknowledging it.
-      const size=Array.isArray(item?.members)||options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
+      const size=measure(next,item);
       if(Object.keys(parts).length||size>cap-256){
         if(!response.length&&item&&(Array.isArray(item.members)||isHook(item))){
           const page=nestedPage(item,parts,cap-320);
@@ -159,16 +166,17 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
 
 /**
  * Registrations ride along with refs and trace answers, so they must never
- * crowd the relations out: they get at most half the budget, appear on the
- * first page only (later cursor pages leave the fields out), and say when they were cut.
+ * crowd the relations out: they get at most half the budget, always leave
+ * room for the first relation, appear on the first page only (later cursor pages leave the fields out), and say when they were cut.
  */
-function fitRegistrations(value:any,options:{json:boolean;compact?:boolean;body?:boolean},cap:number,first:boolean):any {
+function fitRegistrations(value:any,options:{json:boolean;compact?:boolean;body?:boolean},cap:number,first:boolean,fits:(candidate:any)=>boolean):any {
   const all=value.registrations;const total=value.registrationsTotal??all.length;
   if(!first){const {registrations:_r,registrationsTotal:_t,registrationsTruncated:_c,...rest}=value;return rest;}
   const size=(registrations:any[])=>{const probe={registrations,registrationsTotal:total,registrationsTruncated:true};return options.json||options.compact?JSON.stringify(probe).length:registrationText(probe).length;};
   let kept=all.length;
-  while(kept>0&&size(all.slice(0,kept))>cap/2)kept--;
-  return kept===all.length?value:{...value,registrations:all.slice(0,kept),registrationsTruncated:true};
+  const page=(count:number)=>count===all.length?value:{...value,registrations:all.slice(0,count),registrationsTruncated:true};
+  while(kept>0&&(size(all.slice(0,kept))>cap/2||!fits(page(kept))))kept--;
+  return page(kept);
 }
 
 function nestedPage(item:any, positions:Record<string,number>, cap:number) {

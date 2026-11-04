@@ -22,11 +22,16 @@ export interface Registration {
   framework: string;
   pattern: boolean;
   callback: string | null;
-  /** The resolved callback symbol, or null when it did not resolve. */
+  /**
+   * The resolved callback symbol, or null when it did not resolve or resolved
+   * only below the confidence floor (then `resolution` is `ambiguous`).
+   */
   callbackId: string | null;
   callbackQname: string | null;
   callbackPath: string | null;
   callbackLine: number | null;
+  /** Confidence of the hook-to-callback dispatch edge, null without a target. */
+  callbackConfidence: number | null;
   priority: number | null;
   resolution: string | null;
   external: boolean;
@@ -53,7 +58,8 @@ const parse = (text: string | null): any => { try { return JSON.parse(text || '{
 /** Registrations made directly by any of `ids`, in the order the ids are given, then by site. */
 export function registrationsBy(db: GraphDb, ids: readonly string[], options: { limit?: number; minConfidence?: number } = {}): Registrations {
   const limit = Math.max(1, Math.min(1000, Math.floor(options.limit ?? 25)));
-  const minConfidence = options.minConfidence ?? 0;
+  // The same floor every relation query uses: below it a target is a guess.
+  const minConfidence = options.minConfidence ?? 0.5;
   const edges = db.db.prepare(`SELECT e.src, s.qname srcQname, r.role, e.confidence, e.meta,
       n.id hookId, n.name hook, n.kind hookKind, n.framework, n.meta hookMeta
     FROM edges e
@@ -63,6 +69,11 @@ export function registrationsBy(db: GraphDb, ids: readonly string[], options: { 
     WHERE e.src = ? AND e.confidence >= ?
     ORDER BY r.role, n.name, e.type`);
   const callback = db.db.prepare('SELECT s.qname, f.path, s.line_start line FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?');
+  // A registration edge is certain when the hook name is literal; whether the
+  // callback is the right symbol lives on the dispatch edge, hook -> callback.
+  const dispatch = db.db.prepare(`SELECT max(e.confidence) c FROM edges e
+    JOIN edge_roles r ON r.kind = e.type AND r.role = 'dispatches'
+    WHERE e.src = ? AND e.dst = ?`);
   const all: Registration[] = [];
   for (const id of new Set(ids)) {
     const own: Registration[] = [];
@@ -77,20 +88,27 @@ export function registrationsBy(db: GraphDb, ids: readonly string[], options: { 
       // An edge without callback evidence still records that the hook was touched.
       if (!records.length) {
         for (const site of (Array.isArray(meta.call_sites) && meta.call_sites.length ? meta.call_sites : [null])) {
-          own.push({ ...base, callback: null, callbackId: null, callbackQname: null, callbackPath: null, callbackLine: null,
+          own.push({ ...base, callback: null, callbackId: null, callbackQname: null, callbackPath: null, callbackLine: null, callbackConfidence: null,
             priority: null, resolution: null, external: false, path: site?.path ?? null, line: site?.line ?? null });
         }
         continue;
       }
       for (const record of records) {
-        const target = typeof record?.target_id === 'string' ? record.target_id : null;
+        const candidate = typeof record?.target_id === 'string' ? record.target_id : null;
+        // Removals never get a dispatch edge; their target is as sure as the removal itself.
+        const callbackConfidence = candidate
+          ? row.role === 'removes' ? row.confidence : (dispatch.get(row.hookId, candidate) as { c: number | null } | undefined)?.c ?? null
+          : null;
+        const confident = candidate !== null && callbackConfidence !== null && callbackConfidence >= minConfidence;
+        const target = confident ? candidate : null;
         const found = target ? callback.get(target) as { qname: string; path: string; line: number } | undefined : undefined;
         own.push({
           ...base,
           callback: typeof record?.callback_name === 'string' ? record.callback_name : found?.qname ?? null,
           callbackId: target, callbackQname: found?.qname ?? null, callbackPath: found?.path ?? null, callbackLine: found?.line ?? null,
+          callbackConfidence,
           priority: typeof record?.priority === 'number' ? record.priority : null,
-          resolution: typeof record?.resolution === 'string' ? record.resolution : null,
+          resolution: candidate && !confident ? 'ambiguous' : typeof record?.resolution === 'string' ? record.resolution : null,
           external: record?.external === true,
           path: record?.site?.path ?? null, line: record?.site?.line ?? null,
         });
