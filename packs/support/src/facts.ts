@@ -1,7 +1,7 @@
 import { entityId, type GraphDb } from '@saguri/core';
 import { scanSecrets } from '../../../packages/indexer/src/secrets.ts';
 
-export interface Literal { kind: string; value?: any; line?: number; properties?: Record<string, Literal>; target?: string; raw?: string; late?: boolean; parent?: boolean; fallback?: string; trait?: boolean; constant?: string; confidence?: number; }
+export interface Literal { kind: string; value?: any; line?: number; properties?: Record<string, Literal>; target?: string; raw?: string; late?: boolean; parent?: boolean; fallback?: string; trait?: boolean; constant?: string; confidence?: number; concat?: Literal[]; }
 export interface Call { id: number; name: string; receiver: string | null; args: Literal[]; path: string; line: number; owner: string; meta: Record<string, any>; }
 export class Facts {
   readonly db: GraphDb;
@@ -66,16 +66,90 @@ export class ConstantFolder {
   readonly #notes: string[];
   readonly #cache = new Map<string, string | null>();
   #definitions: Map<string, Definitions> | undefined;
+  #assigns: Map<string, Set<string>> | undefined;
+  #subclasses: Map<string, string[]> | undefined;
   #hierarchy: Map<string, { kind: string; extends: string[]; traits: string[]; inherited: string[] }> | undefined;
   constructor(db: GraphDb, notes: string[]) { this.#db = db; this.#notes = notes; }
 
   fold(args: Literal[]): Literal[] {
-    if (!args.some((arg) => arg?.kind === 'const')) return args;
-    return args.map((arg) => {
-      if (arg?.kind !== 'const' || typeof arg.target !== 'string') return arg;
+    if (!args.some((arg) => arg?.kind === 'const' || Array.isArray(arg?.concat))) return args;
+    return args.map((arg) => this.foldOne(arg));
+  }
+
+  /**
+   * One argument: a constant, or a concatenation (or lone `$this->name`) whose
+   * pieces all fold, becomes a string. A concatenation that only partly folds
+   * keeps its folded pieces, so a pass can still read it as a pattern.
+   */
+  foldOne(arg: Literal): Literal {
+    if (arg?.kind === 'const' && typeof arg.target === 'string') {
       const value = this.value(arg);
       return value === null ? arg : { kind: 'string', value, constant: arg.raw ?? arg.target, ...(arg.late ? { confidence: 0.9 } : {}) };
-    });
+    }
+    if (!Array.isArray(arg?.concat)) return arg;
+    const parts = arg.concat.map((part) => part.kind === 'property' ? this.#propertyPart(part) : this.foldOne(part));
+    if (parts.every((part) => part.kind === 'string' && typeof part.value === 'string')) {
+      const late = parts.some((part) => part.confidence !== undefined && part.confidence < 1);
+      return { kind: 'string', value: parts.map((part) => part.value).join(''), constant: arg.value ?? arg.raw, ...(late ? { confidence: 0.9 } : {}) };
+    }
+    return { ...arg, concat: parts };
+  }
+
+  /**
+   * `$this->name` as the string default its class declares, when nothing in
+   * that class, its ancestors or its subclasses reassigns it, and no subclass
+   * redeclares a different default: `$this` may be any subclass instance, so
+   * `parent::__construct(); $this->namespace = 'v2';` in a child changes the
+   * value a parent method reads. Writes from outside (`$obj->name = ...`) are
+   * not recorded, so the result still carries confidence 0.9.
+   */
+  #propertyPart(part: Literal): Literal {
+    const target = part.target!;
+    const split = target.lastIndexOf('::');
+    const name = target.slice(split + 3);
+    const owners = part.trait ? this.#users(target.slice(0, split).toLowerCase()) : [target.slice(0, split).toLowerCase()];
+    const assigns = (cls: string) => this.#lineage(cls).some((c) => this.#assigned().get(c)?.has(name));
+    if (!owners.length || owners.some(assigns)) return part;
+    const value = this.value(part);
+    if (value === null) return part;
+    const property = target.slice(split + 2);
+    for (const sub of owners.flatMap((cls) => this.#descendants(cls))) {
+      if (assigns(sub) || this.value({ kind: 'property', target: `${sub}::${property}` }) !== value) return part;
+    }
+    return { kind: 'string', value, constant: part.raw ?? target, confidence: 0.9 };
+  }
+
+  /** Every class or trait whose lineage includes `cls`, excluding `cls` itself. */
+  #descendants(cls: string): string[] {
+    if (!this.#subclasses) {
+      this.#bases([], 'traits');
+      this.#subclasses = new Map();
+      for (const c of this.#hierarchy!.keys()) {
+        for (const base of this.#lineage(c)) if (base !== c) this.#subclasses.set(base, [...(this.#subclasses.get(base) ?? []), c]);
+      }
+    }
+    return this.#subclasses.get(cls) ?? [];
+  }
+
+  /** A class, the traits it composes and everything it inherits, nearest first. */
+  #lineage(cls: string): string[] {
+    const out: string[] = [];
+    let level = [cls];
+    for (let depth = 0; depth < 8 && level.length; depth++) {
+      const composed = this.#composed(level).filter((c) => !out.includes(c));
+      out.push(...composed);
+      level = this.#bases(composed, 'inherited');
+    }
+    return out;
+  }
+
+  /** Properties each class reassigns through `$this->name = ...`. */
+  #assigned(): Map<string, Set<string>> {
+    if (this.#assigns) return this.#assigns;
+    this.#assigns = new Map();
+    const rows = this.#db.db.prepare("SELECT s.qname, json_extract(s.meta,'$.assigns') AS assigns FROM symbols s JOIN files f ON f.id=s.file_id WHERE json_type(s.meta,'$.assigns')='array' AND f.lang='php'").all() as { qname: string; assigns: string }[];
+    for (const row of rows) this.#assigns.set(row.qname.toLowerCase(), new Set(JSON.parse(row.assigns) as string[]));
+    return this.#assigns;
   }
 
   value(arg: Literal): string | null {
@@ -183,6 +257,10 @@ export class ConstantFolder {
     };
     const declared = this.#db.db.prepare("SELECT s.qname, CASE WHEN json_type(s.meta,'$.value')='text' THEN json_extract(s.meta,'$.value') END AS value FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.kind='constant' AND f.lang='php'").all() as { qname: string; value: string | null }[];
     for (const row of declared) add(row.qname, row.value);
+    // Property defaults, keyed `Class::$name`. One declared without a string
+    // default is unknown: it shadows whatever a parent declares.
+    const properties = this.#db.db.prepare("SELECT s.qname, CASE WHEN json_type(s.meta,'$.value')='text' THEN json_extract(s.meta,'$.value') END AS value FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.kind='property' AND s.qname LIKE '%::$%' AND f.lang='php'").all() as { qname: string; value: string | null }[];
+    for (const row of properties) add(row.qname, row.value);
     // Only the builtin: not `$x->define()`, `Foo::define()`, `Ns\define()`, or an
     // unqualified call that may mean a user function named define.
     const calls = this.#db.db.prepare(`SELECT r.meta, r.resolved_symbol IS NOT NULL AS bound FROM refs r JOIN files f ON f.id=r.file_id

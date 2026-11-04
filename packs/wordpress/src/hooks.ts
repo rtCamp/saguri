@@ -61,11 +61,15 @@ export interface EntityCall {
   extra?: Record<number, string>;
 }
 
-/** Framework objects that become first-class nodes. */
+/**
+ * Framework objects that become first-class nodes.
+ *
+ * REST routes are not here: a route is its namespace and path joined, with
+ * callbacks inside an options array, and the facts pass builds it whole.
+ */
 export const ENTITY_CALLS: readonly EntityCall[] = [
   { fn: 'register_post_type', nameArg: 0, kind: 'post_type' },
   { fn: 'register_taxonomy', nameArg: 0, kind: 'taxonomy' },
-  { fn: 'register_rest_route', nameArg: 0, kind: 'rest_route', extra: { 1: 'route' } },
   { fn: 'add_shortcode', nameArg: 0, kind: 'shortcode' },
   { fn: 'register_block_type', nameArg: 0, kind: 'block' },
   { fn: 'register_setting', nameArg: 1, kind: 'setting' },
@@ -358,9 +362,16 @@ function handleHook(
   });
 }
 
-interface CallbackTarget {
+export interface CallbackTarget {
   id: string;
   confidence: number;
+}
+
+/** Where a callback was registered: the file, and the symbol the call is written in. */
+export interface CallbackSite {
+  file_id: number;
+  owner: string | null;
+  owner_qname: string | null;
 }
 
 /**
@@ -370,7 +381,7 @@ interface CallbackTarget {
  * looks at the callback's bare name only, ignores `[$this, 'method']`
  * receivers entirely, and emits nothing at all for closures.
  */
-function resolveCallback(arg: Arg, row: RefRow, raw: GraphDb['db']): CallbackTarget | null {
+export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db']): CallbackTarget | null {
   const bySameFile = raw.prepare(
     `SELECT id FROM symbols WHERE file_id = ? AND qname = ? LIMIT 1`,
   );
@@ -391,7 +402,10 @@ function resolveCallback(arg: Arg, row: RefRow, raw: GraphDb['db']): CallbackTar
     // 'Class::method' or 'function_name'.
     if (arg.value.includes('::')) {
       const hit = (byQname.get(arg.value) ?? bySameFile.get(row.file_id, arg.value)) as { id: string } | null;
-      return hit ? { id: hit.id, confidence: 0.9 } : null;
+      if (hit) return { id: hit.id, confidence: 0.9 };
+      const split = arg.value.lastIndexOf('::');
+      const inherited = inheritedMethod(arg.value.slice(0, split).replace(/^\\+/, ''), arg.value.slice(split + 2), raw);
+      return inherited ? { id: inherited, confidence: 0.8 } : null;
     }
     const exact = byQname.get(arg.value) as { id: string } | null;
     if (exact) return { id: exact.id, confidence: 0.9 };
@@ -399,26 +413,112 @@ function resolveCallback(arg: Arg, row: RefRow, raw: GraphDb['db']): CallbackTar
     return loose ? { id: loose.id, confidence: loose.n === 1 ? 0.8 : 0.35 } : null;
   }
 
-  if (arg.kind === 'array' && arg.value.length === 2) {
-    const [receiver, method] = arg.value as [string, string];
+  if (arg.kind === 'array' && arg.value.length === 2 && arg.value.every((part) => typeof part === 'string')) {
+    const [written, method] = arg.value as [string, string];
+    const receiver = SELF_RECEIVERS.has(written.toLowerCase()) ? 'self' : written;
     // `[$this, 'method']` -- the enclosing class owns the handler.
-    if (receiver === '$this' || receiver === 'self' || receiver === 'static') {
-      const cls = row.owner_qname?.includes('::') ? row.owner_qname.split('::')[0] : null;
+    if (receiver === '$this' || receiver === 'self') {
+      const cls = enclosingClass(row, raw);
       if (cls) {
         const hit = byQname.get(`${cls}::${method}`) as { id: string } | null;
         if (hit) return { id: hit.id, confidence: 0.95 };
+        // A controller usually inherits the handler from its base class.
+        const inherited = inheritedMethod(cls, method, raw);
+        if (inherited) return { id: inherited, confidence: 0.9 };
+        // Registered in a trait: `$this` is whichever class uses it. One
+        // handler shared by every such class is the handler.
+        const users = traitUsers(cls, raw);
+        const found = new Set(users.map((user) => (byQname.get(`${user}::${method}`) as { id: string } | null)?.id ?? inheritedMethod(user, method, raw)));
+        if (users.length && found.size === 1 && !found.has(null)) return { id: [...found][0]!, confidence: 0.85 };
       }
     }
     // `['ClassName', 'method']` or `[$obj, 'method']`.
     const bare = receiver.replace(/^\$/, '');
     const hit = byQname.get(`${bare}::${method}`) as { id: string } | null;
     if (hit) return { id: hit.id, confidence: 0.85 };
+    const inherited = inheritedMethod(bare, method, raw);
+    if (inherited) return { id: inherited, confidence: 0.8 };
 
     const loose = byName.get(method) as { id: string; n: number } | null;
     return loose ? { id: loose.id, confidence: loose.n === 1 ? 0.6 : 0.3 } : null;
   }
 
   return null;
+}
+
+/**
+ * The declaration of `method` that `cls` inherits, in PHP's order: the traits
+ * the class uses (nested traits after them), then its parent class, and so on
+ * up. Interfaces declare no bodies and are skipped.
+ */
+function inheritedMethod(cls: string, method: string, raw: GraphDb['db']): string | null {
+  const bases = raw.prepare(`SELECT DISTINCT r.role, p.qname, p.kind FROM symbols c JOIN scopes sc ON sc.symbol_id = c.id
+    JOIN refs r ON r.scope_id = sc.id AND r.role IN ('extends', 'implements') JOIN symbols p ON p.id = r.resolved_symbol
+    WHERE c.qname = ? AND c.kind IN ('class', 'trait', 'enum') ORDER BY p.qname`);
+  const find = raw.prepare(`SELECT id FROM symbols WHERE qname = ? AND kind = 'method' ORDER BY id LIMIT 1`);
+  const traitsOf = (owner: string, seen: Set<string>): string[] => {
+    const out: string[] = [];
+    for (const row of bases.all(owner) as { role: string; qname: string; kind: string }[]) {
+      if (row.kind !== 'trait' || seen.has(row.qname)) continue;
+      seen.add(row.qname);
+      out.push(row.qname, ...traitsOf(row.qname, seen));
+    }
+    return out;
+  };
+  const visited = new Set<string>([cls]);
+  let current: string | undefined = cls;
+  for (let depth = 0; depth < 16 && current; depth++) {
+    // The class's own declaration was already tried by the caller.
+    for (const owner of depth === 0 ? traitsOf(current, visited) : [current, ...traitsOf(current, visited)]) {
+      const hit = find.get(`${owner}::${method}`) as { id: string } | undefined;
+      if (hit) return hit.id;
+    }
+    const parent: { qname: string } | undefined = (bases.all(current) as { role: string; qname: string; kind: string }[]).find((row) => row.role === 'extends' && row.kind !== 'interface');
+    current = parent && !visited.has(parent.qname) ? parent.qname : undefined;
+    if (current) visited.add(current);
+  }
+  return null;
+}
+
+/** The classes that use a trait, directly or through another trait; empty for a class. */
+function traitUsers(trait: string, raw: GraphDb['db']): string[] {
+  const users = raw.prepare(`SELECT DISTINCT c.qname, c.kind FROM symbols p JOIN refs r ON r.resolved_symbol = p.id AND r.role = 'implements'
+    JOIN scopes sc ON sc.id = r.scope_id JOIN symbols c ON c.id = sc.symbol_id
+    WHERE p.qname = ? AND p.kind = 'trait' AND c.kind IN ('class', 'trait', 'enum') ORDER BY c.qname`);
+  const out: string[] = [];
+  const pending = [trait];
+  const seen = new Set(pending);
+  while (pending.length) {
+    for (const row of users.all(pending.pop()!) as { qname: string; kind: string }[]) {
+      if (seen.has(row.qname)) continue;
+      seen.add(row.qname);
+      if (row.kind === 'trait') pending.push(row.qname); else out.push(row.qname);
+    }
+  }
+  return out;
+}
+
+/** Receivers that name the class the call is written in. */
+const SELF_RECEIVERS = new Set(['self', 'static', '__class__', 'self::class', 'static::class', 'get_class($this)', 'get_class( $this )']);
+
+/**
+ * The class a registration is written in. A method's qname names it; a
+ * closure or arrow function inside a method (the usual `rest_api_init`
+ * callback) is found by walking up its scopes to the class that holds it.
+ */
+function enclosingClass(row: CallbackSite, raw: GraphDb['db']): string | null {
+  if (row.owner_qname?.includes('::')) return row.owner_qname.split('::')[0]!;
+  if (!row.owner) return null;
+  const found = raw.prepare(`WITH RECURSIVE up(id, depth) AS (
+      SELECT parent_id, 0 FROM scopes WHERE symbol_id = ?
+      UNION ALL SELECT s.parent_id, u.depth + 1 FROM up u JOIN scopes s ON s.id = u.id WHERE s.parent_id IS NOT NULL AND u.depth < 64
+    ) SELECT sym.qname, sym.kind FROM up u JOIN scopes sc ON sc.id = u.id JOIN symbols sym ON sym.id = sc.symbol_id
+      WHERE sym.kind IN ('class', 'trait', 'enum', 'method', 'function', 'file')
+        AND NOT (sym.kind = 'function' AND json_extract(sym.meta, '$.anonymous') = 1)
+      ORDER BY u.depth LIMIT 1`).get(row.owner) as { qname: string; kind: string } | undefined;
+  if (!found) return null;
+  if (found.kind === 'method') return found.qname.split('::')[0]!;
+  return found.kind === 'class' || found.kind === 'trait' || found.kind === 'enum' ? found.qname : null;
 }
 
 function handleEntity(

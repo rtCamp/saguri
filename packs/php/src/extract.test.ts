@@ -242,6 +242,55 @@ enum E: string { case A = 'a'; }
     expect(sym(r, 'E::A')?.meta?.value).toBe(undefined);
   });
 
+  test('a string property default records its value, and reassigned properties are listed on the class', () => {
+    const r = run(`<?php
+class Ctl {
+  protected $namespace = 'acme';
+  protected $version = "1";
+  protected $base;
+  protected $list = [];
+  protected static $shared = 'no';
+  public function __construct() { $this->base = 'x'; $this->version .= '.0'; }
+}`);
+    expect(sym(r, 'Ctl::$namespace')?.meta?.value).toBe('acme');
+    expect(sym(r, 'Ctl::$version')?.meta?.value).toBe('1');
+    expect(sym(r, 'Ctl::$base')?.meta?.value).toBe(undefined);
+    expect(sym(r, 'Ctl::$base')?.meta?.default).toBe(undefined);
+    expect(sym(r, 'Ctl::$list')?.meta?.default).toBe(true);
+    expect(sym(r, 'Ctl::$list')?.meta?.value).toBe(undefined);
+    expect(sym(r, 'Ctl::$shared')?.meta?.default).toBe(true);
+    expect(sym(r, 'Ctl')?.meta?.assigns).toEqual(['base', 'version']);
+  });
+
+  test('a concatenation keeps its literal, constant and $this property pieces beside the text', () => {
+    const r = run(`<?php
+namespace App;
+class Ctl { function f() { register_rest_route( $this->namespace . '/v' . self::V, '/' . $x, [ Items::class, 'get' ] ); } }`);
+    const args = r.refs.find((x) => x.name === 'register_rest_route')!.meta!.args as { kind: string; value: unknown; concat?: unknown[] }[];
+    expect(args[0]!.kind).toBe('expr');
+    expect(args[0]!.concat).toEqual([
+      { kind: 'property', target: 'App\\Ctl::$namespace', raw: '$this->namespace', late: true },
+      { kind: 'string', value: '/v' },
+      { kind: 'const', target: 'App\\Ctl::V', raw: 'self::V' },
+    ]);
+    expect(args[1]!.concat).toEqual([{ kind: 'string', value: '/' }, { kind: 'expr', value: '$x' }]);
+    expect(args[2]!.value).toEqual(['App\\Items', 'get']);
+  });
+
+  test('only a list of arrays passed directly as an argument keeps per-item structure', () => {
+    const r = run(`<?php
+acf_add_local_field_group( [ 'key' => 'g', 'fields' => [ [ 'key' => 'f1', 'sub_fields' => [ [ 'key' => 's1' ] ] ], [ 'key' => 'f2' ] ] ] );
+register_rest_route( 'a/v1', '/x', [ [ 'methods' => 'GET', 'callback' => 'get_x' ], [ 'methods' => 'POST', 'callback' => 'post_x' ] ] );`);
+    const meta = (name: string) => r.refs.find((x) => x.name === name)!.meta!.args as Record<string, unknown>[];
+    // Nested lists of arrays (ACF fields, sub_fields) are not duplicated as `items`.
+    const group = meta('acf_add_local_field_group')[0]!;
+    expect(group.items).toBe(undefined);
+    expect(JSON.stringify(group).includes('"items"')).toBe(false);
+    // The routes argument of register_rest_route is, and keeps each option set.
+    const routes = meta('register_rest_route')[2]! as { items?: { properties: Record<string, { value: unknown }> }[] };
+    expect(routes.items?.map((item) => item.properties.callback!.value)).toEqual(['get_x', 'post_x']);
+  });
+
   test('self::, static::, parent::, Class:: and bare constant arguments are constant references, not expr', () => {
     const r = run(`<?php
 namespace App;

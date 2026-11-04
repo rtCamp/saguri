@@ -63,6 +63,12 @@ class Context {
    */
   assignTo: { off: number; name: string } | null = null;
   /**
+   * Properties each class assigns through `$this->name = ...`, by class. A
+   * property's declared default is only its value while nothing reassigns it,
+   * so a pass that reads defaults needs to know which ones are written.
+   */
+  readonly propertyWrites = new Map<string, Set<string>>();
+  /**
    * The enclosing class's constants that list classes: `const MODULES = [
    * Foo::class, Bar::class ]`, by constant name, each entry the name node as
    * written.
@@ -179,6 +185,10 @@ export function extractPhp(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
+  for (const symbol of ctx.symbols) {
+    const written = ctx.propertyWrites.get(symbol.qname);
+    if (written && symbol.kind !== 'property') symbol.meta = { ...symbol.meta, assigns: [...written].sort() };
+  }
   if (ctx.globalWrites.size > 0) {
     const file = ctx.symbols[0]!;
     file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
@@ -247,6 +257,7 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       bindCatch(node, ctx);
       break;
     case 'assignment_expression':
+      recordPropertyWrite(node, ctx);
       bindAssignment(node, ctx);
       break;
     case 'foreach_statement':
@@ -259,6 +270,7 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       return visitForeach(node, ctx, input);
     case 'reference_assignment_expression':
     case 'augmented_assignment_expression': {
+      if (node.type === 'augmented_assignment_expression') recordPropertyWrite(node, ctx);
       // `$plug =& $this` and `$log .= ...` state no type, but they do write.
       const left = field(node, 'left');
       if (left) recordGlobalWrite(left, ctx);
@@ -764,6 +776,23 @@ function bindCatch(node: Node, ctx: Context): void {
  * A name assigned two different types in one scope is left untyped by the
  * resolver rather than resolved to whichever came first.
  */
+/** `$this->name = ...` (or `.=` and friends) inside a class: the property is not just its default. */
+function recordPropertyWrite(node: Node, ctx: Context): void {
+  const property = thisProperty(field(node, 'left'));
+  if (!property || !ctx.container) return;
+  const written = ctx.propertyWrites.get(ctx.container) ?? new Set<string>();
+  written.add(property);
+  ctx.propertyWrites.set(ctx.container, written);
+}
+
+/** The property name in `$this->name`, or null for anything else. */
+function thisProperty(node: Node | null): string | null {
+  if (node?.type !== 'member_access_expression') return null;
+  const object = field(node, 'object');
+  const name = field(node, 'name');
+  return object?.type === 'variable_name' && object.text === '$this' && name?.type === 'name' ? name.text : null;
+}
+
 function bindAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const right = field(node, 'right');
@@ -1157,6 +1186,15 @@ function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
 
     const bare = variable.text.replace(/^\$/, '');
     const qname = ctx.container ? `${ctx.container}::$${bare}` : qualify(ctx.namespace, `$${bare}`);
+    // A plain string default is kept so a pass can read `$this->name` where
+    // the class never reassigns it. Any other default is recorded as present
+    // but unknown, so it still shadows a parent's literal.
+    // The WASM grammar wraps the default in a `property_initializer`; the
+    // native one puts the value directly after the variable.
+    const written = element.namedChildren.find((c) => c.startIndex > variable.startIndex);
+    const initial = written?.type === 'property_initializer' ? written.namedChildren.at(-1) ?? null : written ?? null;
+    const value = initial ? stringLiteral(initial) : null;
+    const isStatic = node.namedChildren.some((c) => c.type === 'static_modifier');
     ctx.addSymbol({
       scopeLocalId: ctx.scope,
       kind: 'property',
@@ -1164,6 +1202,7 @@ function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
       qname,
       ...positionOf(element),
       ...docOf(node, input),
+      ...(initial ? { meta: value !== null && !isStatic ? { value } : { default: true } } : {}),
     });
   }
 }
@@ -1611,23 +1650,28 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
       if (inner.type === 'array_creation_expression') {
         // `[$this, 'method']` — the common WordPress callback shape.
         const parts = inner.namedChildren
-          .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? (el.namedChildren[0] ?? el).text)
+          .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? classReference(el.namedChildren[0] ?? el, ctx) ?? (el.namedChildren[0] ?? el).text)
           .filter((v): v is string => typeof v === 'string');
         const properties: Record<string, unknown> = {};
         for (const element of inner.namedChildren) {
           if (element.namedChildren.length < 2) continue;
           const key = stringLiteral(element.namedChildren[0]!);
           const value = element.namedChildren.at(-1)!;
-          if (key !== null) properties[key] = argumentLiteral(value);
+          if (key !== null) properties[key] = argumentLiteral(value, ctx);
         }
-        return { kind: 'array', value: parts, ...(Object.keys(properties).length ? {properties} : {}) };
+        // A list of arrays (several option sets in one call) keeps each
+        // element's structure; `value` alone flattens them to source text.
+        const positional = inner.namedChildren.filter((el) => el.namedChildren.length === 1).map((el) => el.namedChildren[0]!);
+        const items = positional.some((el) => el.type === 'array_creation_expression') ? { items: positional.map((el) => argumentLiteral(el, ctx)) } : {};
+        return { kind: 'array', value: parts, ...(Object.keys(properties).length ? {properties} : {}), ...items };
       }
       if (ANONYMOUS_CALLABLE.includes(inner.type as typeof ANONYMOUS_CALLABLE[number])) {
         return { kind: 'closure', line: inner.startPosition.row + 1 };
       }
       const constant = constantReference(inner, ctx);
       if (constant) return constant;
-      return { kind: 'expr', value: inner.text.slice(0, 120) };
+      const parts = concatParts(inner, ctx);
+      return { kind: 'expr', value: inner.text.slice(0, 120), ...(parts ? { concat: parts } : {}) };
     });
 
   // The count matters even when no argument is a literal: it is what tells the
@@ -1639,6 +1683,40 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
   const argc = spread ? {} : { argc: args.namedChildren.filter((a) => a.type === 'argument').length };
 
   return values.length > 0 || !spread ? { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } } : {};
+}
+
+/**
+ * The pieces of a string concatenation, or of a lone `$this->name`, when at
+ * least one piece is something a pass can look up: a string literal, a
+ * constant, or a property of the enclosing class.
+ *
+ * Kept beside the written text (the argument stays an `expr`) so a consumer
+ * that reads the text sees no change. A property is `late` because a subclass
+ * may redeclare its default.
+ */
+function concatParts(node: Node, ctx: Context): Record<string, unknown>[] | null {
+  const pieces: Node[] = [];
+  const flatten = (n: Node, depth: number): boolean => {
+    while (n.type === 'parenthesized_expression' && n.namedChildren.length === 1) n = n.namedChildren[0]!;
+    if (n.type === 'binary_expression' && field(n, 'operator')?.text === '.') {
+      const left = field(n, 'left'), right = field(n, 'right');
+      return !!left && !!right && depth < 32 && flatten(left, depth + 1) && flatten(right, depth + 1);
+    }
+    pieces.push(n);
+    return true;
+  };
+  if (!flatten(node, 0)) return null;
+  if (pieces.length === 1 && !thisProperty(pieces[0]!)) return null;
+  const parts = pieces.map((piece): Record<string, unknown> => {
+    const literal = stringLiteral(piece);
+    if (literal !== null) return { kind: 'string', value: literal };
+    const property = thisProperty(piece);
+    if (property && ctx.container) {
+      return { kind: 'property', target: `${ctx.container}::$${property}`, raw: piece.text.slice(0, 120), late: true, ...(ctx.containerKind === 'trait' ? { trait: true } : {}) };
+    }
+    return constantReference(piece, ctx) ?? { kind: 'expr', value: piece.text.slice(0, 120) };
+  });
+  return parts.some((part) => part.kind !== 'expr') ? parts : null;
 }
 
 /**
@@ -1815,7 +1893,20 @@ function signatureOf(node: Node, input: ExtractInput, name: string): { signature
   return { signature: text };
 }
 
-function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
+/**
+ * `Foo::class` as the class it names, resolved through the namespace and
+ * imports, so a `[ Foo::class, 'method' ]` callback names its class in full.
+ * `self::class` and `static::class` stay relative for the resolver.
+ */
+function classReference(node: Node, ctx: Context): string | null {
+  if (node.type !== 'class_constant_access_expression') return null;
+  const [scope, name] = node.namedChildren;
+  if (!scope || name?.text.toLowerCase() !== 'class') return null;
+  if (scope.type === 'relative_scope' || RELATIVE_SCOPES.includes(scope.text.toLowerCase())) return null;
+  return scope.type === 'name' || scope.type === 'qualified_name' ? className(scope.text, ctx) : null;
+}
+
+function argumentLiteral(node: Node, ctx: Context, depth = 0): Record<string, unknown> {
   const value = stringLiteral(node);
   if (value !== null) return {kind:'string',value};
   if (node.type === 'integer') return {kind:'int',value:Number(node.text)};
@@ -1825,10 +1916,11 @@ function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
     const values: unknown[] = [];
     for (const item of node.namedChildren) {
       const last=item.namedChildren.at(-1)??item;
-      if(item.namedChildren.length>1){const key=stringLiteral(item.namedChildren[0]!);if(key!==null)properties[key]=argumentLiteral(last,depth+1);}
-      else values.push(argumentLiteral(last,depth+1));
+      if(item.namedChildren.length>1){const key=stringLiteral(item.namedChildren[0]!);if(key!==null)properties[key]=argumentLiteral(last,ctx,depth+1);}
+      else values.push(argumentLiteral(last,ctx,depth+1));
     }
     return {kind:'array',value:values,properties};
   }
-  return {kind:'expr',value:node.text.slice(0,512)};
+  const cls = classReference(node, ctx);
+  return {kind:'expr',value:node.text.slice(0,512),...(cls ? {class:cls} : {})};
 }
