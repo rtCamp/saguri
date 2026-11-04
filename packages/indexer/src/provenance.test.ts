@@ -54,7 +54,7 @@ test('test code has its own provenance across the supported languages, below ven
   const root=fixture(),registry=buildRegistry();
   const classify=provenanceClassifier(effectiveProvenanceRules(root,registry));
   for(const path of ['tests/php/inc/Core/FeaturesTest.php','test/unit.js','src/__tests__/app.ts','spec/models/user_spec.rb','inc/Helpers/UtilTest.php',
-    'src/app.test.ts','src/app.test.tsx','assets/src/js/menu.spec.js','app/test_models.py','app/models_test.py','conftest.py','polls/tests.py','pkg/test.py','pkg/tests/fixtures/data.py'])
+    'src/app.test.ts','src/app.test.tsx','assets/src/js/menu.spec.js','app/test_models.py','app/models_test.py','conftest.py','polls/tests.py','pkg/test.py','Tests/Fixtures/FixturePlugin.php','src/Test/Helper.php','pkg/tests/fixtures/data.py'])
     assert.equal(classify(path),'test',path);
   for(const path of ['src/contest.php','inc/Testing/Runner.php','src/attestation.ts','lib/latest.py','inc/Helpers/Util.php','src/testimonial.js','inc/TestimonialBlock.php'])
     assert.equal(classify(path),'first_party',path);

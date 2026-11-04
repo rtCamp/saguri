@@ -24,11 +24,13 @@ import { PROVENANCES, type Provenance, type ProvenanceRule } from '@saguri/regis
 const GENERIC: readonly ProvenanceRule[] = [
   // Test suites. The repository's own, but not the code a question is about:
   // left first-party they crowd briefs, clusters and framework facts (a test that
-  // registers a fixture taxonomy is not the product registering one). Listed
+  // registers a fixture entity is not the product registering one). Listed
   // first so a vendored library's tests below stay third-party, and so pack
   // rules (generated build output) and checked-in rules override them.
   { pattern: '**/tests/**', provenance: 'test' },
   { pattern: '**/test/**', provenance: 'test' },
+  { pattern: '**/Tests/**', provenance: 'test', why: 'PSR-4 test namespaces' },
+  { pattern: '**/Test/**', provenance: 'test' },
   { pattern: '**/__tests__/**', provenance: 'test' },
   { pattern: '**/__mocks__/**', provenance: 'test' },
   { pattern: '**/spec/**', provenance: 'test' },
