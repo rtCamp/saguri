@@ -123,6 +123,20 @@ function receiverText(node: Node | null): string | null {
 const elementKey = (text: string) => text.replace(/\[[^\]]*\]/g, '[]');
 const containerKey = (text: string) => text.replace(/\[[^\]]*\]$/, '');
 
+/**
+ * `$GLOBALS['wpdb']` reads the global `$wpdb`, exactly as `global $wpdb;` does.
+ *
+ * Recorded as the global's variable name so the resolver can type it the way
+ * it types a `global` declaration -- or, when nothing in the repository says
+ * what the global holds, decline to guess. Read as a container access it was
+ * neither: `$GLOBALS` has no binding, so the member fell through to the name
+ * rungs and reached whichever same-named method was nearest.
+ */
+const globalKey = (text: string): string | null => {
+  const match = /^\$GLOBALS\[\s*(['"])([A-Za-z_\x80-￿][A-Za-z0-9_\x80-￿]*)\1\s*\]$/.exec(text);
+  return match ? `$${match[2]}` : null;
+};
+
 export function extractPhp(input: ExtractInput): ExtractResult {
   const ctx = new Context(input.source);
   const fileScope = ctx.openScope('file', input.path, input.root);
@@ -966,6 +980,7 @@ function visitMethodCall(node: Node, ctx: Context): void {
     : null;
 
   const writtenReceiver = receiverText(receiverNode);
+  const globalReceiver = writtenReceiver ? globalKey(writtenReceiver) : null;
   const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
   const statedGeneric = genericReceiver !== writtenReceiver && ctx.stack.some((scope) =>
     ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === genericReceiver),
@@ -980,9 +995,11 @@ function visitMethodCall(node: Node, ctx: Context): void {
     off: pos.offStart,
     ...callMeta(node, ctx, {
       ...(inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
-      ...(writtenReceiver?.includes('[') && !statedGeneric
-        ? { containerReceiver: containerKey(writtenReceiver) }
-        : {}),
+      ...(globalReceiver
+        ? { globalReceiver }
+        : writtenReceiver?.includes('[') && !statedGeneric
+          ? { containerReceiver: containerKey(writtenReceiver) }
+          : {}),
     }),
   });
 }

@@ -1455,3 +1455,118 @@ describe('an import names a file, not just a name', () => {
     expect(call?.path).toBe('src/core/error.ts');
   });
 });
+
+describe('receivers that name a global', () => {
+  /** The member reference called `name` on `receiver`, with what it resolved to. */
+  const memberRef = (db: GraphDb, name: string, receiver: string) =>
+    db.db
+      .query<{ qname: string | null; confidence: number; meta: string }, [string, string]>(
+        `SELECT s.qname, r.confidence, r.meta FROM refs r
+           LEFT JOIN symbols s ON s.id = r.resolved_symbol
+          WHERE r.name = ? AND r.receiver = ?`,
+      )
+      .get(name, receiver);
+
+  test('an untyped `global $x` receiver does not take the same-file rung', async () => {
+    // The audit's reproduction: `$wpdb` holds an object of a class this index
+    // does not have, and `Query::prepare` is merely the nearest `prepare`.
+    const { db } = await build({
+      'src/Query.php': `<?php
+class Query {
+	public function prepare() {}
+	public function run() {
+		global $wpdb;
+		return $wpdb->prepare( 'SELECT 1' );
+	}
+}
+`,
+    });
+    expect(edge(db, 'Query::run', 'Query::prepare')).toBeFalsy();
+    const r = memberRef(db, 'prepare', '$wpdb');
+    expect(r?.qname).toBeNull();
+    expect(JSON.parse(r!.meta).runtime).toBe('$wpdb');
+    expect(JSON.parse(r!.meta).candidates).toBeUndefined();
+  });
+
+  test('an untyped `$GLOBALS[...]` receiver does not take the same-file rung', async () => {
+    const { db } = await build({
+      'src/Query.php': `<?php
+class Query {
+	public function prepare() {}
+	public function run() { return $GLOBALS['wpdb']->prepare( 'SELECT 1' ); }
+}
+`,
+    });
+    expect(edge(db, 'Query::run', 'Query::prepare')).toBeFalsy();
+    expect(memberRef(db, 'prepare', "$GLOBALS['wpdb']")?.qname).toBeNull();
+  });
+
+  test('an untyped global does not take the globally-unique rung either', async () => {
+    const { db } = await build({
+      'src/Cache.php': `<?php class Cache { public function flush() {} }`,
+      'src/boot.php': `<?php function boot() { global $wp_object_cache; $wp_object_cache->flush(); }`,
+    });
+    expect(edge(db, 'boot', 'Cache::flush')).toBeFalsy();
+  });
+
+  test('a global typed by a function that assigns it still resolves', async () => {
+    const { db } = await build({
+      'src/Plug.php': `<?php class Plug { public function boot() {} }`,
+      'src/init.php': `<?php function init() { global $plug; $plug = new Plug(); }`,
+      'src/go.php': `<?php function go() { global $plug; $plug->boot(); return $GLOBALS['plug']->boot(); }`,
+    });
+    expect(edge(db, 'go', 'Plug::boot')?.confidence).toBe(0.9);
+    expect(memberRef(db, 'boot', "$GLOBALS['plug']")?.qname).toBe('Plug::boot');
+    expect(memberRef(db, 'boot', "$GLOBALS['plug']")?.confidence).toBe(0.9);
+  });
+
+  test('a global typed by a top-level assignment in another file resolves', async () => {
+    // The usual shape of a plugin's main file: the instance is created at file
+    // scope, which in PHP is the global scope, and read through `global` elsewhere.
+    const { db } = await build({
+      'plugin.php': `<?php
+require __DIR__ . '/src/Plug.php';
+$plug = new Plug();
+`,
+      'src/Plug.php': `<?php class Plug { public function boot() {} }`,
+      'src/go.php': `<?php function go() { global $plug; $plug->boot(); }`,
+    });
+    expect(edge(db, 'go', 'Plug::boot')?.confidence).toBe(0.9);
+  });
+
+  test('two disagreeing top-level assignments leave the global untyped', async () => {
+    const { db } = await build({
+      'a.php': `<?php $svc = new Alpha();`,
+      'b.php': `<?php $svc = new Beta();`,
+      'src/Alpha.php': `<?php class Alpha { public function run() {} }`,
+      'src/Beta.php': `<?php class Beta { public function run() {} }`,
+      'src/go.php': `<?php function go() { global $svc; $svc->run(); }`,
+    });
+    expect(memberRef(db, 'run', '$svc')?.qname).toBeNull();
+  });
+
+  test('a Python `global` reads the module-level assignment of its own file', async () => {
+    const { db } = await build({
+      'app.py': `class Store:
+    def save(self): pass
+
+store = Store()
+
+def flush():
+    global store
+    store.save()
+`,
+    });
+    expect(edge(db, 'flush', 'Store.save')?.confidence).toBe(0.9);
+  });
+
+  test('an untyped parameter still takes the same-file rung', async () => {
+    // The narrower rule is deliberate: a parameter is usually the caller's
+    // own kind of object, and refusing the name rungs for every untyped
+    // receiver was measured and rejected (see markTypedReceiverMisses).
+    const { db } = await build({
+      'src/Node.php': `<?php class Node { public function next() {} public function walk( $other ) { $other->next(); } }`,
+    });
+    expect(edge(db, 'Node::walk', 'Node::next')?.confidence).toBe(0.8);
+  });
+});
