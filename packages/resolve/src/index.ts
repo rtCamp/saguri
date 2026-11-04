@@ -1977,9 +1977,17 @@ function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | 
   for (const platform of platforms ?? []) {
     if (platform.markers.length === 0) continue;
     const marks = platform.markers.map(() => '?').join(',');
+    // A marker the global way, as `buildPlatformNames` reads names: unqualified
+    // or fully qualified, and not imported from somewhere else in its file.
     const referenced = raw.prepare(
       `SELECT 1 FROM refs r JOIN files f ON f.id = r.file_id
-        WHERE f.lang = ? AND r.receiver IS NULL AND r.name IN (${marks}) LIMIT 1`,
+        WHERE f.lang = ? AND r.receiver IS NULL AND r.name IN (${marks})
+          AND (json_extract(r.meta, '$.qualified') IS NULL OR ltrim(json_extract(r.meta, '$.qualified'), '\\') = r.name)
+          AND (json_extract(r.meta, '$.qualified') IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM bindings b JOIN scopes sc ON sc.id = b.scope_id
+             WHERE sc.file_id = r.file_id AND b.kind = 'use' AND b.local_name = r.name
+               AND ltrim(b.target_qname, '\\') != r.name))
+        LIMIT 1`,
     ).get(platform.language, ...platform.markers);
     const imported = referenced ?? raw.prepare(
       `SELECT 1 FROM bindings b JOIN scopes sc ON sc.id = b.scope_id JOIN files f ON f.id = sc.file_id

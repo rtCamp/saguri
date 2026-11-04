@@ -100,6 +100,20 @@ function boot() {
     expect(leaves(db, 'run')).toEqual([]);
   });
 
+  test('a marker from another namespace is not evidence of the platform', async () => {
+    const imported = await build({ 'app.php': `<?php
+namespace App;
+use function Vendor\\host_hook;
+host_hook( 'init', 'x' );
+function run() { return host_escape( 'x' ); }` });
+    expect(platform(imported.db, 'host_escape')).toBeNull();
+    const qualified = await build({ 'app.php': `<?php
+namespace App;
+Vendor\\host_hook( 'init', 'x' );
+function run() { return host_escape( 'x' ); }` });
+    expect(platform(qualified.db, 'host_escape')).toBeNull();
+  });
+
   test('an index of the platform itself leaves the catalog off', async () => {
     const { db } = await build({
       'core/a.php': `<?php function host_hook( $n, $f ) {} function host_escape( $s ) { return $s; }`,
