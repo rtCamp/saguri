@@ -40,8 +40,10 @@ export function resolutionShape(result: ExtractResult, ids: ReadonlyMap<Extracte
   const add = (id: string | null, value: unknown) => { const list = evidence.get(id) ?? []; list.push(value); evidence.set(id, list); };
   for (const binding of result.bindings) add(owner(binding.scopeLocalId),
     ['binding', lineage(binding.scopeLocalId), binding.localName, binding.targetQname, binding.kind, binding.sourceModule ?? null]);
-  for (const ref of result.refs) if (['return-type', 'extends', 'implements'].includes(ref.role)) add(owner(ref.scopeLocalId),
-    ['ref', lineage(ref.scopeLocalId), ref.name, ref.receiver, ref.role, ref.qualified ?? null]);
+  // A class's listed classes (`listedIn`) are what a parent's `static::` loop
+  // constructs, in a file that never names this one.
+  for (const ref of result.refs) if (['return-type', 'extends', 'implements'].includes(ref.role) || ref.meta?.listedIn !== undefined) add(owner(ref.scopeLocalId),
+    ['ref', lineage(ref.scopeLocalId), ref.name, ref.receiver, ref.role, ref.qualified ?? null, ...(ref.meta?.listedIn !== undefined ? [ref.meta.listedIn] : [])]);
   const symbols: Shape['symbols'] = {};
   for (const [symbol, id] of ids) {
     if (symbol.kind === 'file') continue;

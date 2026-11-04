@@ -68,7 +68,7 @@ class Context {
    * Loop variables that hold one of those classes in turn, while the loop body
    * is being visited: `foreach ( self::MODULES as $class_name ) { ... }`.
    */
-  loopClasses = new Map<string, { classes: Node[]; source: string }>();
+  loopClasses = new Map<string, LoopClasses>();
 
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
@@ -280,6 +280,17 @@ function visitUse(node: Node, ctx: Context): void {
   }
 }
 
+/**
+ * What a loop variable holds in turn. `lateBound` when the list was read
+ * through `static::`: a subclass that redeclares the constant replaces it, and
+ * the resolver adds the subclass's classes (see listingRefs).
+ */
+interface LoopClasses {
+  classes: Node[];
+  source: string;
+  lateBound?: { constant: string; owner: string };
+}
+
 function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   const name = fieldText(node, 'name');
   if (!name) return;
@@ -313,6 +324,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   bindSelf(ctx, qname, node);
   const previousLists = ctx.classLists;
   ctx.classLists = classListConstants(node);
+  listingRefs(node, ctx);
   visitChildren(node, ctx, input);
   ctx.classLists = previousLists;
   ctx.closeScope();
@@ -1125,7 +1137,12 @@ function visitObjectCreation(node: Node, ctx: Context): void {
         col: pos.colStart,
         off: pos.offStart,
         ...(qualified ? { qualified } : {}),
-        meta: { classList: listed.source },
+        meta: {
+          classList: listed.source,
+          ...(listed.lateBound
+            ? { staticList: listed.lateBound.constant, listClass: listed.lateBound.owner }
+            : {}),
+        },
       });
     }
     return;
@@ -1191,6 +1208,39 @@ function classNames(array: Node): Node[] {
 }
 
 /**
+ * A subclass's own class lists, for a parent that iterates them through
+ * `static::`.
+ *
+ * `foreach ( static::MODULES as $c ) { new $c(); }` in a base class constructs
+ * whatever list the runtime class declares, and a subclass redeclaring MODULES
+ * -- the reason to write `static::` -- is usually in another file. Each entry is
+ * recorded as a reference in the class's own scope, marked `listedIn`, for the
+ * resolver to name; it is not a construction by the class, and makes no edge of
+ * its own. Only a class that extends another can be overriding one.
+ */
+function listingRefs(node: Node, ctx: Context): void {
+  if (!node.namedChildren.some((c) => c.type === 'base_clause')) return;
+  for (const [constant, classes] of ctx.classLists) {
+    for (const target of classes) {
+      const pos = positionOf(target);
+      const qualified = qualifiedClassName(ctx, target.text)
+        ?? (target.text.includes('\\') ? normaliseQualified(target.text) : null);
+      ctx.addRef({
+        scopeLocalId: ctx.scope,
+        name: target.text.split('\\').pop()!,
+        receiver: null,
+        role: 'new',
+        line: pos.lineStart,
+        col: pos.colStart,
+        off: pos.offStart,
+        ...(qualified ? { qualified } : {}),
+        meta: { listedIn: constant },
+      });
+    }
+  }
+}
+
+/**
  * `foreach ( self::MODULES as $class_name ) { new $class_name(); }`.
  *
  * The loader idiom: a class lists the classes it boots in a constant and
@@ -1204,14 +1254,19 @@ function visitForeach(node: Node, ctx: Context, input: ExtractInput): void {
   const [iterable, binding] = node.namedChildren;
   const variable = binding?.type === 'pair' ? binding.namedChildren.at(-1) : binding;
   const body = field(node, 'body');
-  let listed: { classes: Node[]; source: string } | null = null;
+  let listed: LoopClasses | null = null;
 
   if (iterable && variable?.type === 'variable_name' && body) {
     if (iterable.type === 'class_constant_access_expression') {
       const [scope, member] = iterable.namedChildren;
       const own = scope?.type === 'relative_scope' && (scope.text === 'self' || scope.text === 'static');
       const classes = own && member ? ctx.classLists.get(member.text) : undefined;
-      if (classes) listed = { classes, source: iterable.text };
+      if (classes) {
+        listed = { classes, source: iterable.text };
+        if (scope!.text === 'static' && ctx.container) {
+          listed.lateBound = { constant: member!.text, owner: ctx.container };
+        }
+      }
     } else if (iterable.type === 'array_creation_expression') {
       const classes = classNames(iterable);
       if (classes.length > 0) listed = { classes, source: 'array' };

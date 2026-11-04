@@ -301,6 +301,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('override dispatch');
     buildOverrideEdges(raw);
+    buildLateBoundListEdges(raw);
 
     progress('dependencies');
     buildDeps(raw);
@@ -2090,6 +2091,9 @@ function buildEdges(raw: Raw): void {
       JOIN files f        ON f.id = r.file_id
       JOIN _scope_owner o ON o.scope_id = r.scope_id
      WHERE r.resolved_symbol IS NOT NULL AND o.symbol_id != r.resolved_symbol
+       -- A class listed in a constant is not constructed by the class listing
+       -- it; buildLateBoundListEdges hands it to the loop that does.
+       AND json_extract(r.meta, '$.listedIn') IS NULL
      GROUP BY o.symbol_id, r.resolved_symbol, type
     ON CONFLICT(src, dst, type) DO UPDATE SET
       weight = weight + excluded.weight,
@@ -2122,6 +2126,13 @@ function buildInitializerEdges(raw: Raw): void {
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN _sym k ON k.id = r.resolved_symbol AND k.klass = 'type'
      WHERE r.role IN ('new', 'call')
+     UNION
+    -- A subclass's listed classes, which a target file's static:: loop may
+    -- construct though the subclass is not being relinked.
+    SELECT r.resolved_symbol
+      FROM refs r
+      JOIN _sym k ON k.id = r.resolved_symbol AND k.klass = 'type'
+     WHERE r.role = 'new' AND json_extract(r.meta, '$.listedIn') IS NOT NULL
   `);
   raw.exec(`DROP TABLE IF EXISTS _init_cand`);
   raw.exec(`
@@ -2175,6 +2186,7 @@ function buildInitializerEdges(raw: Raw): void {
       JOIN _init i         ON i.type_id = r.resolved_symbol
       JOIN _scope_owner o  ON o.scope_id = r.scope_id
      WHERE r.role IN ('new', 'call') AND o.symbol_id != i.init
+       AND json_extract(r.meta, '$.listedIn') IS NULL
      GROUP BY o.symbol_id, i.init
     ON CONFLICT(src, dst, type) DO UPDATE SET
       confidence = MAX(edges.confidence, excluded.confidence),
@@ -2247,6 +2259,72 @@ function buildOverrideEdges(raw: Raw): void {
       confidence = excluded.confidence,
       meta = json_set(edges.meta, '$.dispatch', 'override')
      WHERE edges.confidence < excluded.confidence
+  `);
+}
+
+/**
+ * `foreach ( static::MODULES as $c ) { new $c(); }`, into the lists subclasses
+ * redeclare.
+ *
+ * The pack expands the loop from the list the class it is written in declares,
+ * marking each construction `staticList` with the constant and `listClass` with
+ * that class. Which list runs is the runtime class's: a descendant that
+ * redeclares the constant replaces it. Its entries -- references in the
+ * descendant's scope marked `listedIn` -- each get a `constructs` edge from the
+ * loop, and a `calls` edge to the constructor that construction runs, at the
+ * override-dispatch tier and marked so: written against the base, landing on
+ * whichever subclass the object is. Hierarchy links as buildOverrideEdges.
+ *
+ * Each loop's file depends on the file declaring the redeclared list, so editing
+ * that list relinks the loop.
+ */
+function buildLateBoundListEdges(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _late_list`);
+  raw.exec(`
+    CREATE TEMP TABLE _late_list AS
+    SELECT DISTINCT o.symbol_id AS src, l.resolved_symbol AS dst,
+           MIN(l.confidence, ${OVERRIDE_DISPATCH_CONFIDENCE}) AS confidence,
+           r.file_id AS file_id, l.file_id AS list_file,
+           f.path AS path, r.line AS line, r.col AS col, r.off AS off
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN files f         ON f.id = r.file_id
+      JOIN _scope_owner o  ON o.scope_id = r.scope_id
+      JOIN symbols base    ON base.file_id = r.file_id AND base.kind = 'class'
+                          AND base.qname = json_extract(r.meta, '$.listClass')
+      JOIN _ancestors a    ON a.ancestor = base.id AND a.weakest >= 0.5
+      JOIN scopes lsc      ON lsc.symbol_id = a.child
+      JOIN refs l          ON l.scope_id = lsc.id AND l.role = 'new'
+                          AND json_extract(l.meta, '$.listedIn') = json_extract(r.meta, '$.staticList')
+                          AND l.resolved_symbol IS NOT NULL
+     WHERE r.role = 'new' AND json_extract(r.meta, '$.staticList') IS NOT NULL
+  `);
+  for (const [type, dst] of [['constructs', 'x.dst'], ['calls', 'i.init']] as const) {
+    raw.exec(`
+      INSERT INTO edges (src, dst, type, confidence, weight, meta)
+      SELECT src, dst, '${type}', MAX(confidence), COUNT(*),
+             json_object('dispatch', 'override', 'call_sites', json_group_array(
+               json_object('path', path, 'line', line, 'col', col, 'off', off)
+             ))
+        FROM (
+          -- One call site per loop, however many subclasses list the class.
+          SELECT x.src AS src, ${dst} AS dst, MAX(x.confidence) AS confidence,
+                 x.path AS path, x.line AS line, x.col AS col, x.off AS off
+            FROM _late_list x
+            ${type === 'calls' ? 'JOIN _init i ON i.type_id = x.dst' : ''}
+           WHERE x.src != ${dst}
+           GROUP BY x.src, ${dst}, x.off
+        )
+       GROUP BY src, dst
+      ON CONFLICT(src, dst, type) DO UPDATE SET
+        confidence = excluded.confidence,
+        meta = json_set(edges.meta, '$.dispatch', 'override')
+       WHERE edges.confidence < excluded.confidence
+    `);
+  }
+  raw.exec(`
+    INSERT OR IGNORE INTO deps (file_id, depends_on)
+    SELECT DISTINCT file_id, list_file FROM _late_list WHERE list_file != file_id
   `);
 }
 
@@ -2343,7 +2421,7 @@ function dropTemp(raw: Raw): void {
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
     '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names',
-    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_built', '_init', '_init_cand',
+    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_built', '_init', '_init_cand', '_late_list',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

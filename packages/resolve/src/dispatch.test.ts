@@ -530,6 +530,75 @@ class Plugin {
   });
 });
 
+describe('a static:: list a subclass redeclares', () => {
+  const snapshot = (db: GraphDb) =>
+    db.db.query<{ s: string }, []>(
+      `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+         SELECT a.qname||' -'||e.type||'-> '||b.qname||' @'||e.confidence AS x
+           FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
+          ORDER BY x)`,
+    ).get()!.s;
+  const TREE = {
+    'inc/Mods.php': `<?php
+namespace App;
+class A { public function __construct() {} }
+class B { public function __construct() {} }
+class C {}`,
+    'inc/Base.php': `<?php
+namespace App;
+abstract class Base {
+  const MODULES = [ A::class ];
+  public function boot(): void { foreach ( static::MODULES as $c ) { new $c(); } }
+}`,
+    'inc/Child.php': `<?php
+namespace App\\Sub;
+use App\\Base;
+use App\\B;
+class Child extends Base { const MODULES = [ B::class, \\App\\C::class ]; }`,
+  };
+
+  test("the loop constructs the subclass's classes too, at the dispatch tier", async () => {
+    const { db } = await build(TREE);
+    // The declaring class's own list, as before.
+    expect(edge(db, 'App\\Base::boot', 'App\\A', 'constructs')!.confidence).toBeGreaterThanOrEqual(0.8);
+    const b = edge(db, 'App\\Base::boot', 'App\\B', 'constructs')!;
+    expect(b.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    expect(JSON.parse(b.meta).dispatch).toBe('override');
+    expect(edge(db, 'App\\Base::boot', 'App\\C', 'constructs')!.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    // And runs the constructor that construction runs.
+    expect(edge(db, 'App\\Base::boot', 'App\\B::__construct')!.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    // The subclass lists them; it does not construct them.
+    expect(edge(db, 'App\\Sub\\Child', 'App\\B', 'constructs')).toBeFalsy();
+  });
+
+  test('self:: is the declaring class\'s list only', async () => {
+    const { db } = await build({
+      ...TREE,
+      'inc/Base.php': TREE['inc/Base.php'].replace('static::', 'self::'),
+    });
+    expect(edge(db, 'App\\Base::boot', 'App\\A', 'constructs')).toBeTruthy();
+    expect(edge(db, 'App\\Base::boot', 'App\\B', 'constructs')).toBeFalsy();
+  });
+
+  test('editing the subclass list relinks the loop like a fresh index', async () => {
+    const edited = {
+      'inc/Child.php': TREE['inc/Child.php'].replace('B::class, ', ''),
+    };
+    const incremental = await build(TREE);
+    write(incremental.root, edited);
+    const rerun = await index({ root: incremental.root, db: incremental.db, registry: incremental.registry });
+    resolve({
+      db: incremental.db,
+      files: rerun.changedPaths,
+      ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}),
+    });
+    const scratch = await build({ ...TREE, ...edited });
+    expect(snapshot(incremental.db)).toBe(snapshot(scratch.db));
+    expect(edge(incremental.db, 'App\\Base::boot', 'App\\B', 'constructs')).toBeFalsy();
+    expect(edge(incremental.db, 'App\\Base::boot', 'App\\C', 'constructs')).toBeTruthy();
+  });
+});
+
 describe('incremental relink', () => {
   test('adding an override in a new file lands on the same graph as a fresh index', async () => {
     const snapshot = (db: GraphDb) =>

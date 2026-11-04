@@ -588,6 +588,26 @@ class Loader {
     expect(r.refs.filter((x) => x.role === 'new').map((x) => x.name)).toEqual(['A']);
   });
 
+  test('a static:: loop is marked late-bound, and a subclass records its own list', () => {
+    const r = run(`<?php
+namespace App;
+class Base {
+  const MODULES = [ A::class ];
+  public function boot() { foreach ( static::MODULES as $c ) { new $c(); } foreach ( self::MODULES as $d ) { new $d(); } }
+}
+class Child extends Base { const MODULES = [ B::class ]; }
+class Plain { const MODULES = [ C::class ]; }`);
+    const created = r.refs.filter((x) => x.role === 'new');
+    expect(created.map((x) => [x.name, x.meta?.staticList ?? null, x.meta?.listClass ?? null, x.meta?.listedIn ?? null]))
+      .toEqual([
+        ['A', 'MODULES', 'App\\Base', null],
+        ['A', null, null, null],
+        // Only a class that extends another can be redeclaring a parent's list.
+        ['B', null, null, 'MODULES'],
+      ]);
+    expect(created[2]!.qualified).toBe('App\\B');
+  });
+
   test('a list in another class, or reassigned in the loop, is not assumed', () => {
     const r = run(`<?php
 class A { const LIST = [ X::class ]; }
