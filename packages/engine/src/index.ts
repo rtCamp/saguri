@@ -9,6 +9,7 @@ import { acquireIndexLock } from '../../indexer/src/lock.ts';
 import { resolve } from '@saguri/resolve';
 import { status, confidenceSplit, unresolvedBreakdown, reindexSearch } from '@saguri/query';
 import { ingestionStamp, unchangedIndex } from './preflight.ts';
+import { hideTestRefs, pruneTestFacts } from './test-facts.ts';
 import { observeGit, snapshotIdentity, validateSourceSha, verifyIndexedFiles, type SnapshotIdentity } from './identity.ts';
 
 export async function indexGraph(root:string,options:GraphIndexOptions={}) {
@@ -55,9 +56,12 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
       const active=registry.packs().map((pack)=>({pack,passes:(pack.passes??[]).filter((pass)=>!pass.inputs||report.inventoryChanged||pipelineChanged||report.extractorsChanged||report.unchanged===0||report.changedPaths.some((path)=>pass.inputs!.some((pattern)=>matchesGlob(path,pattern))))})).filter((item)=>item.passes.length);
       await db.transactionAsync(async()=>{
       db!.db.exec('DELETE FROM entry_points');for(const {pack} of active){for(const kind of pack.edgeKinds??[])db!.db.run('DELETE FROM edges WHERE type=?',[kind.id]);if(pack.vocabulary)db!.db.run('DELETE FROM entities WHERE framework=?',[pack.vocabulary.framework]);}
-      for(const {pack,passes:activePasses} of active)for(const pass of activePasses){const result=await (pass.run as (context:unknown)=>any)({db,root});passes.push({id:pass.id,...result});phase(pass.id);}
+      const restoreTestRefs=hideTestRefs(db!);
+      try{for(const {pack,passes:activePasses} of active)for(const pass of activePasses){const result=await (pass.run as (context:unknown)=>any)({db,root});passes.push({id:pass.id,...result});phase(pass.id);}}
+      finally{restoreTestRefs();}
       db!.db.exec("INSERT OR IGNORE INTO entry_points SELECT e.dst,'listener' FROM edges e WHERE e.type IN(SELECT kind FROM edge_roles WHERE role='dispatches') AND e.confidence>=0.5 AND EXISTS(SELECT 1 FROM symbols s WHERE s.id=e.dst)");
       db!.db.exec("INSERT OR IGNORE INTO entry_points SELECT s.id,'exported' FROM symbols s WHERE json_extract(s.meta,'$.exported')=1 AND s.kind IN('function','method')");
+      pruneTestFacts(db!);
       });
     }
     const executionChanges=(db.db.prepare(`SELECT src FROM (SELECT * FROM _previous_execution EXCEPT ${executionEdges}) UNION SELECT src FROM (${executionEdges} EXCEPT SELECT * FROM _previous_execution) UNION SELECT s.id src FROM symbols s JOIN files f ON f.id=s.file_id JOIN _previous_provenance p ON p.id=f.id WHERE f.provenance<>p.provenance`).all() as {src:string}[]).map((row)=>row.src);

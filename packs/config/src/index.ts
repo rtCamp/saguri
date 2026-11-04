@@ -16,7 +16,7 @@ export interface ConfigDiagnostic { code:'manifest_parse'; path:string; message:
 export function runConfigPass(db: GraphDb, root: string) {
   const facts = new Facts(db,'config');
   const diagnostics:ConfigDiagnostic[]=[];
-  const files = db.db.prepare("SELECT path FROM files WHERE lang IS NULL ORDER BY path").all() as {path:string}[];
+  const files = db.db.prepare("SELECT path FROM files WHERE lang IS NULL AND provenance<>'test' ORDER BY path").all() as {path:string}[];
   for(const {path} of files){
     const filename=basename(path);
     if(!['package.json','package-lock.json','composer.json','composer.lock'].includes(filename)&&!/(?:^|\/)\.github\/.*\.ya?ml$|(?:phpunit[^/]*\.xml|\.wp-env\.json)$/.test(path))continue;

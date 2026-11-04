@@ -6,8 +6,8 @@ description: Explore indexed code behavior, callers, framework hooks, call paths
 Pick the command that answers the missing fact; there is no mandatory first step. Use text search for literal text and config values.
 
 - Unknown entry point only: `sgr brief <task words and names>`; returns graph context, small bodies and IDs to reuse. When the question names the symbols, skip brief and use show.
-- Direct callers: `sgr refs <symbol>`; callees: `--callees`; `--provenance first_party` for project code only.
-- Multi-hop from one symbol: `sgr trace <symbol>` (`--up` for callers); keep `--depth`/`--limit` small.
+- Direct callers: `sgr refs <symbol>`; callees and the hook callbacks it registers: `--callees`; `--provenance first_party` for project code only.
+- Multi-hop from one symbol: `sgr trace <symbol>` (`--up` for callers), with hook registrations made along the way; keep `--depth`/`--limit` small.
 - How A reaches B: `sgr path <from> <to>`, including framework hops.
 - What a change could affect: `sgr impact <symbol>`, including hook dispatch.
 - Handlers, priorities and firing sites of a hook: `sgr hook <name>`.
