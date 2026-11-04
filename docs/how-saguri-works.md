@@ -26,7 +26,7 @@ flowchart TB
   CLI["cli + skill (agents)<br/>brief, refs, trace, path, impact, hook,<br/>entity, flow, show, status; prompt hook"]
   UI["ui (optional visualizer)<br/>impact, call path, hook flow, DocTypes,<br/>clusters, blind spots"]
   Q["query: brief, refs, trace and path (visited-set BFS), impact, search, blind-spot accounting"]
-  F["flow: entry points, flows, flow families (MinHash), communities (seeded Louvain), stable cluster IDs"]
+  F["flow: entry points, flows, flow families (weighted Jaccard, complete linkage), communities (seeded Louvain), stable cluster IDs"]
   R["resolve: evidence ladder with confidence and abstention; hop linker for hooks, REST, frappe.call, cron"]
   P["parse: native Tree-sitter in worker threads; scopes, symbols, bindings, refs, literals, doc comments"]
   I["index: discover, secret scan, content hash, parse cache, incremental relink"]
@@ -192,18 +192,18 @@ A call stack is a chain of edges, each with its own confidence. saguri treats fr
 - `sgr path <a> <b>` returns the highest-confidence chain between two symbols.
 - Both use a breadth-first search with a visited set, depth and fan-out caps, and the product of hop confidences along each path. They stop at `platform` and `third_party` code and show it as a leaf.
 
+Text output is a flat list of the symbols and framework nodes the trace reached, grouped by file with the path printed once. It does not show the edge type, confidence or parent of each hop. On the WordPress demo:
+
 ```
-$ sgr trace Rest_Controller::import --depth 3
-Rest_Controller::import            inc/rest/class-rest-controller.php:42
-└─ 0.97 calls      Importer::import_asset      inc/media/class-importer.php:118
-   ├─ 1.00 calls_api  host dam.example.com
-   ├─ 1.00 writes     meta _acme_asset_id
-   └─ 1.00 fires      acme_asset_imported
-      ├─ p10 0.95 Cache::purge_asset   inc/cache.php:77
-      └─ p20 0.95 Search::reindex_post inc/search.php:30
+$ sgr trace save_invoice --repo demos/wordpress
+plugin.php
+  6 function save_invoice id=419e467d
+  11 function notify_accounting id=b31e1b8d
+
+  0 action invoice_saved id=e76cf8a1
 ```
 
-The output above is illustrative; names and paths are made up.
+To see how each node was reached, use `--compact` or `--json`. Each row then carries `depth`, `parent` (the node it was reached from), `via` (the edge type, here `wp:fires` and then `wp:dispatches`) and `confidence` (the product of hop confidences, 0.9 for `notify_accounting` here). The tree can be rebuilt from `parent`.
 
 ## Doc comment summaries
 
@@ -227,13 +227,13 @@ saguri groups code in two ways. **Flow families** gather code paths that do the 
 
 1. **Entry points** come from packs: hook listeners, REST callbacks, WP-CLI commands, cron events, shortcodes, block render callbacks, `wp_ajax_*` handlers, whitelisted methods, doc_events, scheduled jobs, patches, JS event handlers and exported entry functions.
 2. **Flows.** From each entry point, a forward trace over edges with confidence of at least 0.5, to depth 8. The trace is stored as `flow_steps`.
-3. **Execution signature.** Each flow becomes a set of features: the first-party symbols it reaches, its effects (`writes:meta:_acme_asset_id`, `fires:acme_*`, `calls_api:<host>`) and its entry kind. Effects weigh more than names, so two handlers in different plugins that both check a nonce and write the same meta still match.
-4. **Flow families.** MinHash (128 fixed-seed hashes) with LSH banding finds candidate pairs in near-linear time. Exact weighted Jaccard at or above a threshold confirms them, and connected pairs form a family.
+3. **Execution signature.** Each flow becomes a weighted set of tokens: the first-party symbols it reaches (weight 1), directed control edges between successive trace depths (2), its concrete effects such as `writes:meta:_acme_asset_id`, `fires:acme_asset_imported` or `calls_api:<host>` (4), and the named hook, route or command that triggers its entry (4). Each weight is then scaled by inverse document frequency among flows of the same entry kind, so common evidence counts for little. Entry kind is a gate, not a token: only flows of the same kind are compared.
+4. **Flow families.** Candidate families come from an inverted index over a weighted prefix of each family's first member's tokens. The prefix is long enough that no qualifying match can be missed. Exact weighted Jaccard then decides: at least 0.65 by default, or 0.8 when either signature has three or fewer tokens, with at least two shared tokens of which one is a symbol. Fully owned flows in different plugin or theme units never match. Families use deterministic greedy complete linkage: a flow joins the qualifying family with the highest minimum pairwise score, every pair in a family must qualify, and a family is capped at 100 flows. See [flow family quality](flow-family-quality.md) for the details and limits.
 5. **Communities.** Louvain (`graphology-communities-louvain`) over the symbol graph, with edges weighted by kind and confidence. A seeded random generator and fixed insertion order make it deterministic. A post-pass splits any community that is internally disconnected.
 6. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `media import · dam asset · attachment meta`. They are tags, not summaries.
 7. **Canonical IDs.** Hash sorted membership, kind and flow identity. Body-only edits retain IDs; membership changes may change IDs. IDs do not depend on prior indexes.
 
-`sgr flow --families` lists families with their member flows. `sgr flow <entry>` shows one flow.
+`sgr flow` lists stored flows, and `sgr flow --symbol <entry>` shows the steps of the flows starting at one entry point. The CLI has no command that lists families or communities directly; `sgr consumer export --version 2 --consumer <name> --kind family` (or `--kind community`) exports them with their members and quality diagnostics.
 
 ## Language and framework packs
 
@@ -258,13 +258,13 @@ Agents use saguri through the CLI: every command answers compact text, or JSON w
 
 | Command | Answers |
 | --- | --- |
-| `brief <task>` | Start here. A token-budgeted slice for the task: seed symbols with signatures, doc summaries and small bodies, one hop of callers and callees, and the hooks or entities the task names. With no task, a repo map under 1,500 tokens |
+| `brief <task>` | Start here. A token-budgeted slice for the task: seed symbols with signatures, doc summaries and small bodies, one hop of callers and callees, and the hooks or entities the task names. The task is required; there is no repo-map mode |
 | `refs <symbol> [--callers\|--callees]` | Who calls this, or what it calls, with exact `file:line` call sites and provenance |
 | `trace <symbol> [--up]`, `path <a> <b>` | Call stacks across calls and framework hops |
 | `impact <symbol>` | Blast radius of a change, ranked by distance and confidence |
 | `hook <name>` | Every handler and fire site of a WordPress hook or Frappe doc_event, in priority order |
 | `entity <name>` | Post type, DocType, REST route, block, shortcode or whitelisted method, with its defining code and consumers |
-| `flow [<entry>] [--families]` | Execution flows and the clusters they belong to |
+| `flow [--symbol <entry>]` | Stored execution flows, or the steps of one entry point's flows. Families and communities are exported with `consumer export --version 2 --kind family\|community` |
 | `show <id>` | One symbol: signature, doc, body slice and line range |
 | `status` | Freshness, parse errors, blind-spot tiers, tool-use rate |
 
@@ -325,7 +325,7 @@ Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E*
 | Hook and hop linking | Indexed sites, scoped ownership, entity/edge upserts, pattern and dynamic-name matching | Includes O(X h) ownership rows, indexed writes, O(P · H) pattern checks and O(D · H) dynamic candidate materialization, plus string/JSON costs |
 | Frappe pass | Auxiliary/source-file scans, Python symbol maps, data parsing and dotted-path resolution | Includes O(F + S) setup, input bytes and output writes; L suffix fallback lookups can scan O(L · S) map entries |
 | Flows | Stored bounded BFS from each entry; incremental invalidation | Sum of trace costs and persisted steps over recomputed entries, plus whole-table bookkeeping scans even incrementally |
-| Flow families | 128-hash MinHash, LSH, weighted Jaccard, component grouping | O(128 · total signature bytes + bucket pair attempts + Σ unique-pair signature sizes), plus signature SQL and component grouping; buckets can be quadratic |
+| Flow families | IDF-weighted signatures, weighted-prefix inverted index, weight-ratio bound, exact weighted Jaccard, greedy complete linkage | Signature SQL plus O(total signature tokens) weighting and a prefix sort per new family; each flow is then checked against every representative of each candidate family its tokens reach, and each comparison scans both signatures. Heavy hubs can make comparisons quadratic in the flows of one entry kind. Family quality adds pairwise scores within each family (at most 100 flows) |
 | Communities | Seeded Louvain, sorted graph materialization and connectivity splitting | Depends on Louvain passes, graph sorting, connectivity work and membership sorting. Group accumulation now appends in amortized O(S); unused O(Fl · S) entry matching was removed. No general O(E log S) guarantee |
 | Canonical cluster IDs and fingerprints | Hash sorted membership/flow identity; shared symbol snapshot | One symbol snapshot shared with labels, membership sorting/bytes and map lookups per member. Membership changes change IDs; no overlap/Jaccard matching of previous clusters |
 | Canonical publication | Sorted SQLite copy, remapped file/scope/reference IDs, VACUUM INTO | O(graph rows · log graph rows) |
@@ -344,7 +344,7 @@ Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E*
 | `brief` | Search, details, one-hop relations and per-term hook/entity lookup | Sum of those operations; per-term entity scans can add O(t · entity count) |
 | `trace`, `impact` | BFS with visited/depth/fanout/node caps and confidence products | At most k visited nodes, but each adjacency query can examine/sort the node's full matching degree; depends on examined edges, not only k |
 | `path` | Bidirectional BFS with visited sets and depth cap | Examined nodes/edges and indexed adjacency costs; no k cap, and b^(d/2) is only a balanced-search heuristic |
-| `flow` | Ordered list, entry filter, or complete cluster export | Limited ordered list is bounded; entry filter scans flows without an entry_id index; complete export grows with clusters, memberships and matching effects |
+| `flow` | Ordered list or entry filter | Limited ordered list is bounded; entry filter scans flows without an entry_id index. Cluster export (`consumer export`) grows with clusters, memberships and matching effects |
 | `status` | CLI snapshot plus git HEAD/history check | Constant graph work for ordinary CLI snapshot; `--verify` reads/hashes files. Query API `status(db)` counts graph rows and unresolved refs |
 
 ## Limits and blind spots
