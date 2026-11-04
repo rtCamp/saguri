@@ -104,6 +104,22 @@ test('opt-in matches the classifier glob token for token', () => {
   assert.deepEqual(paths(['vendors?/acme/**']), ['a.php']);
 });
 
+test('several opt-in rules give the union of their single-rule results, in rule order under truncation', () => {
+  const root = fixture({...files, 'vendor/acme/build/B.php': '<?php', 'node_modules/n/N.js': 'x', 'src/vendor/s/S.php': '<?php'});
+  const rules = ['vendor/other/**', '**/vendor/**', 'vendor/acme/build/**', 'node_modules/**', 'src/**'];
+  const paths = (include: string[], limit?: number) => discover({root, extensions: ext, include, ...(limit ? {limit} : {})}).paths;
+  const union = [...new Set(rules.flatMap((rule) => paths([rule])))].sort();
+  assert.deepEqual(paths(rules), union);
+  assert.deepEqual(union, ['node_modules/n/N.js', 'plugin.php', 'src/vendor/s/S.php', 'vendor/acme/build/B.php',
+    'vendor/acme/lib/src/Base.php', 'vendor/other/pkg/Other.php']);
+  // The cap applies in candidate order: normal discovery, then each rule's files
+  // in rule order -- so the first rule's file survives, not the first one walked.
+  const capped = discover({root, extensions: ext, include: ['vendor/other/**', 'vendor/acme/**'], limit: 2});
+  assert.deepEqual(capped.paths, ['plugin.php', 'vendor/other/pkg/Other.php']);
+  assert.equal(capped.truncated, true);
+  assert.deepEqual(paths(['vendor/acme/**', 'vendor/other/**'], 2), ['plugin.php', 'vendor/acme/lib/src/Base.php']);
+});
+
 test('opt-in never follows symlinks, at the prefix or below it', () => {
   const outside = fixture({'src/Leak.php': '<?php class Leak {}'});
   const root = fixture({'a.php': '<?php', 'vendor/acme/Ok.php': '<?php'});

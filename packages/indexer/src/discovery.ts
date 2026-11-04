@@ -112,18 +112,21 @@ function globToRegExp(pattern: string): RegExp {
  * A file is accepted only by the full-path glob, the one provenance uses.
  */
 function optInFiles(root: string, patterns: readonly string[]): string[] {
-  const out = new Set<string>();
-  for (const pattern of patterns) {
-    // Necessary condition, so most rules (`**`, `src/**`) cost no walk: a run
-    // of literal characters holds no `/`, so one matched inside a skipped
-    // name lies wholly within it.
-    const runs = literalRuns(pattern);
-    if (!runs.some((run) => SKIPPABLE.some((name) => name.includes(run)))) continue;
-    const matcher = new GlobMatcher(pattern);
-    walkPattern(root, '', matcher, matcher.start(), false, globToRegExp(pattern), out);
-  }
-  return [...out];
+  // Necessary condition, so most rules (`**`, `src/**`) cost no walk: a run
+  // of literal characters holds no `/`, so one matched inside a skipped
+  // name lies wholly within it.
+  const rules: OptInRule[] = patterns
+    .filter((pattern) => literalRuns(pattern).some((run) => SKIPPABLE.some((name) => name.includes(run))))
+    .map((pattern) => ({matcher: new GlobMatcher(pattern), full: globToRegExp(pattern), out: []}));
+  if (rules.length === 0) return [];
+  // One walk tests every rule, so `**/vendor/a/**` and `**/vendor/b/**` do not
+  // each traverse the tree.
+  walkPatterns(root, '', rules, rules.map((rule) => rule.matcher.start()), false);
+  // Rule by rule, each in walk order: the order separate walks would give.
+  return [...new Set(rules.flatMap((rule) => rule.out))];
 }
+
+interface OptInRule { matcher: GlobMatcher; full: RegExp; out: string[] }
 
 const SKIPPABLE = [...ALWAYS_SKIP, 'build'].filter((name) => !NEVER_INDEX.has(name));
 
@@ -206,9 +209,8 @@ class GlobMatcher {
   }
 }
 
-function walkPattern(
-  root: string, dir: string, matcher: GlobMatcher, states: readonly State[], underSkipped: boolean, full: RegExp, out: Set<string>,
-): void {
+/** `states[i]` is rule i's matcher states at `dir`; empty once the rule cannot match below it. */
+function walkPatterns(root: string, dir: string, rules: readonly OptInRule[], states: readonly (readonly State[])[], underSkipped: boolean): void {
   let entries;
   try { entries = readdirSync(join(root, dir), { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
@@ -217,12 +219,12 @@ function walkPattern(
     // Dirents describe the link itself: a symlink is neither, so it is never followed.
     if (entry.isDirectory()) {
       const skipped = isSkippedSegment(entry.name);
-      const next = matcher.enter(states, entry.name, skipped);
-      if (next.length > 0) walkPattern(root, path, matcher, next, underSkipped || skipped, full, out);
-    } else if (entry.isFile() && underSkipped && matcher.accepts(states, entry.name) && full.test(path)) {
+      const next = rules.map((rule, i) => states[i]!.length > 0 ? rule.matcher.enter(states[i]!, entry.name, skipped) : []);
+      if (next.some((s) => s.length > 0)) walkPatterns(root, path, rules, next, underSkipped || skipped);
+    } else if (entry.isFile() && underSkipped) {
       // Both: the alignment that named each skipped directory must also be the
       // one that matches the file name, and the classifier's regex must agree.
-      out.add(path);
+      rules.forEach((rule, i) => { if (states[i]!.length > 0 && rule.matcher.accepts(states[i]!, entry.name) && rule.full.test(path)) rule.out.push(path); });
     }
   }
 }
