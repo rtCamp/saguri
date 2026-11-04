@@ -176,7 +176,7 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'callees',
     description:
-      "What this symbol calls, with exact call sites. Every answer says whose code it is, so a call that leaves your project for the framework is visible as such rather than looking like one more of your own functions.",
+      "What this symbol calls, with exact call sites, plus `registrations`: every callback it registers on or removes from a framework hook (hook, callback, priority, site). Every answer says whose code it is, so a call that leaves your project for the framework is visible as such rather than looking like one more of your own functions.",
     inputSchema: schema(
       {
         symbol: str('Symbol name, qualified name, or id.'),
@@ -188,12 +188,15 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
       },
       ['symbol'],
     ),
-    run: (db, a) =>
-      q.callees(db, mustLookup(db, a.symbol, 'symbol'), {
+    run: (db, a) => {
+      const id = mustLookup(db, a.symbol, 'symbol');
+      const options = {
         ...(asNumber(a.limit) !== undefined ? { limit: asNumber(a.limit)! } : {}),
         ...(asNumber(a.min_confidence) !== undefined ? { minConfidence: asNumber(a.min_confidence)! } : {}),
         ...(asStrings(a.provenance) ? { provenance: asStrings(a.provenance)! } : {}),
-      }),
+      };
+      return withRegistrations(db, q.callees(db, id, options), [id], options);
+    },
   },
   {
     name: 'path_between',
@@ -219,6 +222,27 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
     }),
   },
   ];
+}
+
+/**
+ * Attach what the given symbols register to an outgoing answer.
+ *
+ * Additive: the relation fields are untouched, so a consumer reading `items`
+ * sees exactly what it saw before. Bounded by the same limit as the relations.
+ */
+export function withRegistrations<T extends object>(
+  db: GraphDb,
+  result: T,
+  ids: readonly string[],
+  options: { limit?: number; minConfidence?: number },
+): T & q.Registrations {
+  return {
+    ...result,
+    ...q.registrationsBy(db, ids, {
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      ...(options.minConfidence !== undefined ? { minConfidence: options.minConfidence } : {}),
+    }),
+  };
 }
 
 export function toolsByName(tools: readonly ToolDef[]): Map<string, ToolDef> {

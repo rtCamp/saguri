@@ -4,6 +4,7 @@ import { trace, shortestPath } from './traversal.ts';
 export { trace, shortestPath } from './traversal.ts';
 export type { TraceCap, TraceDiagnostics, TraceResult, TraceNode } from './traversal.ts';
 export { sourceExcerpt, sourceOutline, type SourceOutline } from './source.ts';
+export { registrationsBy, type Registration, type Registrations } from './registrations.ts';
 import type { GraphDb } from '@saguri/core';
 
 /**

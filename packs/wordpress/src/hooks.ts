@@ -336,7 +336,9 @@ function handleHook(
   const callbackName = callbackArg.kind === 'string' ? callbackArg.value : callbackArg.kind === 'array' ? callbackArg.value.join('::') : callbackArg.kind === 'closure' ? '{closure}' : callbackArg.kind === 'expr' ? callbackArg.value : callbackArg.kind === 'pattern' || callbackArg.kind === 'const' ? callbackArg.raw : String(callbackArg.value);
   const external = !target && callbackArg.kind === 'string';
   const resolution = target ? 'local' : external && /^__return_(?:true|false|null|empty_array|empty_string|zero)$/.test(callbackName) ? 'external' : 'unresolved';
-  const registration = {callback:callbackArg,callback_name:callbackName,target_id:target?.id ?? null,priority:priorityValue,resolution,external,site};
+  // Per registration, because edges between one hook and one callback merge
+  // every site: a guessed receiver must not borrow a certain site's confidence.
+  const registration = {callback:callbackArg,callback_name:callbackName,target_id:target?.id ?? null,target_confidence:target ? target.confidence * confidence : null,priority:priorityValue,resolution,external,site};
   addEdge(owner,entity,edgeType,confidence,{call_sites:[site],registrations:[registration]});
   if (hook.role === 'removes') return;
   if (!target) {

@@ -188,7 +188,7 @@ A call stack is a chain of edges, each with its own confidence. saguri treats fr
 
 **Commands.**
 
-- `sgr trace <symbol>` walks callees downward. `--up` walks callers upward to the entry points that reach the symbol.
+- `sgr trace <symbol>` walks callees downward. `--up` walks callers upward to the entry points that reach the symbol. A downward trace also lists `registrations`: the hook callbacks that traced first-party code adds or removes. Registering a callback is not a call, so it is not a hop, but "what does this set up" is part of what happens when the code runs. `sgr refs <symbol> --callees` returns the same list for one symbol. Both read edges whose kind a pack mapped to the `listens` or `removes` role.
 - `sgr path <a> <b>` returns the highest-confidence chain between two symbols.
 - Both use a breadth-first search with a visited set, depth and fan-out caps, and the product of hop confidences along each path. They stop at `platform` and `third_party` code and show it as a leaf.
 
@@ -259,7 +259,7 @@ Agents use saguri through the CLI: every command answers compact text, or JSON w
 | Command | Answers |
 | --- | --- |
 | `brief <task>` | Start here. A token-budgeted slice for the task: seed symbols with signatures, doc summaries and small bodies, one hop of callers and callees, and the hooks or entities the task names. The task is required; there is no repo-map mode |
-| `refs <symbol> [--callers\|--callees]` | Who calls this, or what it calls, with exact `file:line` call sites and provenance |
+| `refs <symbol> [--callers\|--callees]` | Who calls this, or what it calls, with exact `file:line` call sites and provenance. Callees include the hook callbacks the symbol registers or removes |
 | `trace <symbol> [--up]`, `path <a> <b>` | Call stacks across calls and framework hops |
 | `impact <symbol>` | Blast radius of a change, ranked by distance and confidence |
 | `hook <name>` | Every handler and fire site of a WordPress hook or Frappe doc_event, in priority order. With no match it prints `no hook named "<name>"` and how many registrations (`add_*` calls, not fire or removal sites) use a name that is not statically known, with up to three sites; the exit code stays 0 |

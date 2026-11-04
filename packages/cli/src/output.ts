@@ -44,7 +44,8 @@ function compactRecords(items:any[]):any {
 
 function compactResult(result:any):any {
   const key=Array.isArray(result?.items)?'items':Array.isArray(result?.symbols)?'symbols':null;
-  return key?{...result,[key]:compactRecords(result[key])}:result;
+  const compacted=key?{...result,[key]:compactRecords(result[key])}:result;
+  return Array.isArray(compacted?.registrations)?{...compacted,registrations:compactRecords(compacted.registrations)}:compacted;
 }
 
 function symbolText(item:any, body:boolean, includePath=true, bodyHint=true):string {
@@ -77,6 +78,22 @@ function symbolText(item:any, body:boolean, includePath=true, bodyHint=true):str
   return lines.join('\n');
 }
 
+/** Hook callbacks a symbol registers or removes, appended to refs and trace text. */
+function registrationText(result:any):string {
+  if(!Array.isArray(result?.registrations)||(!result.registrations.length&&!result.registrationsTruncated))return '';
+  const total=result.registrationsTotal??result.registrations.length;
+  const lines=[`Registrations: ${result.registrations.length}${total>result.registrations.length?` of ${total}`:''}`];
+  const traced=new Set(result.registrations.map((r:any)=>r.registeredBy)).size>1||Array.isArray(result?.diagnostics?.reasons);
+  for(const r of result.registrations){
+    const callback=r.callbackQname??r.callback??'(no callback)';
+    const where=r.callbackPath?` (${r.callbackPath}:${r.callbackLine??'?'})`:'';
+    const extra=`${r.priority!==null&&r.priority!==undefined?' priority='+r.priority:''}${r.resolution&&r.resolution!=='local'?' resolution='+r.resolution:''}`;
+    lines.push(`  ${r.role} ${r.hookKind} ${r.hook}${r.pattern?' (pattern)':''} -> ${callback}${where}${extra} at ${r.path??'?'}:${r.line??'?'}${traced&&r.registeredByQname?' by '+r.registeredByQname:''}`);
+  }
+  if(result.registrationsTruncated)lines.push('Registrations truncated; raise --budget or --limit, or ask about one hook with sgr hook <name>.');
+  return lines.join('\n');
+}
+
 function textResult(result:any, body:boolean):string {
   if(result?.path && result.lineStart!==undefined && result.lineEnd!==undefined)return symbolText(result,body);
   const symbols=Array.isArray(result?.symbols);
@@ -97,6 +114,8 @@ function textResult(result:any, body:boolean):string {
     for(const item of items){const path=item.path??'(graph)';groups.set(path,[...(groups.get(path)??[]),item]);}
     text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
   }
+  const registrations=registrationText(result);
+  if(registrations)text=text?text+'\n'+registrations:registrations;
   if(result.error)text=text?text+'\n'+result.error:result.error;
   if(result.truncated)text+=`\n+more, cursor=${result.cursor??'narrow-query'}`;
   return text;
@@ -112,13 +131,21 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
   const stamp=digest(value);let offset=0;let parts:Record<string,number>={};
   if(options.cursor){try{const cursor=JSON.parse(Buffer.from(options.cursor,'base64url').toString());if(cursor.stamp!==stamp)throw new Error();offset=cursor.offset;parts=cursor.parts??{};if(!Number.isInteger(offset)||offset<0||!parts||typeof parts!=='object'||Object.values(parts).some((position)=>!Number.isInteger(position)||Number(position)<0))throw new Error();}catch{throw new Error('invalid or stale cursor; repeat the query without --cursor');}}
   const emitted:any[]=[];let result:any=value;
+  const measure=(next:any,item:any)=>Array.isArray(item?.members)||options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
+  if(list&&!Array.isArray(value)&&Array.isArray(value?.registrations)){
+    // The first relation must still fit beside the registrations, or the
+    // cursor would hand back the same empty page forever.
+    const first=list[offset];
+    const fits=(candidate:any)=>first===undefined||measure({...candidate,[key!]:[first]},first)<=cap-256;
+    value=fitRegistrations(value,options,cap,offset===0&&!Object.keys(parts).length,fits);
+  }
   if(list){
     const response:any[]=[];let nextOffset=offset;let nextParts:Record<string,number>={};
     for(let index=offset;index<list.length;index++){
       const item=list[index];const next=Array.isArray(value)?{items:[...response,item],total:list.length}:{...value,[key!]:[...response,item]};
       // Export receipts cover the structured cluster, even when its text
       // summary is small. Preserve member paging before acknowledging it.
-      const size=Array.isArray(item?.members)||options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
+      const size=measure(next,item);
       if(Object.keys(parts).length||size>cap-256){
         if(!response.length&&item&&(Array.isArray(item.members)||isHook(item))){
           const page=nestedPage(item,parts,cap-320);
@@ -135,6 +162,23 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
   let text=options.json?JSON.stringify(result):options.compact?JSON.stringify(compactResult(result)):textResult(result,options.body===true);
   if(text.length>cap){result={truncated:true,error:'Result exceeds the response budget; narrow the query.',preview:text.slice(0,Math.max(100,Math.floor(cap/2)))};text=JSON.stringify(result);}
   return {text:text+'\n',emitted,truncated:result?.truncated===true};
+}
+
+/**
+ * Registrations ride along with refs and trace answers, so they must never
+ * crowd the relations out: they get at most half the budget, always leave
+ * room for the first relation, appear on the first page only (later cursor pages leave the fields out), and say when they were cut.
+ */
+function fitRegistrations(value:any,options:{json:boolean;compact?:boolean;body?:boolean},cap:number,first:boolean,fits:(candidate:any)=>boolean):any {
+  const all=value.registrations;const total=value.registrationsTotal??all.length;
+  if(!first){const {registrations:_r,registrationsTotal:_t,registrationsTruncated:_c,...rest}=value;return rest;}
+  const size=(registrations:any[])=>{const probe={registrations,registrationsTotal:total,registrationsTruncated:true};return options.json||options.compact?JSON.stringify(probe).length:registrationText(probe).length;};
+  let kept=all.length;
+  const page=(count:number)=>count===all.length?value:{...value,registrations:all.slice(0,count),registrationsTruncated:true};
+  while(kept>0&&(size(all.slice(0,kept))>cap/2||!fits(page(kept))))kept--;
+  if(fits(page(kept)))return page(kept);
+  // Even empty fields would push the first relation out: answer as before.
+  const {registrations:_r,registrationsTotal:_t,registrationsTruncated:_c,...rest}=value;return rest;
 }
 
 function nestedPage(item:any, positions:Record<string,number>, cap:number) {
