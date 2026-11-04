@@ -29,6 +29,12 @@ import type { GraphDb } from '@saguri/core';
  *   0.45  globally unique
  *   0.25  ambiguous -- best candidate recorded, full candidate list in meta
  *
+ * One kind of edge comes from no rung, because it is not an answer to "which
+ * declaration does this name": a call on the object's own runtime class
+ * (`$this->m()`, `static::m()`, `this.m()`, `self.m()`) also gets an edge to
+ * every override of `m` in a descendant class, at OVERRIDE_DISPATCH_CONFIDENCE.
+ * See buildOverrideEdges.
+ *
  * Nothing is ever silently dropped. A reference that resolves to nothing keeps
  * its row at confidence 0, which is the queryable backlog showing where the
  * language and framework packs are still blind.
@@ -47,6 +53,16 @@ const MAX_CHAIN_DEPTH = 64;
 const MAX_INFERENCE_ROUNDS = 4;
 /** An ambiguous name records at most this many candidates. */
 const MAX_AMBIGUOUS_CANDIDATES = 8;
+/**
+ * An override a call on the current object may land in.
+ *
+ * Below every rung that names its target (0.80 and up): the call is written
+ * against the base, and which override runs depends on the object. At or above
+ * the 0.5 floor every consumer applies by default, and high enough that a trace,
+ * which multiplies confidence along a path, follows it a few calls deeper rather
+ * than stopping at the override itself.
+ */
+export const OVERRIDE_DISPATCH_CONFIDENCE = 0.7;
 
 export interface ResolveOptions {
   db: GraphDb;
@@ -279,6 +295,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('edges');
     buildEdges(raw);
+
+    progress('override dispatch');
+    buildOverrideEdges(raw);
 
     progress('dependencies');
     buildDeps(raw);
@@ -864,13 +883,13 @@ function buildReceivers(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _bind`);
   raw.exec(`
     CREATE TEMP TABLE _bind AS
-    SELECT scope_id, local_name, target_qname, target_symbol, 0 AS inferred FROM bindings
+    SELECT scope_id, local_name, target_qname, target_symbol, 0 AS inferred, kind FROM bindings
      UNION ALL
-    SELECT b.scope_id, b.local_name, g.type, g.sym, 0
+    SELECT b.scope_id, b.local_name, g.type, g.sym, 0, b.kind
       FROM bindings b JOIN _globaltype g ON g.name = b.local_name
      WHERE b.kind = 'global' AND b.target_qname IS NULL
      UNION ALL
-    SELECT scope_id, local_name, target_qname, target_symbol, 1 AS inferred FROM _inferred
+    SELECT scope_id, local_name, target_qname, target_symbol, 1 AS inferred, NULL FROM _inferred
   `);
   raw.exec(`CREATE INDEX _bind_key ON _bind(scope_id, local_name)`);
 
@@ -883,8 +902,10 @@ function buildReceivers(raw: Raw): void {
                     AND b.local_name IN (c.receiver, c.container)
        GROUP BY c.ref_id
     )
-    SELECT ref_id, target_symbol, target_qname FROM (
+    SELECT ref_id, target_symbol, target_qname, kind FROM (
       SELECT n.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname,
+             -- Only the receiver itself, never the container it was read from.
+             CASE WHEN b.local_name = c.receiver THEN b.kind END AS kind,
              ROW_NUMBER() OVER (
                PARTITION BY n.ref_id
                ORDER BY (b.local_name != c.receiver), (b.target_qname IS NULL), b.inferred
@@ -1041,31 +1062,37 @@ function resolveTypeNames(raw: Raw): void {
   `, 0.55);
 }
 
-/** The class hierarchy, from resolved extends/implements references. */
+/**
+ * The class hierarchy, from resolved extends/implements references.
+ *
+ * `weakest` is the lowest confidence of any link on the path, kept for the
+ * passes that must not build on a parent the ambiguous rung only guessed at.
+ */
 function buildAncestors(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _parent`);
   raw.exec(`
     CREATE TEMP TABLE _parent AS
-    SELECT DISTINCT owner.id AS child, p.id AS ancestor
+    SELECT owner.id AS child, p.id AS ancestor, MAX(r.confidence) AS confidence
       FROM refs r
       JOIN scopes sc  ON sc.id = r.scope_id
       JOIN _sym owner ON owner.id = sc.symbol_id
       JOIN _sym p     ON p.id = r.resolved_symbol
      WHERE r.role IN ('extends','implements') AND r.resolved_symbol IS NOT NULL
+     GROUP BY owner.id, p.id
   `);
   raw.exec(`CREATE INDEX _parent_child ON _parent(child)`);
 
   raw.exec(`DROP TABLE IF EXISTS _ancestors`);
   raw.exec(`
     CREATE TEMP TABLE _ancestors AS
-    WITH RECURSIVE up(child, ancestor, depth) AS (
-      SELECT child, ancestor, 1 FROM _parent
+    WITH RECURSIVE up(child, ancestor, depth, weakest) AS (
+      SELECT child, ancestor, 1, confidence FROM _parent
       UNION
-      SELECT u.child, p.ancestor, u.depth + 1
+      SELECT u.child, p.ancestor, u.depth + 1, MIN(u.weakest, p.confidence)
         FROM up u JOIN _parent p ON p.child = u.ancestor
        WHERE u.depth < ${MAX_CHAIN_DEPTH}
     )
-    SELECT child, ancestor, MIN(depth) AS depth FROM up GROUP BY child, ancestor
+    SELECT child, ancestor, MIN(depth) AS depth, MAX(weakest) AS weakest FROM up GROUP BY child, ancestor
   `);
   raw.exec(`CREATE INDEX _anc_child ON _ancestors(child, depth)`);
 }
@@ -2031,6 +2058,59 @@ function buildEdges(raw: Raw): void {
     ON CONFLICT(src, dst, type) DO UPDATE SET
       weight = weight + excluded.weight,
       confidence = MAX(confidence, excluded.confidence)
+  `);
+}
+
+/**
+ * A call on the object's own runtime class, to the overrides it may land in.
+ *
+ * `$this->register_routes()` in an abstract controller's constructor is written
+ * against the abstract declaration, and that is what it resolves to -- but that
+ * body never runs. What runs is `register_routes` in whichever subclass the
+ * object is, so "who calls ExampleController::register_routes" came back empty
+ * and every trace through a base class stopped at a declaration. Each override
+ * of the called name in a class descending from the receiver's class gets an
+ * edge of its own, marked `dispatch: override` and kept below every rung that
+ * names its target.
+ *
+ * Only down links the resolver is sure of (0.5 and up, every step of the way):
+ * a parent the ambiguous rung picked among same-named classes would put a
+ * confident edge on a guess.
+ *
+ * Only a receiver the pack bound as `this` -- a name for the runtime class:
+ * `$this`, `static`, `this`, Python's `self`. `self::m()` and `parent::m()` name
+ * a fixed class and are left alone. The reference keeps its own answer; when
+ * the base never declares the method at all (an abstract base calling what only
+ * its subclasses implement), these are the only edges the call gets that name
+ * a real target.
+ *
+ * A stronger edge between the same two symbols wins and is left as it is. A
+ * weaker one -- a name-rung guess that happened to pick one of the overrides --
+ * is raised to this tier and marked, since the hierarchy now vouches for it.
+ */
+function buildOverrideEdges(raw: Raw): void {
+  raw.exec(`
+    INSERT INTO edges (src, dst, type, confidence, weight, meta)
+    SELECT o.symbol_id AS src, m.id AS dst, 'calls', ${OVERRIDE_DISPATCH_CONFIDENCE},
+           COUNT(*) AS weight,
+           json_object('dispatch', 'override', 'call_sites', json_group_array(
+             json_object('path', f.path, 'line', r.line, 'col', r.col, 'off', r.off)
+           )) AS meta
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN files f         ON f.id = r.file_id
+      JOIN _recv v         ON v.ref_id = r.id AND v.kind = 'this'
+      JOIN _ancestors a    ON a.ancestor = v.target_symbol AND a.weakest >= 0.5
+      JOIN scopes msc      ON msc.symbol_id = a.child
+      JOIN _sym m          ON m.scope_id = msc.id AND m.name = r.name AND m.klass IN ('method', 'function')
+      JOIN _scope_owner o  ON o.scope_id = r.scope_id
+     WHERE r.role = 'call'
+       AND o.symbol_id != m.id
+     GROUP BY o.symbol_id, m.id
+    ON CONFLICT(src, dst, type) DO UPDATE SET
+      confidence = excluded.confidence,
+      meta = json_set(edges.meta, '$.dispatch', 'override')
+     WHERE edges.confidence < excluded.confidence
   `);
 }
 

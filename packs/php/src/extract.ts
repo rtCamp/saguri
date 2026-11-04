@@ -58,6 +58,17 @@ class Context {
    * call carries the name it assigns and the resolver joins the two up.
    */
   assignTo: { off: number; name: string } | null = null;
+  /**
+   * The enclosing class's constants that list classes: `const MODULES = [
+   * Foo::class, Bar::class ]`, by constant name, each entry the name node as
+   * written.
+   */
+  classLists = new Map<string, Node[]>();
+  /**
+   * Loop variables that hold one of those classes in turn, while the loop body
+   * is being visited: `foreach ( self::MODULES as $class_name ) { ... }`.
+   */
+  loopClasses = new Map<string, { classes: Node[]; source: string }>();
 
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
@@ -210,6 +221,8 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       break;
     case 'if_statement':
       return visitIf(node, ctx, input);
+    case 'foreach_statement':
+      return visitForeach(node, ctx, input);
     case 'global_declaration':
       bindGlobals(node, ctx);
       break;
@@ -298,7 +311,10 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   pushBaseRefs(node, ctx);
   // Bind `self`/`static` so M2 can resolve them without a special case.
   bindSelf(ctx, qname, node);
+  const previousLists = ctx.classLists;
+  ctx.classLists = classListConstants(node);
   visitChildren(node, ctx, input);
+  ctx.classLists = previousLists;
   ctx.closeScope();
   ctx.container = previousContainer;
   ctx.containerScope = previousContainerScope;
@@ -311,9 +327,29 @@ function visitTraitUse(node: Node, ctx: Context): void {
   }
 }
 
+/**
+ * A class named as a parent, an interface, or a trait.
+ *
+ * PHP resolves a class name it was not told to import against the current
+ * namespace, with no fallback: `class Example extends Base` in `App\Types`
+ * means `App\Types\Base`, whatever other `Base` exists. Recording only the bare
+ * name left the resolver guessing between them, and the plugin-skeleton layout
+ * -- `Post_Types\Base` and `Taxonomies\Base`, each extended by its sibling
+ * files -- guessed wrong. The class hierarchy is what inherited members and
+ * override dispatch both walk, so a wrong parent misroutes both. A name whose
+ * first segment is imported is the import's to answer, and outside a namespace
+ * the bare name is left to the resolver as before.
+ */
 function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): void {
   const pos = positionOf(node);
   const text = node.text;
+  const head = text.split('\\')[0]!;
+  const imported = ctx.bindings.some((b) => b.kind === 'use' && b.localName === head);
+  const qualified = text.startsWith('\\')
+    ? normaliseQualified(text)
+    : ctx.namespace && !imported && !text.startsWith('namespace\\')
+      ? qualify(ctx.namespace, text)
+      : null;
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: text.split('\\').pop()!,
@@ -322,7 +358,7 @@ function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): 
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...(text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
+    ...(qualified ? { qualified } : {}),
   });
 }
 
@@ -350,12 +386,17 @@ function pushBaseRefs(node: Node, ctx: Context): void {
  *
  * `parent::run()` is as precisely typed as `$this->run()` and was resolving by
  * bare name, which on WordPress core means the first `run` the ladder finds.
+ *
+ * `$this` and `static` are bound as `this`: they name the object's runtime
+ * class, so a call on them can land in a subclass's override. `self` and
+ * `parent` name the class they are written in, and a call on them cannot.
  */
 function bindSelf(ctx: Context, qname: string, node: Node): void {
   const scope = ctx.scope;
   if (scope === null) return;
   for (const alias of ['self', 'static', '$this']) {
-    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
+    const kind = alias === 'self' ? 'self' : 'this';
+    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind });
   }
 
   const base = node.namedChildren.find((c) => c.type === 'base_clause');
@@ -965,6 +1006,29 @@ function visitMethodCall(node: Node, ctx: Context): void {
     ? field(receiverNode, 'name') ?? field(receiverNode, 'function')
     : null;
 
+  const listed = node.type === 'scoped_call_expression' && receiverNode?.type === 'variable_name'
+    ? ctx.loopClasses.get(receiverNode.text)
+    : undefined;
+  if (listed) {
+    // `$class_name::instance()` over a list of classes calls it on each of them.
+    // One meta for all: an assignment of the result flows from every one, and
+    // differing return types then leave the local untyped, as they should.
+    const meta = callMeta(node, ctx, { classList: listed.source });
+    for (const target of listed.classes) {
+      ctx.addRef({
+        scopeLocalId: ctx.scope,
+        name: nameNode.text,
+        receiver: target.text,
+        role: 'call',
+        line: pos.lineStart,
+        col: pos.colStart,
+        off: pos.offStart,
+        ...meta,
+      });
+    }
+    return;
+  }
+
   const writtenReceiver = receiverText(receiverNode);
   const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
   const statedGeneric = genericReceiver !== writtenReceiver && ctx.stack.some((scope) =>
@@ -988,6 +1052,28 @@ function visitMethodCall(node: Node, ctx: Context): void {
 }
 
 function visitObjectCreation(node: Node, ctx: Context): void {
+  const variable = node.namedChildren[0];
+  const listed = variable?.type === 'variable_name' ? ctx.loopClasses.get(variable.text) : undefined;
+  if (variable && listed) {
+    // `new $class_name()` over a list of classes constructs each of them.
+    const pos = positionOf(variable);
+    for (const target of listed.classes) {
+      const raw = target.text;
+      ctx.addRef({
+        scopeLocalId: ctx.scope,
+        name: raw.split('\\').pop()!,
+        receiver: null,
+        role: 'new',
+        line: pos.lineStart,
+        col: pos.colStart,
+        off: pos.offStart,
+        ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+        meta: { classList: listed.source },
+      });
+    }
+    return;
+  }
+
   const target = node.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
   if (!target) return;
 
@@ -1003,6 +1089,88 @@ function visitObjectCreation(node: Node, ctx: Context): void {
     off: pos.offStart,
     ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
   });
+}
+
+/**
+ * `const MODULES = [ Foo::class, Bar::class ]` in a class body, by name.
+ *
+ * Collected before the body is visited, because the constant is as often
+ * declared below the method that loops over it as above. Entries that are not
+ * `X::class` -- a string, `self::class`, an expression -- are skipped: only a
+ * written class name says which class it is.
+ */
+function classListConstants(classNode: Node): Map<string, Node[]> {
+  const lists = new Map<string, Node[]>();
+  const body = classNode.namedChildren.find((c) => c.type === 'declaration_list' || c.type === 'enum_declaration_list');
+  for (const declaration of body?.namedChildren ?? []) {
+    if (declaration.type !== 'const_declaration') continue;
+    for (const element of declaration.namedChildren) {
+      if (element.type !== 'const_element') continue;
+      const name = element.namedChildren.find((c) => c.type === 'name');
+      const value = element.namedChildren.find((c) => c.type === 'array_creation_expression');
+      if (!name || !value) continue;
+      const classes = classNames(value);
+      if (classes.length > 0) lists.set(name.text, classes);
+    }
+  }
+  return lists;
+}
+
+/** The `X` of every `X::class` entry in an array literal. */
+function classNames(array: Node): Node[] {
+  const names: Node[] = [];
+  for (const entry of array.namedChildren) {
+    if (entry.type !== 'array_element_initializer') continue;
+    const access = entry.namedChildren.length === 1 ? entry.namedChildren[0] : null;
+    if (access?.type !== 'class_constant_access_expression') continue;
+    const [scope, member] = access.namedChildren;
+    if (member?.text !== 'class') continue;
+    if (scope?.type === 'name' || scope?.type === 'qualified_name') names.push(scope);
+  }
+  return names;
+}
+
+/**
+ * `foreach ( self::MODULES as $class_name ) { new $class_name(); }`.
+ *
+ * The loader idiom: a class lists the classes it boots in a constant and
+ * constructs each in a loop. The `new` names no class, so without this the
+ * trace from the bootstrap stops at the loop and every module looks
+ * unreachable. Only a list this class declares (`self::`, `static::`) or an
+ * inline literal counts, and only while the loop variable is not reassigned in
+ * the body.
+ */
+function visitForeach(node: Node, ctx: Context, input: ExtractInput): void {
+  const [iterable, binding] = node.namedChildren;
+  const variable = binding?.type === 'pair' ? binding.namedChildren.at(-1) : binding;
+  const body = field(node, 'body');
+  let listed: { classes: Node[]; source: string } | null = null;
+
+  if (iterable && variable?.type === 'variable_name' && body) {
+    if (iterable.type === 'class_constant_access_expression') {
+      const [scope, member] = iterable.namedChildren;
+      const own = scope?.type === 'relative_scope' && (scope.text === 'self' || scope.text === 'static');
+      const classes = own && member ? ctx.classLists.get(member.text) : undefined;
+      if (classes) listed = { classes, source: iterable.text };
+    } else if (iterable.type === 'array_creation_expression') {
+      const classes = classNames(iterable);
+      if (classes.length > 0) listed = { classes, source: 'array' };
+    }
+    if (listed && reassigns(body, variable.text)) listed = null;
+  }
+
+  if (!listed || !variable) return visitChildren(node, ctx, input);
+  const previous = ctx.loopClasses.get(variable.text);
+  ctx.loopClasses.set(variable.text, listed);
+  visitChildren(node, ctx, input);
+  if (previous) ctx.loopClasses.set(variable.text, previous);
+  else ctx.loopClasses.delete(variable.text);
+}
+
+function reassigns(node: Node, variable: string): boolean {
+  if ((node.type === 'assignment_expression' || node.type === 'reference_assignment_expression')
+    && field(node, 'left')?.text === variable) return true;
+  return node.namedChildren.some((child) => reassigns(child, variable));
 }
 
 /** The body of `new class(...) { ... }`, or null for `new Foo(...)`. */

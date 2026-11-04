@@ -531,3 +531,93 @@ function go($start) {
     expect(ref?.meta?.assigns).toBe('$value');
   });
 });
+
+describe('receivers that dispatch on the runtime class', () => {
+  test('$this and static dispatch; self and parent name a fixed class', () => {
+    const r = run(`<?php namespace App; class Child extends Base { function f() {} }`);
+    const kind = (name: string) => r.bindings.find((b) => b.localName === name)?.kind;
+    expect(kind('$this')).toBe('this');
+    expect(kind('static')).toBe('this');
+    expect(kind('self')).toBe('self');
+    expect(kind('parent')).toBe('self');
+  });
+});
+
+describe('a constant list of classes iterated by a loader', () => {
+  const LOADER = `<?php
+namespace App;
+use App\\REST\\Example;
+class Loader {
+  const MODULES = [ Example::class, \\App\\Other::class, 'not-a-class' ];
+  const NAMES = [ 'a', 'b' ];
+  public function load() {
+    foreach ( self::MODULES as $class_name ) { new $class_name(); }
+    foreach ( static::MODULES as $key => $module ) { $module::instance(); }
+    foreach ( self::NAMES as $name ) { new $name(); }
+    foreach ( [ Example::class ] as $inline ) { new $inline(); }
+    new $class_name();
+  }
+}`;
+
+  test('new $class_name() constructs every class the constant lists', () => {
+    const r = run(LOADER);
+    const created = r.refs.filter((x) => x.role === 'new');
+    expect(created.map((x) => [x.name, x.qualified ?? null])).toEqual([
+      ['Example', null],
+      ['Other', 'App\\Other'],
+      ['Example', null],
+    ]);
+    // At the construction site, inside the method that does it.
+    const site = LOADER.split('\n').findIndex((line) => line.includes('self::MODULES as')) + 1;
+    expect(created[0]!.line).toBe(site);
+    expect(created[1]!.line).toBe(site);
+    expect(created[0]!.meta?.classList).toBe('self::MODULES');
+  });
+
+  test('a static call on the loop variable is a call on each listed class', () => {
+    const r = run(LOADER);
+    const calls = r.refs.filter((x) => x.name === 'instance');
+    expect(calls.map((x) => x.receiver)).toEqual(['Example', '\\App\\Other']);
+  });
+
+  test('a list declared after the method is still found', () => {
+    const r = run(`<?php class L {
+  public function load() { foreach ( self::LIST as $c ) { new $c(); } }
+  const LIST = [ A::class ];
+}`);
+    expect(r.refs.filter((x) => x.role === 'new').map((x) => x.name)).toEqual(['A']);
+  });
+
+  test('a list in another class, or reassigned in the loop, is not assumed', () => {
+    const r = run(`<?php
+class A { const LIST = [ X::class ]; }
+class B {
+  public function f() { foreach ( self::LIST as $c ) { new $c(); } }
+  public function g() { foreach ( A::LIST as $c ) { $c = 'Y'; new $c(); } }
+}`);
+    expect(r.refs.filter((x) => x.role === 'new')).toEqual([]);
+  });
+});
+
+describe('a class named in extends, implements or use', () => {
+  test('an unimported name means the class in the current namespace', () => {
+    const r = run(`<?php
+namespace App\\Types;
+use Vendor\\Contracts\\Shape;
+use Vendor\\Lib;
+class Example extends Base implements Shape, Sub\\Marker, Lib\\Thing, \\Countable { use Helper; }`);
+    const q = (name: string) => r.refs.find((x) => x.name === name && x.role !== 'call')?.qualified;
+    expect(q('Base')).toBe('App\\Types\\Base');
+    expect(q('Marker')).toBe('App\\Types\\Sub\\Marker');
+    expect(q('Helper')).toBe('App\\Types\\Helper');
+    expect(q('Countable')).toBe('Countable');
+    // An imported name is the import's to answer.
+    expect(q('Shape')).toBeUndefined();
+    expect(q('Thing')).toBeUndefined();
+  });
+
+  test('outside a namespace the bare name is left to the resolver', () => {
+    const r = run(`<?php class ftp_sockets extends ftp_base {}`);
+    expect(r.refs.find((x) => x.name === 'ftp_base')?.qualified).toBeUndefined();
+  });
+});

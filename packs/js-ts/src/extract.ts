@@ -272,7 +272,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   });
 
   // `this` inside the body refers to this class.
-  ctx.bindings.push({ scopeLocalId: opened, localName: 'this', targetQname: name, kind: 'self' });
+  ctx.bindings.push({ scopeLocalId: opened, localName: 'this', targetQname: name, kind: 'this' });
 
   for (const heritage of node.namedChildren) {
     if (heritage.type !== 'class_heritage') continue;

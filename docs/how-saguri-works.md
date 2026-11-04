@@ -155,7 +155,7 @@ Resolution links every reference to the symbol it means, using the strongest evi
 
 | Confidence | Evidence |
 | --- | --- |
-| 1.00 | Qualified in source: `\Foo\bar()` |
+| 1.00 | Qualified in source: `\Foo\bar()`. A PHP class named in `extends`, `implements` or a trait `use` without an import is qualified by the current namespace, as PHP does |
 | 0.95 | A binding in the enclosing scope chain: `use`, `import`, parameter type, `self`. The import resolves to the file it names |
 | 0.92 | A declaration in the enclosing scope chain |
 | 0.90 | A receiver with a stated type: type hint, `@param`, `new`, property type, `@var`, `instanceof` guard, typed global |
@@ -165,6 +165,10 @@ Resolution links every reference to the symbol it means, using the strongest evi
 | 0.80 / 0.70 | Declared in the same file (right kind / any kind) |
 | 0.60 / 0.45 | Globally unique name (right kind / any kind) |
 | 0.25 | Ambiguous: best candidate plus the full list in meta. Not treated as an answer |
+
+**Calls on the current object also reach the overrides.** `$this->m()` and `static::m()` in PHP, `this.m()` in JS/TS and `self.m()` in Python name the object's runtime class, not the class the code is written in. Such a call keeps its ladder answer (usually the base declaration at 0.90) and also gets a `calls` edge to every override of `m` in a descendant class, at 0.70 with `meta.dispatch = "override"`. An abstract controller's constructor calling `$this->register_routes()` therefore shows up as a caller of each subclass's `register_routes`, and `trace`, `impact`, `path` and flows continue through it. The edge sits below every rung that names its target and above the 0.5 default floor, so a stricter `--min-confidence` drops it. `self::m()` and `parent::m()` name a fixed class and never dispatch. Only hierarchy links resolved at 0.5 or above are followed, so a parent picked from same-named candidates never produces one. A stronger edge between the same pair is left alone; a weaker name-rung guess at one of the overrides is raised to this tier and marked.
+
+**A loader's list of classes is a list of references.** In PHP, `foreach ( self::MODULES as $class_name ) { new $class_name(); }`, where `MODULES` is a constant of the same class holding `Foo::class` entries, records a construction of each listed class at the `new`, with `meta.classList`. `$class_name::instance()` likewise becomes a call on each listed class. `static::` and an inline `[ Foo::class, ... ]` literal work the same way. A list in another class, or a loop that reassigns its variable, is left alone.
 
 **It abstains when a guess would be wrong.** Bare function and type names in ES modules and Python modules do not become trusted cross-module links without import evidence. An import of another package is recorded as external. A receiver whose stated type lacks the member, a call on a runtime global (`Math`, `$`, `_`), a language builtin (`substr`, `len`) and a cross-language name match all stay unresolved instead of being guessed.
 
@@ -357,6 +361,8 @@ saguri states what it can't see; it never hides it. `sgr status` and the visuali
 | Fully dynamic names: `$fn()`, `do_action($var)`, `frappe.get_attr(name)`, dynamic DocType names, computed `require` paths, `spl_autoload_register` | Recorded as unresolved with candidates, never guessed |
 | A call on an untyped receiver | Labelled candidate list at confidence 0.25, not followed by default |
 | A class extending a dependency's class | Inherited members abstain, because the ancestor isn't in the index |
+| A call on an object typed as a base class or interface (`$controller->register_routes()` with `$controller: Base`) | Resolves to the declaration only. Override dispatch covers calls on the current object (`$this`, `static`, `this`, `self`) |
+| A loader whose class list is a property, a local variable or another class's constant | The loop's `new $class` stays unresolved |
 | Flow-sensitive types | A stated type holds for its whole scope. `instanceof` and `isinstance` guards are the exception, and they narrow a block |
 | Undocumented code | No summary. Its edges still show what it does |
 | Known-name or plain-text lookups | Out of scope. The skill sends these to grep |

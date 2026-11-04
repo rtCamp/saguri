@@ -329,7 +329,7 @@ function bindParameters(node: Node, ctx: Context): void {
       // `self` refers to the enclosing class, which is what makes
       // `self.method()` resolvable.
       if (param.text === 'self' && ctx.container) {
-        ctx.bindings.push({ scopeLocalId: scope, localName: 'self', targetQname: ctx.container, kind: 'self' });
+        ctx.bindings.push({ scopeLocalId: scope, localName: 'self', targetQname: ctx.container, kind: 'this' });
       }
       const type=docs.params.find((parameter)=>parameter.name===param.text)?.type;
       if(type && /^[A-Z][\w.]*$/.test(type))ctx.bindings.push({scopeLocalId:scope,localName:param.text,targetQname:type,kind:'param'});
