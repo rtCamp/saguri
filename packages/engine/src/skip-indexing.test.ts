@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { GraphDb } from '@saguri/core';
 import type { ProvenanceRule } from '@saguri/registry';
+import { buildRegistry } from '@saguri/registry/packs';
+import { provenanceSignature } from '@saguri/indexer';
 import { indexGraph } from './index.ts';
+import { ingestionStamp, unchangedIndex } from './preflight.ts';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, {recursive: true, force: true}); });
@@ -149,4 +152,26 @@ test('a fully skipped root keeps single-file plugin and theme inventory with no 
     }
   });
   const unchanged = await indexGraph(root, options); assert.ok('parsed' in unchanged); assert.equal(unchanged.flows, null);
+});
+
+test('preflight does not report fresh when an unchanged file is recorded in the wrong source/auxiliary role', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sgr-skip-')); roots.push(root);
+  write(root, 'app.py', 'def own():\n    pass\n'); write(root, 'build/hooks.py', 'def built_hook():\n    pass\n');
+  const auxiliary: ProvenanceRule[] = [{pattern: 'build/**', provenance: 'first_party'}];
+  const source: ProvenanceRule[] = [{pattern: 'build/**', provenance: 'first_party', index: true}];
+  const registry = buildRegistry(), stamp = ingestionStamp(registry);
+  const preflight = (rules: readonly ProvenanceRule[]) => {
+    const db = GraphDb.open({root, local: true, readonly: true}); try { return unchangedIndex(db, registry, stamp, false, false, rules); } finally { db.close(); }
+  };
+  await indexGraph(root, {parallel: false, provenanceRules: source});
+  assert.ok(preflight(source));
+  await indexGraph(root, {parallel: false, provenanceRules: auxiliary});
+  assert.ok(preflight(auxiliary));
+  // An index stamped for one rule set but holding the other role's rows is stale, whatever the hashes say.
+  for (const [recorded, current] of [[auxiliary, source], [source, auxiliary]] as const) {
+    await indexGraph(root, {parallel: false, provenanceRules: recorded});
+    const db = GraphDb.open({root, local: true});
+    try { db.setMeta('provenance_signature', provenanceSignature(root, registry, current)); } finally { db.close(); }
+    assert.equal(preflight(current), null);
+  }
 });

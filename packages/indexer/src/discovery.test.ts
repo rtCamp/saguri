@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { GraphDb } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
+import type { ProvenanceRule } from '@saguri/registry';
 import { discover } from './discovery.ts';
 import { index } from './index.ts';
 
@@ -131,5 +132,34 @@ test('a .saguri.json rule with index:true indexes vendor code as its declared pr
       {path: 'vendor/acme/lib/src/Base.php', provenance: 'third_party'},
     ]);
     assert.ok(db.db.prepare("SELECT id FROM symbols WHERE name='Base'").get());
+  } finally { db.close(); }
+});
+
+test('toggling index:true on an unchanged file moves it between auxiliary and source, as a fresh index would', async () => {
+  // **/hooks.py is a Frappe auxiliary pattern; build/** opts it in as source only with index:true.
+  const root = fixture({'app.py': 'def own():\n    pass\n', 'build/hooks.py': 'def built_hook():\n    pass\n'});
+  const auxiliary: ProvenanceRule[] = [{pattern: 'build/**', provenance: 'first_party'}];
+  const source: ProvenanceRule[] = [{pattern: 'build/**', provenance: 'first_party', index: true}];
+  const state = (db: GraphDb) => ({
+    files: db.db.prepare('SELECT path, lang, provenance, content_hash FROM files ORDER BY path').all(),
+    symbols: db.db.prepare('SELECT f.path, s.qname FROM symbols s JOIN files f ON f.id=s.file_id ORDER BY f.path, s.qname').all(),
+  });
+  const fresh = async (provenanceRules: ProvenanceRule[]) => {
+    const db = GraphDb.open({path: ':memory:', root});
+    try { await index({root, db, registry: buildRegistry(), provenanceRules}); return state(db); } finally { db.close(); }
+  };
+  const asAuxiliary = await fresh(auxiliary), asSource = await fresh(source);
+  assert.ok(asSource.symbols.some((row) => (row as {qname: string}).qname.endsWith('built_hook')));
+  assert.ok(!asAuxiliary.symbols.some((row) => (row as {qname: string}).qname.endsWith('built_hook')));
+
+  const db = GraphDb.open({path: ':memory:', root});
+  try {
+    await index({root, db, registry: buildRegistry(), provenanceRules: auxiliary});
+    const opted = await index({root, db, registry: buildRegistry(), provenanceRules: source});
+    assert.deepEqual(state(db), asSource);
+    assert.ok(opted.changedPaths.includes('build/hooks.py'));
+    const reverted = await index({root, db, registry: buildRegistry(), provenanceRules: auxiliary});
+    assert.deepEqual(state(db), asAuxiliary);
+    assert.ok(reverted.changedPaths.includes('build/hooks.py'));
   } finally { db.close(); }
 });
