@@ -337,27 +337,44 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
     : '';
 
   const [self, other] = direction === 'in' ? ['dst', 'src'] : ['src', 'dst'];
+  // Calls into the platform the repository runs on end at a leaf with no symbol
+  // row; they answer "what does this call" after this repository's own callees.
+  const leafType = `CASE json_extract(e.meta, '$.role') WHEN 'new' THEN 'constructs' ELSE 'calls' END`;
+  const leafFrom = direction === 'out' && (!wanted || wanted.length === 0 || wanted.includes('platform'))
+    ? `FROM edges e WHERE e.src = ? AND e.type = 'platform' AND e.confidence >= ? AND ${leafType} IN (${typeList})`
+    : '';
+  const leaves = leafFrom
+    ? `UNION ALL
+       SELECT e.dst AS id, json_extract(e.meta, '$.qname') AS qname, json_extract(e.meta, '$.kind') AS kind,
+              '' AS path, 0 AS line, ${leafType} AS type, e.confidence, 'platform' AS provenance, e.meta, e.weight, 1 AS leaf
+         ${leafFrom}`
+    : '';
+  const params = leaves ? [id, minConfidence, id, minConfidence] : [id, minConfidence];
   const rows = db.db
     .prepare(
-      `SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line,
-              e.type, e.confidence, f.provenance, e.meta
+      `SELECT id, qname, kind, path, line, type, confidence, provenance, meta FROM (
+       SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line,
+              e.type, e.confidence, f.provenance, e.meta, e.weight, 0 AS leaf
          FROM edges e
          JOIN symbols s ON s.id = e.${other}
          JOIN files f   ON f.id = s.file_id
         WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter}
-        ORDER BY e.confidence DESC, e.weight DESC
+       ${leaves})
+        ORDER BY leaf, confidence DESC, weight DESC, CASE WHEN leaf = 1 THEN id END
         LIMIT ?`,
     )
-    .all(id, minConfidence, n + 1) as (Omit<Relation, 'callSites'> & { meta: string })[];
+    .all(...params, n + 1) as (Omit<Relation, 'callSites'> & { meta: string })[];
 
   const total = db.db
     .prepare(
-      `SELECT count(*) c FROM edges e
+      `SELECT count(*) c FROM (
+       SELECT e.${other} FROM edges e
          JOIN symbols s ON s.id = e.${other}
          JOIN files f   ON f.id = s.file_id
-        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter}`,
+        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter}
+       ${leafFrom ? `UNION ALL SELECT e.dst ${leafFrom}` : ''})`,
     )
-    .get(id, minConfidence) as { c: number };
+    .get(...params) as { c: number };
 
   const items = rows.map(({ meta, ...rest }) => {
     const parsed = JSON.parse(meta || '{}');
@@ -646,12 +663,14 @@ export type Vocabulary = ReadonlyMap<
 /**
  * Why a reference has no target.
  *
- * `builtin` and `global` are correct outcomes -- the definition is not in the
- * repository, so no resolver could ever find it. `unknown` is the residue that
+ * `builtin`, `global` and `platform` are correct outcomes -- the definition is
+ * not in the repository, so no resolver could ever find it. `platform` is the
+ * framework the repository runs on, named by a pack's catalog: a plugin's
+ * calls into its host. `unknown` is the residue that
  * actually measures how blind the packs still are, and the only tier worth
  * looking at when improving resolution.
  */
-export type RefClass = 'builtin' | 'global' | 'dependency' | 'undeclared' | 'unknown';
+export type RefClass = 'builtin' | 'global' | 'platform' | 'dependency' | 'undeclared' | 'unknown';
 
 export function classifyUnresolved(
   vocabulary: Vocabulary,
@@ -664,7 +683,12 @@ export function classifyUnresolved(
   undeclared?: boolean | null,
   /** The runtime or library global the resolver matched this receiver's root to. */
   runtime?: string | null,
+  /** The platform declaration the resolver matched this reference to. */
+  platform?: string | null,
 ): RefClass {
+  // The resolver matched an import's target (or the name) to a platform
+  // catalog, which is more specific than the import naming some module.
+  if (platform) return 'platform';
   // Evidence beats vocabulary: an import statement naming the module is a fact
   // about this reference, while the builtin lists are a guess about the name.
   if (externalModule) return 'dependency';
@@ -707,6 +731,7 @@ interface UnresolvedGroup {
   module: string | null;
   undeclared: number | null;
   runtime: string | null;
+  platform: string | null;
   n: number;
   example: string;
 }
@@ -725,10 +750,11 @@ function unresolvedGroups(db: GraphDb): UnresolvedGroup[] {
               json_extract(r.meta, '$.external') AS module,
               json_extract(r.meta, '$.undeclared') AS undeclared,
               json_extract(r.meta, '$.runtime') AS runtime,
+              json_extract(r.meta, '$.platform.qname') AS platform,
               count(*) AS n, min(f.path) AS example
          FROM refs r JOIN files f ON f.id = r.file_id
         WHERE r.resolved_symbol IS NULL
-        GROUP BY r.name, r.receiver, f.lang, module, undeclared, runtime
+        GROUP BY r.name, r.receiver, f.lang, module, undeclared, runtime, platform
         ORDER BY n DESC, r.name`,
     )
     .all() as UnresolvedGroup[];
@@ -738,6 +764,7 @@ export interface UnresolvedBreakdown {
   total: number;
   builtin: number;
   global: number;
+  platform: number;
   dependency: number;
   undeclared: number;
   unknown: number;
@@ -753,11 +780,11 @@ export interface UnresolvedBreakdown {
  */
 export function unresolvedBreakdown(db: GraphDb, vocabulary: Vocabulary): UnresolvedBreakdown {
   const out: UnresolvedBreakdown = {
-    total: 0, builtin: 0, global: 0, dependency: 0, undeclared: 0, unknown: 0,
+    total: 0, builtin: 0, global: 0, platform: 0, dependency: 0, undeclared: 0, unknown: 0,
   };
   for (const g of unresolvedGroups(db)) {
     out.total += g.n;
-    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared), g.runtime)] += g.n;
+    out[classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared), g.runtime, g.platform)] += g.n;
   }
   return out;
 }
@@ -809,7 +836,7 @@ export function blindSpots(
       receiver: g.receiver,
       lang: g.lang,
       module: g.module,
-      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared), g.runtime),
+      category: classifyUnresolved(vocabulary, g.lang, g.name, g.receiver, g.module, Boolean(g.undeclared), g.runtime, g.platform),
       count: g.n,
       example: g.example,
     }))

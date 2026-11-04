@@ -5,6 +5,7 @@ import { definePack, type ProvenanceRule } from '@saguri/registry';
 import type { GraphDb } from '@saguri/core';
 
 import { runHookPass } from './hooks.ts';
+import { wordpressCore } from './platform.ts';
 
 /**
  * WordPress semantics.
@@ -85,6 +86,9 @@ export default definePack({
    */
   provenance,
   provenanceForRoot: (root) => existsSync(join(root,'wp-includes','version.php')) ? provenance.map((rule) => ({...rule,provenance:rule.provenance==='platform'?'first_party':rule.provenance})) : provenance,
+
+  /** Core's functions and classes, so a plugin's calls into WordPress end at a leaf. */
+  platforms: [wordpressCore],
 
   edgeKinds: [
     {id:'wp:matches',label:'matches',weight:7,control:true,color:'#d946ef',description:'Matches a dynamic hook pattern to a concrete hook.'},

@@ -53,7 +53,7 @@ export function updateFlows(db:GraphDb, changedPaths?:readonly string[], changed
       const id=hash(`${entry.kind}:${entry.symbol_id}`).slice(0,16);
       const previous=db.db.prepare('SELECT f.id FROM flows f JOIN flow_diagnostics d ON d.flow_id=f.id WHERE f.id=?').get(id);
       if(previous && changedPaths && !changed.has(entry.symbol_id) && !invalid.has(id))continue;
-      const result=trace(db,entry.symbol_id,{depth:8,fanout:1000,limit:5000});
+      const result=trace(db,entry.symbol_id,{depth:8,fanout:1000,limit:5000,platform:false});
       db.db.run('DELETE FROM flows WHERE id=?',[id]);
       db.db.run('INSERT INTO flows VALUES(?,?,?,?)',[id,entry.symbol_id,entry.kind,hash(JSON.stringify(result.items.map((node)=>[node.id,node.confidence,node.depth])))]);
       for(const node of result.items)db.db.run('INSERT INTO flow_steps VALUES(?,?,?,?)',[id,node.id,node.depth,node.confidence]);

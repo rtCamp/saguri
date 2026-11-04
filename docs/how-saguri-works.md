@@ -176,7 +176,9 @@ Resolution links every reference to the symbol it means, using the strongest evi
 
 **Tie-breaks and inference.** Argument count only breaks ties inside an ambiguous rung. Typed rungs run to a fixpoint (up to 4 rounds) so a fluent chain resolves one link per round. Inferred types live in a temp table and never in `bindings`, so inference does not persist history-dependent binding state. A name assigned two different types in one scope is treated as untyped.
 
-**Unresolved references are classified, not hidden.** Each one lands in a tier: language builtin, runtime or external, into a dependency, declared nowhere here, or unknown. Builtin lists are generated from the real PHP, Python and JS runtimes at development time and checked in.
+**Unresolved references are classified, not hidden.** Each one lands in a tier: language builtin, runtime or external, platform, into a dependency, declared nowhere here, or unknown. Builtin lists are generated from the real PHP, Python and JS runtimes at development time and checked in.
+
+**Platform calls end at a leaf.** A plugin or theme is usually indexed without WordPress beside it, so `esc_html()` or `new WP_Error()` has no declaration here. The WordPress pack ships a names-only catalog of core's functions and classes, generated from `php-stubs/wordpress-stubs` (MIT, version and commit recorded in `packs/wordpress/src/core-declarations.json`; regenerate with `scripts/gen-platform-catalog.ts`). A reference still unresolved after every rung, whose name core declares, lands in the `platform` tier and gets a `platform` edge to a leaf `platform:wordpress:<name>`. A bare call, `new`, `extends` or a static call on a core class matches; a namespace-qualified name or a call on a variable does not. The repository's own declaration of a name always wins, and a bare call to a core function is no longer guessed as a local method of the same name. The catalog applies only when the index calls a WordPress hook or registration function and declares fewer than half of core's functions, so WordPress itself and PHP code for other frameworks are unaffected. Platform edges are not control edges: flows, clusters and first-party counts ignore them.
 
 ## Call stack linking
 
@@ -196,7 +198,7 @@ A call stack is a chain of edges, each with its own confidence. saguri treats fr
 
 - `sgr trace <symbol>` walks callees downward. `--up` walks callers upward to the entry points that reach the symbol. A downward trace also lists `registrations`: the hook callbacks that traced first-party code adds or removes. Registering a callback is not a call, so it is not a hop, but "what does this set up" is part of what happens when the code runs. `sgr refs <symbol> --callees` returns the same list for one symbol. Both read edges whose kind a pack mapped to the `listens` or `removes` role.
 - `sgr path <a> <b>` returns the highest-confidence chain between two symbols.
-- Both use a breadth-first search with a visited set, depth and fan-out caps, and the product of hop confidences along each path. They stop at `platform` and `third_party` code and show it as a leaf.
+- Both use a breadth-first search with a visited set, depth and fan-out caps, and the product of hop confidences along each path. They stop at `platform` and `third_party` code and show it as a leaf. `trace` and `refs --callees` also end at platform catalog leaves (listed under `(platform wordpress, not in this index)`), after the repository's own callees; leaves have their own node budget, and `--provenance first_party` drops them.
 
 Text output is a flat list of the symbols and framework nodes the trace reached, grouped by file with the path printed once. It does not show the edge type, confidence or parent of each hop. On the WordPress demo:
 

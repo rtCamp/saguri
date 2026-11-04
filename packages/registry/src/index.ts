@@ -1,12 +1,12 @@
 import { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS, type EdgeKind, type SymbolKind } from './kinds.ts';
-import type { LanguagePack, ModuleMapping, Pack, ProvenanceRule } from './pack.ts';
+import type { LanguagePack, ModuleMapping, Pack, PlatformCatalog, ProvenanceRule } from './pack.ts';
 
 export { definePack, PROVENANCES } from './pack.ts';
 export { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS } from './kinds.ts';
 export type { EdgeKind, SymbolKind } from './kinds.ts';
 export type {
   Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack, PackVocabulary, PassResult, ModuleMapping,
-  Provenance, ProvenanceRule,
+  Provenance, ProvenanceRule, PlatformCatalog,
 } from './pack.ts';
 
 /**
@@ -181,6 +181,11 @@ export class Registry {
       for (const language of pack.languages ?? []) out.set(language.id, pack.id);
     }
     return out;
+  }
+
+  /** Platform catalogs from every pack, for the resolver. */
+  platforms(): readonly PlatformCatalog[] {
+    return this.packs().flatMap((p) => p.platforms ?? []);
   }
 
   /** Non-source file patterns packs want recorded, e.g. schema or config. */

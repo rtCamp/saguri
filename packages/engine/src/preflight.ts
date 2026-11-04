@@ -14,7 +14,9 @@ export function ingestionStamp(registry: Registry): { extraction: string; pipeli
     globSync(`packages/${pkg}/src/**/*.{ts,js}`, { cwd: base }));
   const code = paths.filter((path) => !/\.test\.[tj]s$/.test(path)).sort()
     .map((path) => `${path}:${fileContentHash(readFileSync(join(base, path), 'utf8'))}`);
-  return { extraction, pipeline: fileContentHash([extraction, ...code].join('|')) };
+  // A platform catalog changes resolution output without changing any code here.
+  const platforms = registry.platforms().map((platform) => `platform:${platform.id}@${platform.version}`);
+  return { extraction, pipeline: fileContentHash([extraction, ...code, ...platforms].join('|')) };
 }
 
 /** Called under the index lock on a read-only connection, before any writes. */

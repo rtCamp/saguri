@@ -122,6 +122,32 @@ export interface ProvenanceRule {
 }
 
 /**
+ * Declarations of the platform a repository runs on, for when the platform is
+ * not in the tree.
+ *
+ * A plugin calls hundreds of the platform's functions and the index holds none
+ * of them, so without this every such call counts as a blind spot and a trace
+ * stops there without saying why. The resolver marks what the catalog names and
+ * links each call to a leaf node; it never outranks a declaration in the tree.
+ * Names only: no bodies, no docs.
+ */
+export interface PlatformCatalog {
+  /** Stable id, used in leaf node ids: `platform:<id>:<qname>`. */
+  readonly id: string;
+  /** Human label, e.g. the platform's name. */
+  readonly label: string;
+  /** The language whose files call into it. */
+  readonly language: string;
+  /** Catalog version; part of the pipeline stamp. */
+  readonly version: string;
+  /** Function names only code written for this platform calls. The catalog
+   *  applies to an index that references one of them. */
+  readonly markers: readonly string[];
+  /** Name -> `function` | `class` | `interface` | `trait`. Loaded on first use. */
+  readonly declarations: () => ReadonlyMap<string, string>;
+}
+
+/**
  * Graph-to-graph analyzer, run after resolution.
  *
  * A pass reads and writes the database and never touches an AST, so it pays
@@ -192,6 +218,8 @@ export interface Pack {
    */
   readonly provenance?: readonly ProvenanceRule[];
   readonly provenanceForRoot?: (root:string) => readonly ProvenanceRule[];
+  /** Platform declarations for code written against a platform not in the tree. */
+  readonly platforms?: readonly PlatformCatalog[];
   readonly passes?: readonly PassPack[];
   readonly symbolKinds?: readonly SymbolKind[];
   readonly edgeKinds?: readonly EdgeKind[];

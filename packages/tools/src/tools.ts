@@ -213,7 +213,7 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'status',
     description:
-      'Index freshness and size. Call this if results look wrong — a stale index is the usual cause, and `stale: true` means the graph was indexed after it was last resolved. `references` splits every reference by confidence — `ambiguous` ones are a recorded candidate list, not an answer, so do not treat them as facts. `unresolved` says why the rest did not resolve: builtins, runtime globals, calls into a named dependency, and names nothing here declares.',
+      'Index freshness and size. Call this if results look wrong — a stale index is the usual cause, and `stale: true` means the graph was indexed after it was last resolved. `references` splits every reference by confidence — `ambiguous` ones are a recorded candidate list, not an answer, so do not treat them as facts. `unresolved` says why the rest did not resolve: builtins, runtime globals, calls into the platform the code runs on (named by a pack, not in this index), calls into a named dependency, and names nothing here declares.',
     inputSchema: schema({}),
     run: (db) => ({
       ...q.status(db),
