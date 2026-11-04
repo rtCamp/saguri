@@ -67,3 +67,15 @@ test('compact cluster pages acknowledge only fully delivered structured members'
   }while(cursor);
   assert.deepEqual(seen,cluster.members);
 });
+
+test('text marks a caller that only reaches the symbol through override dispatch',()=>{
+  const site=[{path:'inc/base.php',line:7,col:5}];
+  const items=[
+    {id:'aaaaaaaa11',qname:'Base::__construct',kind:'method',path:'inc/base.php',line:5,type:'calls',confidence:0.7,provenance:'first_party',dispatch:'override',callSites:site},
+    {id:'bbbbbbbb22',qname:'Example::boot',kind:'method',path:'inc/example.php',line:9,type:'calls',confidence:0.9,provenance:'first_party',callSites:site},
+  ];
+  const text=formatResult({items,total:2,truncated:false},{json:false}).text;
+  assert.match(text,/5 method Base::__construct id=aaaaaaaa \(override dispatch, confidence=0\.7\)/);
+  assert.match(text,/9 method Example::boot id=bbbbbbbb$/m);
+  assert.deepEqual(decode(JSON.parse(formatResult({items,total:2,truncated:false},{json:false,compact:true}).text).items),items);
+});
