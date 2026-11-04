@@ -5,5 +5,5 @@
   "type": "module",
   "exports": { ".": "./src/index.ts", "./score": "./src/score.ts" },
   "dependencies": { "@saguri/core": "*" },
-  "devDependencies": { "@saguri/indexer": "*", "@saguri/registry": "*" }
+  "devDependencies": { "@saguri/indexer": "*", "@saguri/query": "*", "@saguri/registry": "*" }
 }

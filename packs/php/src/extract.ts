@@ -62,6 +62,17 @@ class Context {
    * call carries the name it assigns and the resolver joins the two up.
    */
   assignTo: { off: number; name: string } | null = null;
+  /**
+   * The enclosing class's constants that list classes: `const MODULES = [
+   * Foo::class, Bar::class ]`, by constant name, each entry the name node as
+   * written.
+   */
+  classLists = new Map<string, Node[]>();
+  /**
+   * Loop variables that hold one of those classes in turn, while the loop body
+   * is being visited: `foreach ( self::MODULES as $class_name ) { ... }`.
+   */
+  loopClasses = new Map<string, LoopClasses>();
   /** Global variables this file assigns: see recordGlobalWrite. */
   readonly globalWrites = new Set<string>();
   /** The subset written by a statement that states no type for the name. */
@@ -245,7 +256,7 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
         if (!child || !FOREACH_TARGETS.includes(child.type)) continue;
         for (const target of writtenTargets(child)) recordGlobalWrite(target, ctx);
       }
-      break;
+      return visitForeach(node, ctx, input);
     case 'reference_assignment_expression':
     case 'augmented_assignment_expression': {
       // `$plug =& $this` and `$log .= ...` state no type, but they do write.
@@ -330,6 +341,17 @@ function visitUse(node: Node, ctx: Context): void {
   }
 }
 
+/**
+ * What a loop variable holds in turn. `lateBound` when the list was read
+ * through `static::`: a subclass that redeclares the constant replaces it, and
+ * the resolver adds the subclass's classes (see listingRefs).
+ */
+interface LoopClasses {
+  classes: Node[];
+  source: string;
+  lateBound?: { constant: string; owner: string };
+}
+
 function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   const name = fieldText(node, 'name');
   if (!name) return;
@@ -363,7 +385,11 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
   pushBaseRefs(node, ctx);
   // Bind `self`/`static` so M2 can resolve them without a special case.
   bindSelf(ctx, qname, node);
+  const previousLists = ctx.classLists;
+  ctx.classLists = classListConstants(node);
+  listingRefs(node, ctx);
   visitChildren(node, ctx, input);
+  ctx.classLists = previousLists;
   ctx.closeScope();
   ctx.container = previousContainer;
   ctx.containerScope = previousContainerScope;
@@ -377,9 +403,43 @@ function visitTraitUse(node: Node, ctx: Context): void {
   }
 }
 
+/**
+ * The fully qualified class a class name means, when the file alone says so.
+ *
+ * Fully qualified (`\Foo\Bar`) as written; a prefix that is an imported name
+ * expands through the import; otherwise, inside a namespace, relative to that
+ * namespace. Null for a bare imported name, which its binding answers, and
+ * outside any namespace, where the resolver decides.
+ */
+function qualifiedClassName(ctx: Context, text: string): string | null {
+  if (text.startsWith('\\')) return normaliseQualified(text);
+  const [head, ...rest] = text.split('\\');
+  // Only an import in force here: each namespace block has its own.
+  const imported = ctx.bindings.find((b) => b.kind === 'use' && b.localName === head && ctx.stack.includes(b.scopeLocalId));
+  // `Mods\One` under `use Vendor\Modules as Mods` is `Vendor\Modules\One`. A
+  // bare imported name is the import binding's to answer, as before.
+  if (imported) return rest.length > 0 && imported.targetQname ? [imported.targetQname, ...rest].join('\\') : null;
+  if (!ctx.namespace || text.startsWith('namespace\\')) return null;
+  return qualify(ctx.namespace, text);
+}
+
+/**
+ * A class named as a parent, an interface, or a trait.
+ *
+ * PHP resolves a class name it was not told to import against the current
+ * namespace, with no fallback: `class Example extends Base` in `App\Types`
+ * means `App\Types\Base`, whatever other `Base` exists. Recording only the bare
+ * name left the resolver guessing between them, and the plugin-skeleton layout
+ * -- `Post_Types\Base` and `Taxonomies\Base`, each extended by its sibling
+ * files -- guessed wrong. The class hierarchy is what inherited members and
+ * override dispatch both walk, so a wrong parent misroutes both. A name whose
+ * first segment is imported is the import's to answer, and outside a namespace
+ * the bare name is left to the resolver as before.
+ */
 function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): void {
   const pos = positionOf(node);
   const text = node.text;
+  const qualified = qualifiedClassName(ctx, text);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: text.split('\\').pop()!,
@@ -388,7 +448,7 @@ function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): 
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...(text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
+    ...(qualified ? { qualified } : {}),
   });
 }
 
@@ -416,12 +476,17 @@ function pushBaseRefs(node: Node, ctx: Context): void {
  *
  * `parent::run()` is as precisely typed as `$this->run()` and was resolving by
  * bare name, which on WordPress core means the first `run` the ladder finds.
+ *
+ * `$this` and `static` are bound as `this`: they name the object's runtime
+ * class, so a call on them can land in a subclass's override. `self` and
+ * `parent` name the class they are written in, and a call on them cannot.
  */
 function bindSelf(ctx: Context, qname: string, node: Node): void {
   const scope = ctx.scope;
   if (scope === null) return;
   for (const alias of ['self', 'static', '$this']) {
-    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind: 'self' });
+    const kind = alias === 'self' ? 'self' : 'this';
+    ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: qname, kind });
   }
 
   const base = node.namedChildren.find((c) => c.type === 'base_clause');
@@ -447,6 +512,13 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   const outer = ctx.scope;
   const returnType = returnTypeNode(node);
   const opened = ctx.openScope('function', name, node);
+  // What the hierarchy needs to know about a method: a constructor runs when its
+  // class (or a subclass without one) is constructed, and a private method is
+  // never overridden, so a call to it cannot dispatch anywhere else.
+  const constructor = isMethod && name.toLowerCase() === '__construct';
+  const isPrivate = isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'private');
+  const facts = { ...(constructor ? { initializer: true } : {}), ...(isPrivate ? { visibility: 'private' } : {}) };
+  const arity = arityOf(node).meta;
   ctx.addSymbol({
     scopeLocalId: outer,
     kind: CALLABLE[node.type] ?? 'function',
@@ -457,7 +529,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input, name),
     ...inlineOf(node, input),
-    ...arityOf(node),
+    ...(arity || constructor || isPrivate ? { meta: { ...(arity ?? {}), ...facts } } : {}),
   });
 
   // Declared return type, inside the function scope so it attributes here.
@@ -466,7 +538,11 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   else pushDocReturnTypeRef(ctx, doc, node);
   bindParameters(node, ctx, doc);
   bindDocVariables(ctx, doc);
+  // A named function has its own variables: nothing a loop outside bound.
+  const loops = ctx.loopClasses;
+  ctx.loopClasses = new Map();
   visitChildren(node, ctx, input);
+  ctx.loopClasses = loops;
   ctx.closeScope();
 }
 
@@ -513,8 +589,36 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
     meta: { anonymous: true, ...(arityOf(node).meta ?? {}) },
   });
   bindParameters(node, ctx);
+  const loops = ctx.loopClasses;
+  ctx.loopClasses = closureLoopClasses(node, loops);
   visitChildren(node, ctx, input);
+  ctx.loopClasses = loops;
   ctx.closeScope();
+}
+
+/**
+ * The loop variables a closure still sees. An arrow function captures the
+ * enclosing variables by value; a `function () use ( $c )` only the ones it
+ * names. A parameter of the same name shadows either way.
+ */
+function closureLoopClasses(
+  node: Node,
+  outer: Context['loopClasses'],
+): Context['loopClasses'] {
+  if (outer.size === 0) return outer;
+  const params = new Set(
+    (field(node, 'parameters')?.namedChildren ?? [])
+      .map((param) => field(param, 'name')?.text)
+      .filter((name): name is string => !!name),
+  );
+  const captured = node.type === 'arrow_function'
+    ? null
+    : new Set(
+      (node.namedChildren.find((c) => c.type === 'anonymous_function_use_clause')?.namedChildren ?? [])
+        .map((c) => (c.type === 'by_ref' ? c.namedChildren[0] : c)?.text)
+        .filter((name): name is string => !!name),
+    );
+  return new Map([...outer].filter(([name]) => !params.has(name) && (captured === null || captured.has(name))));
 }
 
 /**
@@ -1138,6 +1242,30 @@ function visitMethodCall(node: Node, ctx: Context): void {
     ? field(receiverNode, 'name') ?? field(receiverNode, 'function')
     : null;
 
+  const listed = node.type === 'scoped_call_expression' && receiverNode?.type === 'variable_name'
+    ? ctx.loopClasses.get(receiverNode.text)
+    : undefined;
+  if (listed) {
+    // `$class_name::instance()` over a list of classes calls it on each of them.
+    // One meta for all: an assignment of the result flows from every one, and
+    // differing return types then leave the local untyped, as they should.
+    const meta = callMeta(node, ctx, { classList: listed.source });
+    for (const target of listed.classes) {
+      const qualified = qualifiedClassName(ctx, target.text);
+      ctx.addRef({
+        scopeLocalId: ctx.scope,
+        name: nameNode.text,
+        receiver: qualified ? `\\${qualified}` : target.text,
+        role: 'call',
+        line: pos.lineStart,
+        col: pos.colStart,
+        off: pos.offStart,
+        ...meta,
+      });
+    }
+    return;
+  }
+
   const writtenReceiver = receiverText(receiverNode);
   // A global read either way: `$GLOBALS['db']->query()` anywhere, and a plain
   // `$db->query()` at file or namespace level, where every variable is global.
@@ -1159,6 +1287,9 @@ function visitMethodCall(node: Node, ctx: Context): void {
     off: pos.offStart,
     ...callMeta(node, ctx, {
       ...(inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
+      // `static::m()` looks `m` up on the runtime class even where the class it
+      // is written in declares a private `m`; `$this->m()` would not.
+      ...(node.type === 'scoped_call_expression' && writtenReceiver === 'static' ? { lateBound: true } : {}),
       ...(globalReceiver
         ? { globalReceiver }
         : writtenReceiver?.includes('[') && !statedGeneric
@@ -1169,11 +1300,40 @@ function visitMethodCall(node: Node, ctx: Context): void {
 }
 
 function visitObjectCreation(node: Node, ctx: Context): void {
+  const variable = node.namedChildren[0];
+  const listed = variable?.type === 'variable_name' ? ctx.loopClasses.get(variable.text) : undefined;
+  if (variable && listed) {
+    // `new $class_name()` over a list of classes constructs each of them.
+    const pos = positionOf(variable);
+    for (const target of listed.classes) {
+      const qualified = qualifiedClassName(ctx, target.text);
+      ctx.addRef({
+        scopeLocalId: ctx.scope,
+        name: target.text.split('\\').pop()!,
+        receiver: null,
+        role: 'new',
+        line: pos.lineStart,
+        col: pos.colStart,
+        off: pos.offStart,
+        ...(qualified ? { qualified } : {}),
+        meta: {
+          classList: listed.source,
+          ...(listed.lateBound
+            ? { staticList: listed.lateBound.constant, listClass: listed.lateBound.owner }
+            : {}),
+        },
+      });
+    }
+    return;
+  }
+
   const target = node.namedChildren.find((c) => c.type === 'name' || c.type === 'qualified_name');
   if (!target) return;
 
   const pos = positionOf(target);
   const raw = target.text;
+  // `new Own()` in `App` means `App\Own`, exactly as `extends Own` does.
+  const qualified = qualifiedClassName(ctx, raw) ?? (raw.includes('\\') ? normaliseQualified(raw) : null);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: raw.split('\\').pop()!,
@@ -1182,9 +1342,144 @@ function visitObjectCreation(node: Node, ctx: Context): void {
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+    ...(qualified ? { qualified } : {}),
   });
 }
+
+/**
+ * `const MODULES = [ Foo::class, Bar::class ]` in a class body, by name.
+ *
+ * Collected before the body is visited, because the constant is as often
+ * declared below the method that loops over it as above. Entries that are not
+ * `X::class` -- a string, `self::class`, an expression -- are skipped: only a
+ * written class name says which class it is.
+ */
+function classListConstants(classNode: Node): Map<string, Node[]> {
+  const lists = new Map<string, Node[]>();
+  const body = classNode.namedChildren.find((c) => c.type === 'declaration_list' || c.type === 'enum_declaration_list');
+  for (const declaration of body?.namedChildren ?? []) {
+    if (declaration.type !== 'const_declaration') continue;
+    for (const element of declaration.namedChildren) {
+      if (element.type !== 'const_element') continue;
+      const name = element.namedChildren.find((c) => c.type === 'name');
+      const value = element.namedChildren.find((c) => c.type === 'array_creation_expression');
+      if (!name || !value) continue;
+      const classes = classNames(value);
+      if (classes.length > 0) lists.set(name.text, classes);
+    }
+  }
+  return lists;
+}
+
+/** The `X` of every `X::class` entry in an array literal. */
+function classNames(array: Node): Node[] {
+  const names: Node[] = [];
+  for (const entry of array.namedChildren) {
+    if (entry.type !== 'array_element_initializer') continue;
+    // `Foo::class` or `'foo' => Foo::class`: the class is the value either way.
+    const access = entry.namedChildren.length <= 2 ? entry.namedChildren.at(-1) : null;
+    if (access?.type !== 'class_constant_access_expression') continue;
+    const [scope, member] = access.namedChildren;
+    if (member?.text !== 'class') continue;
+    if (scope?.type === 'name' || scope?.type === 'qualified_name') names.push(scope);
+  }
+  return names;
+}
+
+/**
+ * A subclass's own class lists, for a parent that iterates them through
+ * `static::`.
+ *
+ * `foreach ( static::MODULES as $c ) { new $c(); }` in a base class constructs
+ * whatever list the runtime class declares, and a subclass redeclaring MODULES
+ * -- the reason to write `static::` -- is usually in another file. Each entry is
+ * recorded as a reference in the class's own scope, marked `listedIn`, for the
+ * resolver to name; it is not a construction by the class, and makes no edge of
+ * its own. Only a class that extends another can be overriding one.
+ */
+function listingRefs(node: Node, ctx: Context): void {
+  if (!node.namedChildren.some((c) => c.type === 'base_clause')) return;
+  for (const [constant, classes] of ctx.classLists) {
+    for (const target of classes) {
+      const pos = positionOf(target);
+      const qualified = qualifiedClassName(ctx, target.text)
+        ?? (target.text.includes('\\') ? normaliseQualified(target.text) : null);
+      ctx.addRef({
+        scopeLocalId: ctx.scope,
+        name: target.text.split('\\').pop()!,
+        receiver: null,
+        role: 'new',
+        line: pos.lineStart,
+        col: pos.colStart,
+        off: pos.offStart,
+        ...(qualified ? { qualified } : {}),
+        meta: { listedIn: constant },
+      });
+    }
+  }
+}
+
+/**
+ * `foreach ( self::MODULES as $class_name ) { new $class_name(); }`.
+ *
+ * The loader idiom: a class lists the classes it boots in a constant and
+ * constructs each in a loop. The `new` names no class, so without this the
+ * trace from the bootstrap stops at the loop and every module looks
+ * unreachable. Only a list this class declares (`self::`, `static::`) or an
+ * inline literal counts, and only while the loop variable is not reassigned in
+ * the body.
+ */
+function visitForeach(node: Node, ctx: Context, input: ExtractInput): void {
+  const [iterable, binding] = node.namedChildren;
+  const variable = binding?.type === 'pair' ? binding.namedChildren.at(-1) : binding;
+  const body = field(node, 'body');
+  let listed: LoopClasses | null = null;
+
+  if (iterable && variable?.type === 'variable_name' && body) {
+    if (iterable.type === 'class_constant_access_expression') {
+      const [scope, member] = iterable.namedChildren;
+      const own = scope?.type === 'relative_scope' && (scope.text === 'self' || scope.text === 'static');
+      const classes = own && member ? ctx.classLists.get(member.text) : undefined;
+      if (classes) {
+        listed = { classes, source: iterable.text };
+        if (scope!.text === 'static' && ctx.container) {
+          listed.lateBound = { constant: member!.text, owner: ctx.container };
+        }
+      }
+    } else if (iterable.type === 'array_creation_expression') {
+      const classes = classNames(iterable);
+      if (classes.length > 0) listed = { classes, source: 'array' };
+    }
+    if (listed && reassigns(body, variable.text)) listed = null;
+  }
+
+  // Every variable this loop binds now holds what it iterates, not a class an
+  // outer loop listed: `foreach ( $unknown as $c )` inside one over MODULES.
+  const bound = (binding?.type === 'pair' ? binding.namedChildren : [binding])
+    .filter((n): n is Node => n?.type === 'variable_name')
+    .map((n) => n.text);
+  const loops = ctx.loopClasses;
+  ctx.loopClasses = new Map([...loops].filter(([name]) => !bound.includes(name)));
+  if (listed && variable) ctx.loopClasses.set(variable.text, listed);
+  visitChildren(node, ctx, input);
+  // Once this loop has run, its variables hold what it iterated last, for the
+  // rest of any enclosing loop too.
+  for (const name of bound) loops.delete(name);
+  ctx.loopClasses = loops;
+}
+
+/** An assignment to the variable in this function's own body -- not in a
+ *  closure or nested declaration, whose variables are its own. */
+function reassigns(node: Node, variable: string): boolean {
+  if ((node.type === 'assignment_expression' || node.type === 'reference_assignment_expression')
+    && field(node, 'left')?.text === variable) return true;
+  return node.namedChildren.some((child) =>
+    !OWN_VARIABLES.includes(child.type) && reassigns(child, variable));
+}
+
+const OWN_VARIABLES = [
+  ...ANONYMOUS_CALLABLE, 'function_definition', 'method_declaration', 'class_declaration',
+];
 
 /** The body of `new class(...) { ... }`, or null for `new Foo(...)`. */
 function anonymousClassBody(node: Node): Node | null {

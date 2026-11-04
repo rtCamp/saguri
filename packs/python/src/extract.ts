@@ -264,7 +264,13 @@ function visitFunction(node: Node, ctx: Context, input: ExtractInput): void {
     name, qname,
     opensScopeLocalId: opened, ...pos,
     ...docstringOf(node), ...signatureOf(node, input), ...inlineOf(node, input),
-    meta: arityOf(node, isMethod),
+    // `__init__` runs whenever the class, or a subclass declaring none, is
+    // called. `__run` is name-mangled per class: a subclass's is another method.
+    meta: {
+      ...arityOf(node, isMethod),
+      ...(isMethod && name === '__init__' ? { initializer: true } : {}),
+      ...(isMethod && name.startsWith('__') && !name.endsWith('__') ? { visibility: 'private' } : {}),
+    },
   });
 
   pushReturnTypeRef(node, ctx);
@@ -373,7 +379,7 @@ function bindParameters(node: Node, ctx: Context): void {
       // `self` refers to the enclosing class, which is what makes
       // `self.method()` resolvable.
       if (param.text === 'self' && ctx.container) {
-        ctx.bindings.push({ scopeLocalId: scope, localName: 'self', targetQname: ctx.container, kind: 'self' });
+        ctx.bindings.push({ scopeLocalId: scope, localName: 'self', targetQname: ctx.container, kind: 'this' });
       }
       const type=docs.params.find((parameter)=>parameter.name===param.text)?.type;
       if(type && /^[A-Z][\w.]*$/.test(type))ctx.bindings.push({scopeLocalId:scope,localName:param.text,targetQname:type,kind:'param'});
