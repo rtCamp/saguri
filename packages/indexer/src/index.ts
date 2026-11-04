@@ -200,7 +200,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     unchanged: 0,
     removed: 0,
     generated: [],
-    provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0 },
+    provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0, test: 0 },
     extractorsChanged,
     stamp: signature, cacheHits: 0, parseWorkers:pool?.workers.length??0, added: 0, changed: 0, flaggedSecrets: [], timings: {},
     auxiliary: 0,

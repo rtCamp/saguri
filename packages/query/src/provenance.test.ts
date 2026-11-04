@@ -99,3 +99,57 @@ function salesforce_submission() {}
     expect(exact.symbols[0]!.qname).toBe('salesforce_submission');expect(exact.symbols[0]!.provenance).toBe('third_party');
   } finally {db.close();}
 });
+
+test('brief ranks the classes and helpers a prose question names above keyword-dense neighbours and tests', async () => {
+  // Mirrors theme-elementary: `sgr brief "How are theme features enabled or
+  // disabled from settings"` ranked BrowserSync and HMR helpers, whose docs repeat
+  // "enabled"/"disabled", ahead of FeaturesSettingsPage and Util::is_feature_enabled.
+  const root=mkdtempSync(join(tmpdir(),'sgr-brief-rank-'));dirs.push(root);
+  const write=(path:string,content:string)=>{mkdirSync(dirname(join(root,path)),{recursive:true});writeFileSync(join(root,path),content);};
+  write('inc/Core/Assets.php',`<?php
+namespace Acme\\Theme\\Elementary\\Core;
+/** Class Assets: registers theme scripts, styles and the BrowserSync helper. */
+class Assets {
+  /** Whether BrowserSync is disabled via DISABLE_BS in the theme environment settings file. */
+  private function is_browser_sync_disabled(): bool { return false; }
+  /** Whether Tailwind is enabled for this theme. */
+  private function is_tailwind_enabled(): bool { return true; }
+  /** Whether HMR (BrowserSync live reload) is enabled or disabled from theme env settings. */
+  private function is_hmr_enabled(): bool { return true; }
+  /** Enqueue the BrowserSync client when it is enabled and not disabled. */
+  public function enqueue_browser_sync(): void { if ($this->is_hmr_enabled() && ! $this->is_browser_sync_disabled()) {} }
+}
+`);
+  write('inc/Helpers/Util.php',`<?php
+namespace Acme\\Theme\\Elementary\\Helpers;
+class Util {
+  /** Whether a theme feature flag is enabled. */
+  public static function is_feature_enabled(string $slug): bool { return true; }
+}
+`);
+  write('inc/Modules/Settings/FeaturesSettingsPage.php',`<?php
+namespace Acme\\Theme\\Elementary\\Modules\\Settings;
+/** Class FeaturesSettingsPage */
+final class FeaturesSettingsPage { public function render(): void {} }
+`);
+  write('tests/php/inc/Modules/Settings/FeaturesSettingsPageTest.php',`<?php
+/** Class FeaturesSettingsPageTest */
+class FeaturesSettingsPageTest {
+  /** The theme features settings page lists every feature, enabled or disabled, from settings. */
+  public function test_theme_features_enabled_or_disabled_from_settings(): void {}
+}
+`);
+  const db=GraphDb.open({path:':memory:',root});
+  try {
+    await index({root,db,registry:buildRegistry()});
+    const {reindexSearch,contextPack}=await import('./index.ts');reindexSearch(db);
+    const brief=contextPack(db,'How are theme features enabled or disabled from settings');
+    const matched=brief.symbols.filter((symbol)=>symbol.why==='matched the query').map((symbol)=>symbol.name);
+    expect(new Set(matched.slice(0,2))).toEqual(new Set(['FeaturesSettingsPage','is_feature_enabled']));
+    // The test that repeats every query word is still reachable, just never ahead of the code it tests.
+    const firstTest=brief.symbols.findIndex((symbol)=>symbol.provenance==='test');
+    const lastOwn=Math.max(...brief.symbols.filter((symbol)=>symbol.why==='matched the query'&&symbol.provenance==='first_party').map((symbol)=>brief.symbols.indexOf(symbol)));
+    if(firstTest!==-1)expect(firstTest).toBeGreaterThan(lastOwn);
+    expect(brief.symbols.filter((symbol)=>symbol.why==='matched the query').some((symbol)=>symbol.provenance!=='first_party'&&symbol.provenance!=='test')).toBe(false);
+  } finally {db.close();}
+});

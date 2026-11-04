@@ -42,6 +42,7 @@ export class Facts {
     SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names, ...names) as any[];
     return rows.map((row) => { const meta = JSON.parse(row.meta); return { ...row, meta, args: meta.args ?? [] }; });
   }
-  files(pattern: string): {path:string}[] { return this.db.db.prepare('SELECT path FROM files WHERE path GLOB ? ORDER BY path').all(pattern) as {path:string}[]; }
+  /** Files a pack reads for facts; test fixtures (a block.json under tests/) are not the product's. */
+  files(pattern: string): {path:string}[] { return this.db.db.prepare("SELECT path FROM files WHERE path GLOB ? AND provenance<>'test' ORDER BY path").all(pattern) as {path:string}[]; }
 }
 export function literal(arg: Literal | undefined): string | null { return arg?.kind === 'string' && typeof arg.value === 'string' ? arg.value : null; }

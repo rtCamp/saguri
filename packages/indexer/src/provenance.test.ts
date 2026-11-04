@@ -50,3 +50,40 @@ test('ownership-only incremental updates classification without reparsing unchan
     assert.equal((await index({root,db,registry})).parsed,0);
   }finally{db.close();}
 });
+test('test code has its own provenance across the supported languages, below vendoring and generated rules',()=>{
+  const root=fixture(),registry=buildRegistry();
+  const classify=provenanceClassifier(effectiveProvenanceRules(root,registry));
+  for(const path of ['tests/php/inc/Core/FeaturesTest.php','test/unit.js','src/__tests__/app.ts','spec/models/user_spec.rb','inc/Helpers/UtilTest.php',
+    'src/app.test.ts','src/app.test.tsx','assets/src/js/menu.spec.js','app/test_models.py','app/models_test.py','conftest.py','polls/tests.py','pkg/test.py','pkg/tests/fixtures/data.py'])
+    assert.equal(classify(path),'test',path);
+  for(const path of ['src/contest.php','inc/Testing/Runner.php','src/attestation.ts','lib/latest.py','inc/Helpers/Util.php','src/testimonial.js','inc/TestimonialBlock.php'])
+    assert.equal(classify(path),'first_party',path);
+  // A vendored library's own tests are still somebody else's code.
+  assert.equal(classify('vendor/acme/lib/tests/ClientTest.php'),'third_party');
+  assert.equal(classify('assets/src/libs/swiper/__tests__/core.test.js'),'third_party');
+  // Generated output is generated even when a test harness produced it.
+  assert.equal(classify('build/tests/bundle.test.js'),'generated');
+});
+test('a checked-in rule can still claim tests as first-party code',()=>{
+  const root=fixture(),registry=buildRegistry();
+  writeFileSync(join(root,'.saguri.json'),JSON.stringify({provenance:[{pattern:'tests/**',provenance:'first_party'}]}));
+  const classify=provenanceClassifier(effectiveProvenanceRules(root,registry));
+  assert.equal(classify('tests/php/FeaturesTest.php'),'first_party');
+  assert.equal(classify('inc/UtilTest.php'),'test');
+  writeFileSync(join(root,'.saguri.json'),JSON.stringify({provenance:[{pattern:'fixtures/**',provenance:'test'}]}));
+  assert.equal(provenanceClassifier(effectiveProvenanceRules(root,registry))('fixtures/a.php'),'test');
+});
+test('an index classified before tests had a provenance is reclassified without reparsing',async()=>{
+  const root=fixture(),registry=buildRegistry();
+  for(const [path,source] of [['inc/Util.php','<?php function is_feature_enabled() {}'],['tests/UtilTest.php','<?php function test_is_feature_enabled() { is_feature_enabled(); }']] as [string,string][]){mkdirSync(dirname(join(root,path)),{recursive:true});writeFileSync(join(root,path),source);}
+  const db=GraphDb.open({path:':memory:',root});
+  try {
+    const first=await index({root,db,registry});assert.equal(first.provenance.test,1);assert.equal(first.provenance.first_party,1);
+    // What an index written by an earlier release looks like: everything first-party, older ownership stamp.
+    db.db.run("UPDATE files SET provenance='first_party'");db.setMeta('provenance_signature','before-test-provenance');
+    const report=await index({root,db,registry});
+    assert.equal(report.parsed,0);assert.deepEqual(report.changedPaths,['tests/UtilTest.php']);
+    assert.equal((db.db.prepare('SELECT provenance FROM files WHERE path=?').get('tests/UtilTest.php') as {provenance:string}).provenance,'test');
+    assert.equal((db.db.prepare('SELECT provenance FROM files WHERE path=?').get('inc/Util.php') as {provenance:string}).provenance,'first_party');
+  }finally{db.close();}
+});

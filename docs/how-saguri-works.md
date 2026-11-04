@@ -58,7 +58,7 @@ flowchart TB
 
 `sgr index <repo>` runs nine steps. Steps 1 to 4 are per file, parallel and cached by content hash, so an unchanged file is never parsed again. Everything after step 4 touches only what changed.
 
-1. **Discover.** `git ls-files` plus `.gitignore`. Each file gets a provenance: `first_party`, `platform`, `third_party` or `generated`.
+1. **Discover.** `git ls-files` plus `.gitignore`. Each file gets a provenance: `first_party`, `platform`, `third_party`, `generated` or `test`. Test suites (`tests/`, `test/`, `__tests__/`, `spec/`, `*Test.php`, `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.py`, `tests.py`, `test.py`, `conftest.py`) are `test` unless they sit inside vendored or generated code; they stay searchable and appear as callers, but contribute no framework entities, entry points, flows or clusters, and rank after first-party code in `brief`.
 2. **Secret scan.** Literals that look like credentials (known token prefixes, high-entropy strings) are replaced by a fingerprint before anything is stored. The file is flagged in `status`.
 3. **Hash and cache check.** The key is the file's content hash plus a version stamp of parser, grammars and extractors. A stamp mismatch forces a re-parse.
 4. **Parse and extract.** Tree-sitter in worker threads emits scopes, symbols, bindings, references, literal arguments, doc comments, signatures and small bodies.

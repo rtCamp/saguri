@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileContentHash } from '@saguri/core';
 import type { Registry } from '@saguri/registry';
-import type { Provenance, ProvenanceRule } from '@saguri/registry';
+import { PROVENANCES, type Provenance, type ProvenanceRule } from '@saguri/registry';
 
 /**
  * Which code in the tree is not this repository's own.
@@ -22,6 +22,24 @@ import type { Provenance, ProvenanceRule } from '@saguri/registry';
  * Later rules win, so a caller may state a broad rule and then its exceptions.
  */
 const GENERIC: readonly ProvenanceRule[] = [
+  // Test suites. The repository's own, but not the code a question is about:
+  // left first-party they crowd briefs, clusters and framework facts (a test that
+  // registers a fixture taxonomy is not the product registering one). Listed
+  // first so a vendored library's tests below stay third-party, and so pack
+  // rules (generated build output) and checked-in rules override them.
+  { pattern: '**/tests/**', provenance: 'test' },
+  { pattern: '**/test/**', provenance: 'test' },
+  { pattern: '**/__tests__/**', provenance: 'test' },
+  { pattern: '**/__mocks__/**', provenance: 'test' },
+  { pattern: '**/spec/**', provenance: 'test' },
+  { pattern: '**/*Test.php', provenance: 'test', why: 'PHPUnit naming' },
+  { pattern: '**/*.test.*', provenance: 'test', why: 'Jest, Vitest, node:test naming' },
+  { pattern: '**/*.spec.*', provenance: 'test', why: 'Jasmine, Mocha, Playwright naming' },
+  { pattern: '**/test_*.py', provenance: 'test', why: 'pytest and unittest discovery' },
+  { pattern: '**/*_test.py', provenance: 'test', why: 'pytest discovery' },
+  { pattern: '**/conftest.py', provenance: 'test', why: 'pytest fixtures' },
+  { pattern: '**/tests.py', provenance: 'test', why: 'one test module per app' },
+  { pattern: '**/test.py', provenance: 'test' },
   // Installed dependencies. Never walked by discovery either, so these are
   // belt-and-braces: what matters in practice are the rules below, for libraries
   // committed *outside* an installer's directory -- which is where every
@@ -98,7 +116,7 @@ export function effectiveProvenanceRules(root: string, registry: Registry, overr
     if (!Array.isArray(value)) throw new Error('provenance must be an ordered array of rules');
     for (const rule of value) {
       if (!rule || typeof rule.pattern !== 'string' || !rule.pattern || rule.pattern.startsWith('/') || rule.pattern.includes('\\') || rule.pattern.split('/').includes('..') ||
-          !['first_party', 'third_party', 'platform', 'generated'].includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string') || (rule.index !== undefined && typeof rule.index !== 'boolean')) {
+          !PROVENANCES.includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string') || (rule.index !== undefined && typeof rule.index !== 'boolean')) {
         throw new Error('invalid provenance rule: expected a relative glob, valid provenance and optional boolean index');
       }
     }
