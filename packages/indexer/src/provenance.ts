@@ -75,7 +75,8 @@ export function indexingClassifier(packRules: readonly ProvenanceRule[] = []): (
 
 /** `*` within a segment, `**` across them -- the same shape fileReaders use. */
 function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  // `?` is a literal, never a regex quantifier.
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
   const body = escaped
     .replace(/\*\*\//g, '\u0000')
     .replace(/\*\*/g, '\u0001')
@@ -109,7 +110,21 @@ export function provenanceSignature(root: string, registry: Registry, overrides:
   return provenanceRulesSignature(effectiveProvenanceRules(root, registry, overrides));
 }
 
+/**
+ * How globToRegExp reads a pattern. Bump it whenever the same rule text starts
+ * matching different paths, so stores stamped under the old reading reclassify
+ * once instead of reporting stale provenance as fresh.
+ *
+ * 2: `?` is a literal character (it was a regex quantifier).
+ */
+const GLOB_SEMANTICS = 2;
+
 /** Hash the already-read effective rules so a config edit cannot split classification and stamp. */
 export function provenanceRulesSignature(rules: readonly ProvenanceRule[]): string {
+  return fileContentHash(JSON.stringify({glob: GLOB_SEMANTICS, rules: [...GENERIC, ...rules]}));
+}
+
+/** The signature stores written before GLOB_SEMANTICS existed carry; for tests of the upgrade. */
+export function legacyProvenanceRulesSignature(rules: readonly ProvenanceRule[]): string {
   return fileContentHash(JSON.stringify([...GENERIC, ...rules]));
 }

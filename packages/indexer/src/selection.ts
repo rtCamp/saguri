@@ -10,7 +10,10 @@ export interface SkippedByRule { files: number; by_pattern: Record<string, numbe
 
 /** Keep discovery/inventory separate from the files that supply graph facts. */
 export function discoverIndexInputs(root: string, registry: Registry, rules: readonly ProvenanceRule[]) {
-  const found = discover({root, extensions: registry.extensions(), extraPatterns: registry.fileReaderPatterns()});
+  // A rule that explicitly asks for indexing may name a directory discovery
+  // otherwise never walks (`vendor/acme/**`); pass those through.
+  const include = rules.filter((rule) => rule.index === true).map((rule) => rule.pattern);
+  const found = discover({root, extensions: registry.extensions(), extraPatterns: registry.fileReaderPatterns(), include});
   const classify = indexingClassifier(rules);
   const skipped: SkippedFile[] = [];
   const counts = new Map<string, number>();
