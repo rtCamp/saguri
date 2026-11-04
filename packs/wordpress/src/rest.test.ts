@@ -212,6 +212,50 @@ export function load() { return apiFetch( { path: '/acme/v1/items' } ); }`,
     } finally { db.close(); }
   });
 
+  test('an inherited callback follows PHP precedence: used trait, then parent, never an interface', async () => {
+    const { db } = await build({
+      'base.php': `<?php abstract class Prec_Base { public function get_items() {} public function create_item() {} }`,
+      'iface.php': `<?php interface A_Endpoint { public function get_items(); public function create_item(); }`,
+      'trait.php': `<?php trait Prec_Methods { public function get_items() {} }`,
+      'other.php': `<?php class Prec_Other { public function get_items() {} public function create_item() {} }`,
+      'child.php': `<?php class Prec_Child extends Prec_Base implements A_Endpoint {
+  use Prec_Methods;
+  public function register_routes() {
+    register_rest_route( 'acme/v1', '/prec', [ 'callback' => [ $this, 'get_items' ] ] );
+    register_rest_route( 'acme/v1', '/prec2', [ 'callback' => [ $this, 'create_item' ] ] );
+  }
+}`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/prec')).toEqual(['Prec_Methods::get_items']);
+      expect(dispatched(db, 'rest_route', '/acme/v1/prec2')).toEqual(['Prec_Base::create_item']);
+    } finally { db.close(); }
+  });
+
+  test('a [Child::class, method] callback finds the method on its parent', async () => {
+    const { db } = await build({
+      'c.php': `<?php
+class Static_Base { public static function get_items() {} }
+class Static_Other { public static function get_items() {} }
+class Static_Child extends Static_Base {}
+function reg_static() { register_rest_route( 'acme/v1', '/static', [ 'callback' => [ Static_Child::class, 'get_items' ] ] ); }`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/static')).toEqual(['Static_Base::get_items']);
+    } finally { db.close(); }
+  });
+
+  test('a namespace passed in as a variable keeps the route as a pattern', async () => {
+    const { db } = await build({
+      'c.php': `<?php function reg_ns( $namespace ) { register_rest_route( $namespace, '/items', [ 'callback' => 'var_items' ] ); }
+function var_items() {}`,
+    });
+    try {
+      expect(routes(db).map((r) => r.name)).toEqual(['/*/items']);
+      expect(dispatched(db, 'rest_route', '/*/items')).toEqual(['var_items']);
+    } finally { db.close(); }
+  });
+
   test('a [Foo::class, method] callback resolves through the namespace', async () => {
     const { db } = await build({
       'c.php': `<?php

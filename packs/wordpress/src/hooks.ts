@@ -426,6 +426,8 @@ export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db'])
     const bare = receiver.replace(/^\$/, '');
     const hit = byQname.get(`${bare}::${method}`) as { id: string } | null;
     if (hit) return { id: hit.id, confidence: 0.85 };
+    const inherited = inheritedMethod(bare, method, raw);
+    if (inherited) return { id: inherited, confidence: 0.8 };
 
     const loose = byName.get(method) as { id: string; n: number } | null;
     return loose ? { id: loose.id, confidence: loose.n === 1 ? 0.6 : 0.3 } : null;
@@ -435,21 +437,35 @@ export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db'])
 }
 
 /**
- * The nearest declaration of `method` in the classes and traits `cls` extends,
- * implements or uses, breadth first.
+ * The declaration of `method` that `cls` inherits, in PHP's order: the traits
+ * the class uses (nested traits after them), then its parent class, and so on
+ * up. Interfaces declare no bodies and are skipped.
  */
 function inheritedMethod(cls: string, method: string, raw: GraphDb['db']): string | null {
-  const bases = raw.prepare(`SELECT DISTINCT p.qname FROM symbols c JOIN scopes sc ON sc.symbol_id = c.id
+  const bases = raw.prepare(`SELECT DISTINCT r.role, p.qname, p.kind FROM symbols c JOIN scopes sc ON sc.symbol_id = c.id
     JOIN refs r ON r.scope_id = sc.id AND r.role IN ('extends', 'implements') JOIN symbols p ON p.id = r.resolved_symbol
     WHERE c.qname = ? AND c.kind IN ('class', 'trait', 'enum') ORDER BY p.qname`);
   const find = raw.prepare(`SELECT id FROM symbols WHERE qname = ? AND kind = 'method' ORDER BY id LIMIT 1`);
-  const seen = new Set([cls]);
-  let level = [cls];
-  for (let depth = 0; depth < 8 && level.length; depth++) {
-    const next: string[] = [];
-    for (const current of level) for (const row of bases.all(current) as { qname: string }[]) if (!seen.has(row.qname)) { seen.add(row.qname); next.push(row.qname); }
-    for (const base of next) { const hit = find.get(`${base}::${method}`) as { id: string } | undefined; if (hit) return hit.id; }
-    level = next;
+  const traitsOf = (owner: string, seen: Set<string>): string[] => {
+    const out: string[] = [];
+    for (const row of bases.all(owner) as { role: string; qname: string; kind: string }[]) {
+      if (row.kind !== 'trait' || seen.has(row.qname)) continue;
+      seen.add(row.qname);
+      out.push(row.qname, ...traitsOf(row.qname, seen));
+    }
+    return out;
+  };
+  const visited = new Set<string>([cls]);
+  let current: string | undefined = cls;
+  for (let depth = 0; depth < 16 && current; depth++) {
+    // The class's own declaration was already tried by the caller.
+    for (const owner of depth === 0 ? traitsOf(current, visited) : [current, ...traitsOf(current, visited)]) {
+      const hit = find.get(`${owner}::${method}`) as { id: string } | undefined;
+      if (hit) return hit.id;
+    }
+    const parent: { qname: string } | undefined = (bases.all(current) as { role: string; qname: string; kind: string }[]).find((row) => row.role === 'extends' && row.kind !== 'interface');
+    current = parent && !visited.has(parent.qname) ? parent.qname : undefined;
+    if (current) visited.add(current);
   }
   return null;
 }

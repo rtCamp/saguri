@@ -69,8 +69,11 @@ function callbackFromObject(arg: Literal | undefined, key: string, call: Call, f
 function routePart(arg: Literal | undefined): { text: string; pattern: boolean; confidence: number } | null {
   const exact = literal(arg);
   if (exact !== null) return { text: exact, pattern: false, confidence: arg!.confidence ?? 1 };
+  // Anything else written there (a variable, an unfolded constant, a call)
+  // is one unknown piece.
   const pieces = Array.isArray(arg?.concat) ? arg.concat.map((part) => literal(part) ?? '*')
-    : arg?.kind === 'pattern' ? (arg as { segments?: string[]; prefix?: string }).segments ?? [String((arg as { prefix?: string }).prefix ?? ''), '*'] : null;
+    : arg?.kind === 'pattern' ? (arg as { segments?: string[]; prefix?: string }).segments ?? [String((arg as { prefix?: string }).prefix ?? ''), '*']
+    : arg ? ['*'] : null;
   const text = pieces?.join('').replace(/\*+/g, '*');
   return text ? { text, pattern: true, confidence: 1 } : null;
 }
