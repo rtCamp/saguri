@@ -58,6 +58,8 @@ class Context {
    * call carries the name it assigns and the resolver joins the two up.
    */
   assignTo: { off: number; name: string } | null = null;
+  /** Global variables this file assigns: see recordGlobalWrite. */
+  readonly globalWrites = new Set<string>();
 
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
@@ -160,6 +162,10 @@ export function extractPhp(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
+  if (ctx.globalWrites.size > 0) {
+    const file = ctx.symbols[0]!;
+    file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
+  }
   for(const ref of ctx.refs)if(ref.name === 'spl_autoload_register')ref.meta={...ref.meta,class_loading:{classification:'partial_runtime',unresolved:true,callback:ref.meta?.args,candidates:[]}};
 
   return {
@@ -612,6 +618,18 @@ function bindAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const right = field(node, 'right');
   if (!left || !right) return;
+  recordGlobalWrite(left, ctx);
+
+  // `$GLOBALS['plug'] = new Plug()` states the global's type exactly as
+  // `global $plug; $plug = new Plug();` does, so it is recorded the same way.
+  const viaGlobals = globalKey(left.text);
+  if (viaGlobals) {
+    const type = newlyCreatedType(right);
+    if (type && ctx.scope !== null) {
+      ctx.bindings.push({ scopeLocalId: ctx.scope, localName: viaGlobals, targetQname: type, kind: 'global' });
+    }
+    return;
+  }
 
   // `$x = something()`: the call is visited next, and records that its result
   // becomes `$x`. What it returns is a question only the resolver can answer.
@@ -736,6 +754,32 @@ function receiverName(node: Node): string | null {
     if (object?.text === '$this' && name) return `$this->${name.text}`;
   }
   return null;
+}
+
+/**
+ * An assignment to a global variable: at file or namespace level, through a
+ * `global` declaration, or through `$GLOBALS['name']`.
+ *
+ * Recorded on the file symbol whatever the right-hand side is, because the
+ * resolver needs to know that the repository assigns this global at all, not
+ * only what type it gives it. A `global $db;` that nothing here ever assigns is
+ * filled in by the runtime, and a same-named method nearby is no evidence about
+ * it; one assigned `Plug::instance()` or `$this` is the repository's own, and
+ * keeps the usual name rungs.
+ */
+function recordGlobalWrite(left: Node, ctx: Context): void {
+  const viaGlobals = globalKey(left.text);
+  if (viaGlobals) {
+    ctx.globalWrites.add(viaGlobals);
+    return;
+  }
+  if (left.type !== 'variable_name') return;
+  const name = left.text;
+  const declared = ctx.stack.some((scope) =>
+    ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global'));
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope?.kind === 'block') scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
+  if (declared || scope?.kind === 'file' || scope?.kind === 'namespace') ctx.globalWrites.add(name);
 }
 
 /**

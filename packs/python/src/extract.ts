@@ -36,6 +36,8 @@ class Context {
   /** Scope of the enclosing class: where a field's type belongs, since
    *  `self.dep` means the same thing in every method. */
   containerScope: number | null = null;
+  /** Module-level names this file assigns: see recordGlobalWrite. */
+  readonly globalWrites = new Set<string>();
   anonymousCount = 0;
   #next = 0;
 
@@ -77,6 +79,10 @@ export function extractPython(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
+  if (ctx.globalWrites.size > 0) {
+    const file = ctx.symbols[0]!;
+    file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
+  }
 
   return {
     scopes: ctx.scopes, symbols: ctx.symbols, bindings: ctx.bindings,
@@ -367,6 +373,7 @@ function visitAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const scope = ctx.scope;
   if (!left || scope === null) return;
+  if (left.type === 'identifier') recordGlobalWrite(ctx, left.text);
 
   // `doc = get_doc(...)`: the call is visited next and records that its result
   // becomes `doc`. What it returns is a question only the resolver can answer.
@@ -449,6 +456,23 @@ function isinstanceNarrowing(condition: Node | null): { name: string; type: stri
   if (subject.type === 'identifier') return { name: subject.text, type: type.text };
   const property = selfAttributeName(subject);
   return property ? { name: `self.${property}`, type: type.text } : null;
+}
+
+/**
+ * An assignment to a module-level name: at the top level, or through `global`.
+ *
+ * Recorded on the file symbol whatever the right-hand side is, because the
+ * resolver needs to know that the repository assigns this global at all, not
+ * only what type it gives it. A `global store` that nothing in the module ever
+ * assigns is filled in from outside, and a same-named method nearby is no
+ * evidence about it; one assigned `make_store()` or `{}` is the repository's
+ * own, and keeps the usual name rungs.
+ */
+function recordGlobalWrite(ctx: Context, name: string): void {
+  const declared = ctx.stack.some((scope) =>
+    ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global'));
+  const kind = ctx.scopes.find((s) => s.localId === ctx.scope)?.kind;
+  if (declared || kind === 'file') ctx.globalWrites.add(name);
 }
 
 /**

@@ -744,37 +744,58 @@ const NAME_FALLBACK_ALLOWED = `(
  * the 88 that declare it. Carried across, `$wp_styles->reset()` in
  * script-loader.php stops being one of six classes that declare `reset`.
  *
- * A typed assignment at the top level of a file that shares one global
- * namespace (not a module) states the same thing: that scope *is* the global
- * one. A plugin's main file creating its instance with `$plug = new Plug();`
- * and every other file reading it through `global $plug;` is the common shape,
- * and without this source the global would be untyped -- which, since an
- * untyped global no longer takes the name rungs, would cost that edge.
+ * A typed assignment at the top level of a file states the same thing: that
+ * scope *is* the global one. A plugin's main file creating its instance with
+ * `$plug = new Plug();` and every other file reading it through `global $plug;`
+ * is the common shape.
  *
- * Only when the whole repository agrees on one type. Two different assignments
+ * Where a global lives decides who may read it. Files that are not modules
+ * share one namespace per interop group; a module's globals are its own top
+ * level, so a Python `global store` reads only its own file's `store`, never a
+ * same-named name in a script of another language.
+ *
+ * Only when every statement agrees on one class. Agreement is on the resolved
+ * class, so `new Plug` under a `use` and `new \App\Plug` agree; a type the index
+ * does not hold still counts as a statement, so `new Known` here and `new
+ * Vendor` there disagree rather than electing `Known`. Two different classes
  * and the global stays untyped, which is the same rule a local gets.
+ *
+ * A row exists for every global the repository *assigns*, typed or not: the
+ * packs list each file's global writes (any right-hand side) on its file
+ * symbol. A global with no row is never assigned here, and is left to the
+ * runtime by markUntypedGlobalReceivers.
  */
 function typeGlobals(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _globaltype`);
   raw.exec(`
     CREATE TEMP TABLE _globaltype AS
-    WITH stated AS (
-      SELECT b.local_name AS name, b.target_qname AS type, b.target_symbol AS sym
+    WITH facts AS (
+      SELECT sc.file_id AS file_id, b.local_name AS name, b.target_qname AS type, b.target_symbol AS sym
         FROM bindings b
-       WHERE b.kind = 'global' AND b.target_qname IS NOT NULL AND b.target_symbol IS NOT NULL
+        JOIN scopes sc ON sc.id = b.scope_id
+       WHERE b.target_qname IS NOT NULL
+         AND (b.kind = 'global' OR (b.kind = 'assign' AND sc.kind IN ('file', 'namespace')))
        UNION ALL
-      SELECT b.local_name, b.target_qname, b.target_symbol
-        FROM bindings b
-        JOIN scopes sc   ON sc.id = b.scope_id AND sc.kind IN ('file', 'namespace')
-        JOIN _filegrp fg ON fg.file_id = sc.file_id AND fg.is_module = 0
-       WHERE b.kind = 'assign' AND b.target_qname IS NOT NULL AND b.target_symbol IS NOT NULL
+      SELECT s.file_id, w.value, NULL, NULL
+        FROM symbols s, json_each(s.meta, '$.globalWrites') w
+       WHERE s.kind = 'file' AND json_type(s.meta, '$.globalWrites') = 'array'
+    ),
+    keyed AS (
+      SELECT fg.grp AS grp,
+             CASE WHEN fg.is_module = 1 THEN f.file_id END AS home,
+             f.name AS name, f.sym AS sym,
+             CASE WHEN f.type IS NOT NULL THEN COALESCE(f.sym, 'unindexed:' || f.type) END AS k
+        FROM facts f
+        JOIN _filegrp fg ON fg.file_id = f.file_id
     )
-    SELECT name, MIN(type) AS type, MIN(sym) AS sym
-      FROM stated
-     GROUP BY name
-    HAVING count(DISTINCT type) = 1 AND count(DISTINCT sym) = 1
+    SELECT grp, home, name,
+           CASE WHEN count(DISTINCT k) = 1 THEN MIN(sym) END AS sym
+      FROM keyed
+     GROUP BY grp, home, name
   `);
-  raw.exec(`CREATE UNIQUE INDEX _globaltype_name ON _globaltype(name)`);
+  raw.exec(`ALTER TABLE _globaltype ADD COLUMN type TEXT`);
+  raw.exec(`UPDATE _globaltype SET type = (SELECT qname FROM symbols WHERE id = _globaltype.sym) WHERE sym IS NOT NULL`);
+  raw.exec(`CREATE INDEX _globaltype_name ON _globaltype(name, grp, home)`);
 }
 
 function resolveBindings(raw: Raw): void {
@@ -885,19 +906,12 @@ function buildReceivers(raw: Raw): void {
     SELECT scope_id, local_name, target_qname, target_symbol, 0 AS inferred, kind FROM bindings
      UNION ALL
     SELECT b.scope_id, b.local_name, g.type, g.sym, 0, 'global'
-      FROM bindings b JOIN _globaltype g ON g.name = b.local_name
-     WHERE b.kind = 'global' AND b.target_qname IS NULL
-     UNION ALL
-    -- A module's globals are its own top level: a Python 'global store'
-    -- reads the 'store = Store()' written in the same file, and nowhere else.
-    SELECT b.scope_id, b.local_name, t.target_qname, t.target_symbol, 0, 'global'
       FROM bindings b
       JOIN scopes bs   ON bs.id = b.scope_id
-      JOIN _filegrp fg ON fg.file_id = bs.file_id AND fg.is_module = 1
-      JOIN scopes ts   ON ts.file_id = bs.file_id AND ts.kind = 'file'
-      JOIN bindings t  ON t.scope_id = ts.id AND t.local_name = b.local_name
-                      AND t.kind = 'assign' AND t.target_qname IS NOT NULL
-     WHERE b.kind = 'global' AND b.target_qname IS NULL
+      JOIN _filegrp fg ON fg.file_id = bs.file_id
+      JOIN _globaltype g ON g.name = b.local_name AND g.grp = fg.grp
+                        AND g.home IS (CASE WHEN fg.is_module = 1 THEN fg.file_id END)
+     WHERE b.kind = 'global' AND b.target_qname IS NULL AND g.sym IS NOT NULL
      UNION ALL
     SELECT scope_id, local_name, target_qname, target_symbol, 1 AS inferred, 'inferred' FROM _inferred
   `);
@@ -912,8 +926,9 @@ function buildReceivers(raw: Raw): void {
                     AND b.local_name IN (c.receiver, c.container)
        GROUP BY c.ref_id
     )
-    SELECT ref_id, target_symbol, target_qname, kind FROM (
-      SELECT n.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname, b.kind AS kind,
+    SELECT ref_id, target_symbol, target_qname, kind, name FROM (
+      SELECT n.ref_id AS ref_id, b.target_symbol AS target_symbol, b.target_qname AS target_qname,
+             b.kind AS kind, b.local_name AS name,
              ROW_NUMBER() OVER (
                PARTITION BY n.ref_id
                ORDER BY (b.local_name != c.receiver), (b.target_qname IS NULL), b.inferred
@@ -929,10 +944,14 @@ function buildReceivers(raw: Raw): void {
   // PHP's `$GLOBALS['db']`. The same thing as the global declaration, so the
   // same type, or the same untyped-global row when nothing states one.
   raw.exec(`
-    INSERT OR IGNORE INTO _recv (ref_id, target_symbol, target_qname, kind)
-    SELECT r.id, g.sym, g.type, 'global'
+    INSERT OR IGNORE INTO _recv (ref_id, target_symbol, target_qname, kind, name)
+    SELECT r.id, g.sym, g.type, 'global', json_extract(r.meta, '$.globalReceiver')
       FROM refs r
+      JOIN _target_files t ON t.file_id = r.file_id
+      JOIN _filegrp fg     ON fg.file_id = r.file_id
       LEFT JOIN _globaltype g ON g.name = json_extract(r.meta, '$.globalReceiver')
+                             AND g.grp = fg.grp
+                             AND g.home IS (CASE WHEN fg.is_module = 1 THEN fg.file_id END)
      WHERE json_extract(r.meta, '$.globalReceiver') IS NOT NULL
   `);
 }
@@ -1928,7 +1947,7 @@ function markRuntimeReceivers(
 }
 
 /**
- * A call on a global that nothing in the repository gives a type.
+ * A call on a global that nothing in the repository assigns.
  *
  * `global $db; $db->prepare()` inside a class that declares its own `prepare`
  * was reaching that method on the same-file rung at 0.80: proximity is the
@@ -1938,10 +1957,13 @@ function markRuntimeReceivers(
  * runtime put in `$db`. Such a global is set up outside the code indexed here,
  * which is the runtime tier, so it is recorded there and left unresolved.
  *
- * A global the repository does type -- a function that declares it global and
- * assigns a `new`, or a top-level assignment in a file sharing the global
- * namespace (see typeGlobals) -- never reaches this pass: its receiver row
- * carries the type and the typed rungs have already answered or declined it.
+ * A global the repository types -- a function that declares it global and
+ * assigns a `new`, or a typed top-level assignment (see typeGlobals) -- never
+ * reaches this pass: its receiver row carries the type, and the typed rungs
+ * have already answered or declined it. A global the repository assigns
+ * without a type it can read (`Plug::instance()`, `$this`, two classes that
+ * disagree) is the repository's own object, so it keeps the name rungs as
+ * before; only a global nothing here writes is taken off the ladder.
  *
  * Narrower than "every untyped receiver" on purpose. An untyped parameter or
  * local still takes the name rungs: refusing those for every receiver was
@@ -1952,16 +1974,21 @@ function markUntypedGlobalReceivers(raw: Raw): number {
   raw.exec(`DROP TABLE IF EXISTS _untyped_global`);
   raw.exec(`
     CREATE TEMP TABLE _untyped_global AS
-    SELECT r.id AS ref_id,
-           COALESCE(json_extract(r.meta, '$.globalReceiver'), r.receiver) AS global
+    SELECT r.id AS ref_id, v.name AS global
       FROM refs r
-      JOIN _recv v ON v.ref_id = r.id
+      JOIN _recv v     ON v.ref_id = r.id
+      JOIN _filegrp fg ON fg.file_id = r.file_id
      WHERE r.resolved_symbol IS NULL
        AND r.receiver IS NOT NULL
        AND r.file_id IN (SELECT file_id FROM _target_files)
        AND v.kind = 'global' AND v.target_qname IS NULL
        AND json_extract(r.meta, '$.external') IS NULL
        AND json_extract(r.meta, '$.runtime') IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM _globaltype g
+          WHERE g.name = v.name AND g.grp = fg.grp
+            AND g.home IS (CASE WHEN fg.is_module = 1 THEN fg.file_id END)
+       )
   `);
   raw.exec(`
     UPDATE refs SET meta = json_set(meta, '$.runtime',

@@ -1534,7 +1534,9 @@ $plug = new Plug();
     expect(edge(db, 'go', 'Plug::boot')?.confidence).toBe(0.9);
   });
 
-  test('two disagreeing top-level assignments leave the global untyped', async () => {
+  test('two disagreeing top-level assignments leave the global untyped, not abstained', async () => {
+    // The repository assigns it, so it is the repository's object: the name
+    // rungs answer as they did before, here with both candidates.
     const { db } = await build({
       'a.php': `<?php $svc = new Alpha();`,
       'b.php': `<?php $svc = new Beta();`,
@@ -1542,7 +1544,77 @@ $plug = new Plug();
       'src/Beta.php': `<?php class Beta { public function run() {} }`,
       'src/go.php': `<?php function go() { global $svc; $svc->run(); }`,
     });
-    expect(memberRef(db, 'run', '$svc')?.qname).toBeNull();
+    const r = memberRef(db, 'run', '$svc');
+    expect(r?.confidence).toBe(0.25);
+    expect(JSON.parse(r!.meta).runtime).toBeUndefined();
+  });
+
+  test('a type the index does not hold still disagrees with one it does', async () => {
+    const { db } = await build({
+      'a.php': `<?php $svc = new Known();`,
+      'b.php': `<?php $svc = new \\Vendor\\External();`,
+      'src/Known.php': `<?php class Known { public function run() {} }`,
+      'src/Other.php': `<?php class Other { public function run() {} }`,
+      'src/go.php': `<?php function go() { global $svc; $svc->run(); }`,
+    });
+    expect(memberRef(db, 'run', '$svc')?.confidence).toBe(0.25);
+  });
+
+  test('two spellings of the same class agree', async () => {
+    const { db } = await build({
+      'src/Plug.php': `<?php namespace App; class Plug { public function boot() {} }`,
+      'src/Other.php': `<?php class Other { public function boot() {} }`,
+      'a.php': `<?php use App\\Plug; function a() { global $plug; $plug = new Plug(); }`,
+      'b.php': `<?php function b() { global $plug; $plug = new \\App\\Plug(); }`,
+      'src/go.php': `<?php function go() { global $plug; $plug->boot(); }`,
+    });
+    expect(edge(db, 'go', 'App\\Plug::boot')?.confidence).toBe(0.9);
+  });
+
+  test('a global assigned through $GLOBALS is typed for both kinds of reader', async () => {
+    const { db } = await build({
+      'src/Plug.php': `<?php class Plug { public function boot() {} }`,
+      'src/Other.php': `<?php class Other { public function boot() {} }`,
+      'plugin.php': `<?php function setup() { $GLOBALS['plug'] = new Plug(); }`,
+      'src/go.php': `<?php function go() { global $plug; $plug->boot(); }`,
+      'src/run.php': `<?php function run() { $GLOBALS['plug']->boot(); }`,
+    });
+    expect(edge(db, 'go', 'Plug::boot')?.confidence).toBe(0.9);
+    expect(edge(db, 'run', 'Plug::boot')?.confidence).toBe(0.9);
+  });
+
+  test('a global assigned from a call keeps the name rungs', async () => {
+    // A factory or a singleton accessor: the repository fills the global in,
+    // even though no `new` says with what.
+    const { db } = await build({
+      'src/Plug.php': `<?php class Plug { public static function instance() {} public function boot() {} }`,
+      'src/make.php': `<?php function make(): Plug { return new Plug(); }`,
+      'a.php': `<?php function init() { global $plug; if ( ! $plug ) { $plug = make(); } }`,
+      'b.php': `<?php $single = Plug::instance();`,
+      'c.php': `<?php class Host { public function __construct() { $GLOBALS['host'] = $this; } public function boot() {} }`,
+      'src/go.php': `<?php function go() { global $plug, $single, $host; $plug->boot(); $single->boot(); $host->boot(); }`,
+    });
+    for (const receiver of ['$plug', '$single', '$host']) {
+      const r = memberRef(db, 'boot', receiver);
+      expect(JSON.parse(r!.meta).runtime).toBeUndefined();
+      expect(r?.qname).toBeTruthy();
+    }
+  });
+
+  test("a Python global never takes another language's script global", async () => {
+    const { db } = await build({
+      'app.py': `class Store:
+    def save(self): pass
+
+store = Store()
+
+def flush():
+    global store
+    store.save()
+`,
+      'legacy.js': `function Client() {}\nClient.prototype.save = function () {};\nvar store = new Client();\n`,
+    });
+    expect(edge(db, 'flush', 'Store.save')?.confidence).toBe(0.9);
   });
 
   test('a Python `global` reads the module-level assignment of its own file', async () => {
