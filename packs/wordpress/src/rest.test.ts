@@ -1,0 +1,255 @@
+import { afterEach, describe, test } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { GraphDb } from '@saguri/core';
+import { index } from '@saguri/indexer';
+import { buildRegistry } from '@saguri/registry/packs';
+import { resolve } from '@saguri/resolve';
+import { lookup, shortestPath, resolveHook } from '@saguri/query';
+
+import { runHookPass } from './hooks.ts';
+import { runWordPressFacts } from './facts.ts';
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** Index, then run both WordPress passes in the order the pack declares them. */
+async function build(files: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), 'sgr-wp-rest-'));
+  dirs.push(root);
+  for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+  const db = GraphDb.open({ path: ':memory:', root });
+  await index({ root, db, registry: buildRegistry() });
+  resolve({ db });
+  const facts = runWordPressFacts(db, root);
+  const hooks = runHookPass(db);
+  // The engine registers the pack's control edge kinds; these tests run the passes directly.
+  for (const kind of ['wordpress:calls_route', 'wordpress:dispatches']) db.db.run('INSERT OR REPLACE INTO control_kinds VALUES(?, 8)', [kind]);
+  return { db, notes: [...facts.notes, ...hooks.notes] };
+}
+
+const routes = (db: GraphDb) =>
+  db.db.prepare(`SELECT name, defined_by, meta FROM entities WHERE kind = 'rest_route' ORDER BY name`).all() as { name: string; defined_by: string | null; meta: string }[];
+
+/** Symbols an entity dispatches to, by qname. */
+const dispatched = (db: GraphDb, kind: string, name: string) =>
+  (db.db.prepare(`SELECT s.qname FROM entities en JOIN edges e ON e.src = en.id AND e.type = 'wordpress:dispatches'
+     JOIN symbols s ON s.id = e.dst WHERE en.kind = ? AND en.name = ? ORDER BY s.qname`).all(kind, name) as { qname: string }[]).map((r) => r.qname);
+
+const entryKinds = (db: GraphDb, qname: string) =>
+  (db.db.prepare(`SELECT ep.kind FROM entry_points ep JOIN symbols s ON s.id = ep.symbol_id WHERE s.qname = ? ORDER BY ep.kind`).all(qname) as { kind: string }[]).map((r) => r.kind);
+
+describe('REST routes', () => {
+  test('a [$this, method] callback links the route, and apiFetch reaches it', async () => {
+    const { db } = await build({
+      'items.php': `<?php
+namespace Acme;
+class Items_Controller {
+  public function register_routes() {
+    register_rest_route( 'acme/v1', '/items', [
+      'methods' => 'GET',
+      'callback' => [ $this, 'get_items' ],
+      'permission_callback' => [ $this, 'can_read' ],
+    ] );
+  }
+  public function get_items() {}
+  public function can_read() {}
+}`,
+      'items.js': `import apiFetch from '@wordpress/api-fetch';
+export function loadItems() { return apiFetch( { path: '/acme/v1/items' } ); }`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/items')).toEqual(['Acme\\Items_Controller::can_read', 'Acme\\Items_Controller::get_items']);
+      expect(entryKinds(db, 'Acme\\Items_Controller::get_items')).toContain('wordpress:rest_route');
+      expect(entryKinds(db, 'Acme\\Items_Controller::can_read')).toContain('wordpress:rest_route');
+      const from = lookup(db, 'loadItems')!;
+      const to = lookup(db, 'Acme\\Items_Controller::get_items')!;
+      expect(shortestPath(db, from, to)).toBeTruthy();
+    } finally { db.close(); }
+  });
+
+  test('one literal route is one entity', async () => {
+    const { db } = await build({
+      'r.php': `<?php function reg() { register_rest_route( 'acme/v1', '/items', [ 'callback' => 'acme_items' ] ); }
+function acme_items() {}`,
+    });
+    try {
+      const found = routes(db);
+      expect(found.map((r) => r.name)).toEqual(['/acme/v1/items']);
+      const meta = JSON.parse(found[0]!.meta);
+      expect(meta.namespace).toBe('acme/v1');
+      expect(meta.route).toBe('/items');
+      expect(dispatched(db, 'rest_route', '/acme/v1/items')).toEqual(['acme_items']);
+    } finally { db.close(); }
+  });
+
+  test('a namespace built from properties with literal defaults folds to the route', async () => {
+    // The WP_REST_Controller shape: namespace and version as properties, the
+    // route options as a list of option sets.
+    const { db, notes } = await build({
+      'ExampleRESTController.php': `<?php
+namespace ProjectName\\Features\\Modules\\REST;
+class ExampleRESTController extends \\WP_REST_Controller {
+  protected $namespace = 'project-name-features';
+  protected $version = '1';
+  protected $rest_base = 'example';
+  public function register_routes() {
+    register_rest_route(
+      $this->namespace . '/v' . $this->version,
+      '/' . $this->rest_base,
+      array(
+        array(
+          'methods'             => 'GET',
+          'callback'            => array( $this, 'get_items' ),
+          'permission_callback' => array( $this, 'get_items_permissions_check' ),
+        ),
+        array(
+          'methods'  => 'POST',
+          'callback' => array( $this, 'create_item' ),
+        ),
+      )
+    );
+  }
+  public function get_items( $request ) {}
+  public function get_items_permissions_check( $request ) {}
+  public function create_item( $request ) {}
+}`,
+    });
+    try {
+      expect(routes(db).map((r) => r.name)).toEqual(['/project-name-features/v1/example']);
+      const cls = 'ProjectName\\Features\\Modules\\REST\\ExampleRESTController';
+      expect(dispatched(db, 'rest_route', '/project-name-features/v1/example')).toEqual([`${cls}::create_item`, `${cls}::get_items`, `${cls}::get_items_permissions_check`]);
+      expect(JSON.parse(routes(db)[0]!.meta).methods).toEqual(['GET', 'POST']);
+      expect(notes.filter((n) => n.includes('register_rest_route'))).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  test('a property default inherited from a parent class folds too', async () => {
+    const { db } = await build({
+      'base.php': `<?php abstract class Base_Controller { protected $namespace = 'acme/v1'; }`,
+      'child.php': `<?php class Child_Controller extends Base_Controller {
+  public function register_routes() { register_rest_route( $this->namespace, '/child', [ 'callback' => [ $this, 'get' ] ] ); }
+  public function get() {}
+}`,
+    });
+    try {
+      expect(routes(db).map((r) => r.name)).toEqual(['/acme/v1/child']);
+      expect(dispatched(db, 'rest_route', '/acme/v1/child')).toEqual(['Child_Controller::get']);
+    } finally { db.close(); }
+  });
+
+  test('a property the class reassigns is not folded; the route is kept as a pattern', async () => {
+    const { db } = await build({
+      'c.php': `<?php class Reassigned {
+  protected $namespace = 'declared';
+  public function __construct() { $this->namespace = 'acme'; }
+  public function register_routes() { register_rest_route( $this->namespace . '/v1', '/items', [ 'callback' => [ $this, 'get' ] ] ); }
+  public function get() {}
+}`,
+      'c.js': `import apiFetch from '@wordpress/api-fetch';
+export function load() { return apiFetch( { path: '/acme/v1/items' } ); }`,
+    });
+    try {
+      const found = routes(db);
+      expect(found.map((r) => r.name)).toEqual(['/*/v1/items']);
+      expect(JSON.parse(found[0]!.meta).pattern).toBe(true);
+      expect(dispatched(db, 'rest_route', '/*/v1/items')).toEqual(['Reassigned::get']);
+      // A pattern still links a request it matches, at reduced confidence.
+      const edge = db.db.prepare(`SELECT confidence FROM edges WHERE src = ? AND dst = ? AND type = 'wordpress:calls_route'`).get(lookup(db, 'load')!, lookup(db, 'Reassigned::get')!) as { confidence: number } | undefined;
+      expect(edge!.confidence < 0.95).toBe(true);
+    } finally { db.close(); }
+  });
+
+  test('a route registered from a closure inside a class resolves $this to that class', async () => {
+    const { db } = await build({
+      'k.php': `<?php class Closure_Routes {
+  public function boot() {
+    add_action( 'rest_api_init', function () {
+      register_rest_route( 'acme/v1', '/k', [ 'callback' => [ $this, 'handle' ] ] );
+    } );
+  }
+  public function handle() {}
+}
+class Other { public function handle() {} }`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/k')).toEqual(['Closure_Routes::handle']);
+    } finally { db.close(); }
+  });
+});
+
+describe('shortcodes and blocks', () => {
+  test('a [$this, method] shortcode callback is linked', async () => {
+    const { db } = await build({
+      's.php': `<?php class Author_Bio {
+  public function __construct() { add_shortcode( 'elementary_author_bio', [ $this, 'render' ] ); }
+  public function render( $atts ) { return ''; }
+}`,
+    });
+    try {
+      expect(dispatched(db, 'shortcode', 'elementary_author_bio')).toEqual(['Author_Bio::render']);
+      expect(entryKinds(db, 'Author_Bio::render')).toContain('wordpress:shortcode');
+      expect((db.db.prepare(`SELECT count(*) n FROM entities WHERE kind = 'shortcode'`).get() as { n: number }).n).toBe(1);
+    } finally { db.close(); }
+  });
+
+  test('a [$this, method] block render callback is an entry point', async () => {
+    const { db } = await build({
+      'b.php': `<?php class Block_Reg {
+  public function register() { register_block_type( 'acme/card', [ 'render_callback' => [ $this, 'render' ] ] ); }
+  public function render( $attributes ) { return ''; }
+}`,
+    });
+    try {
+      expect(entryKinds(db, 'Block_Reg::render')).toContain('wordpress:block_render');
+    } finally { db.close(); }
+  });
+});
+
+describe('hook names built from properties', () => {
+  test('a hook name concatenated from a property default and a literal folds', async () => {
+    const { db } = await build({
+      'h.php': `<?php class Prefixed {
+  protected $prefix = 'acme';
+  public function boot() { add_action( $this->prefix . '_ready', [ $this, 'go' ] ); }
+  public function fire() { do_action( 'acme_ready' ); }
+  public function go() {}
+}`,
+    });
+    try {
+      expect(resolveHook(db, 'acme_ready')[0]!.handlers.map((h) => h.qname)).toEqual(['Prefixed::go']);
+    } finally { db.close(); }
+  });
+
+  test('a [$this, method] hook callback inside a closure resolves to the enclosing class', async () => {
+    const { db } = await build({
+      'h.php': `<?php class Late_Boot {
+  public function boot() { add_action( 'init', function () { add_action( 'wp_loaded', [ $this, 'ready' ] ); } ); }
+  public function ready() {}
+}
+class Unrelated { public function ready() {} }`,
+    });
+    try {
+      expect(resolveHook(db, 'wp_loaded')[0]!.handlers.map((h) => h.qname)).toEqual(['Late_Boot::ready']);
+    } finally { db.close(); }
+  });
+
+  test('a hook name from a property the class reassigns is not folded', async () => {
+    const { db } = await build({
+      'h.php': `<?php class Changing {
+  protected $prefix = 'old';
+  public function __construct( $p ) { $this->prefix = $p; }
+  public function boot() { add_action( $this->prefix . '_ready', [ $this, 'go' ] ); }
+  public function go() {}
+}`,
+    });
+    try {
+      expect(db.db.prepare(`SELECT name FROM entities WHERE kind = 'action' AND name LIKE 'old%'`).all()).toEqual([]);
+    } finally { db.close(); }
+  });
+});

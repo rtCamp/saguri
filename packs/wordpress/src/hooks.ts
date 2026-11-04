@@ -61,11 +61,15 @@ export interface EntityCall {
   extra?: Record<number, string>;
 }
 
-/** Framework objects that become first-class nodes. */
+/**
+ * Framework objects that become first-class nodes.
+ *
+ * REST routes are not here: a route is its namespace and path joined, with
+ * callbacks inside an options array, and the facts pass builds it whole.
+ */
 export const ENTITY_CALLS: readonly EntityCall[] = [
   { fn: 'register_post_type', nameArg: 0, kind: 'post_type' },
   { fn: 'register_taxonomy', nameArg: 0, kind: 'taxonomy' },
-  { fn: 'register_rest_route', nameArg: 0, kind: 'rest_route', extra: { 1: 'route' } },
   { fn: 'add_shortcode', nameArg: 0, kind: 'shortcode' },
   { fn: 'register_block_type', nameArg: 0, kind: 'block' },
   { fn: 'register_setting', nameArg: 1, kind: 'setting' },
@@ -356,9 +360,16 @@ function handleHook(
   });
 }
 
-interface CallbackTarget {
+export interface CallbackTarget {
   id: string;
   confidence: number;
+}
+
+/** Where a callback was registered: the file, and the symbol the call is written in. */
+export interface CallbackSite {
+  file_id: number;
+  owner: string | null;
+  owner_qname: string | null;
 }
 
 /**
@@ -368,7 +379,7 @@ interface CallbackTarget {
  * looks at the callback's bare name only, ignores `[$this, 'method']`
  * receivers entirely, and emits nothing at all for closures.
  */
-function resolveCallback(arg: Arg, row: RefRow, raw: GraphDb['db']): CallbackTarget | null {
+export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db']): CallbackTarget | null {
   const bySameFile = raw.prepare(
     `SELECT id FROM symbols WHERE file_id = ? AND qname = ? LIMIT 1`,
   );
@@ -397,11 +408,12 @@ function resolveCallback(arg: Arg, row: RefRow, raw: GraphDb['db']): CallbackTar
     return loose ? { id: loose.id, confidence: loose.n === 1 ? 0.8 : 0.35 } : null;
   }
 
-  if (arg.kind === 'array' && arg.value.length === 2) {
-    const [receiver, method] = arg.value as [string, string];
+  if (arg.kind === 'array' && arg.value.length === 2 && arg.value.every((part) => typeof part === 'string')) {
+    const [written, method] = arg.value as [string, string];
+    const receiver = SELF_RECEIVERS.has(written.toLowerCase()) ? 'self' : written;
     // `[$this, 'method']` -- the enclosing class owns the handler.
-    if (receiver === '$this' || receiver === 'self' || receiver === 'static') {
-      const cls = row.owner_qname?.includes('::') ? row.owner_qname.split('::')[0] : null;
+    if (receiver === '$this' || receiver === 'self') {
+      const cls = enclosingClass(row, raw);
       if (cls) {
         const hit = byQname.get(`${cls}::${method}`) as { id: string } | null;
         if (hit) return { id: hit.id, confidence: 0.95 };
@@ -417,6 +429,29 @@ function resolveCallback(arg: Arg, row: RefRow, raw: GraphDb['db']): CallbackTar
   }
 
   return null;
+}
+
+/** Receivers that name the class the call is written in. */
+const SELF_RECEIVERS = new Set(['self', 'static', '__class__', 'self::class', 'static::class', 'get_class($this)', 'get_class( $this )']);
+
+/**
+ * The class a registration is written in. A method's qname names it; a
+ * closure or arrow function inside a method (the usual `rest_api_init`
+ * callback) is found by walking up its scopes to the class that holds it.
+ */
+function enclosingClass(row: CallbackSite, raw: GraphDb['db']): string | null {
+  if (row.owner_qname?.includes('::')) return row.owner_qname.split('::')[0]!;
+  if (!row.owner) return null;
+  const found = raw.prepare(`WITH RECURSIVE up(id, depth) AS (
+      SELECT parent_id, 0 FROM scopes WHERE symbol_id = ?
+      UNION ALL SELECT s.parent_id, u.depth + 1 FROM up u JOIN scopes s ON s.id = u.id WHERE s.parent_id IS NOT NULL AND u.depth < 64
+    ) SELECT sym.qname, sym.kind FROM up u JOIN scopes sc ON sc.id = u.id JOIN symbols sym ON sym.id = sc.symbol_id
+      WHERE sym.kind IN ('class', 'trait', 'enum', 'method', 'function', 'file')
+        AND NOT (sym.kind = 'function' AND json_extract(sym.meta, '$.anonymous') = 1)
+      ORDER BY u.depth LIMIT 1`).get(row.owner) as { qname: string; kind: string } | undefined;
+  if (!found) return null;
+  if (found.kind === 'method') return found.qname.split('::')[0]!;
+  return found.kind === 'class' || found.kind === 'trait' || found.kind === 'enum' ? found.qname : null;
 }
 
 function handleEntity(
