@@ -114,6 +114,12 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'assignment':
       visitAssignment(node, ctx);
       break;
+    case 'augmented_assignment': {
+      // `counter += 1` states no type, but it does write.
+      const left = field(node, 'left');
+      if (left) recordGlobalWrite(ctx, left);
+      break;
+    }
     case 'if_statement':
       return visitIf(node, ctx, input);
     case 'global_statement':
@@ -373,7 +379,7 @@ function visitAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const scope = ctx.scope;
   if (!left || scope === null) return;
-  if (left.type === 'identifier') recordGlobalWrite(ctx, left.text);
+  recordGlobalWrite(ctx, left);
 
   // `doc = get_doc(...)`: the call is visited next and records that its result
   // becomes `doc`. What it returns is a question only the resolver can answer.
@@ -468,11 +474,29 @@ function isinstanceNarrowing(condition: Node | null): { name: string; type: stri
  * evidence about it; one assigned `make_store()` or `{}` is the repository's
  * own, and keeps the usual name rungs.
  */
-function recordGlobalWrite(ctx: Context, name: string): void {
-  const declared = ctx.stack.some((scope) =>
-    ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global'));
-  const kind = ctx.scopes.find((s) => s.localId === ctx.scope)?.kind;
-  if (declared || kind === 'file') ctx.globalWrites.add(name);
+function recordGlobalWrite(ctx: Context, target: Node): void {
+  // `a, b = ...` and `[a, b] = ...` write each name they list.
+  if (['pattern_list', 'tuple_pattern', 'list_pattern'].includes(target.type)) {
+    for (const child of target.namedChildren) if (child) recordGlobalWrite(ctx, child);
+    return;
+  }
+  if (target.type !== 'identifier') return;
+  const name = target.text;
+  // The nearest function decides, never an outer one: a nested function's
+  // assignment is its own local whatever its parent declared global.
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope) {
+    const id = scope.localId;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) {
+      ctx.globalWrites.add(name);
+      return;
+    }
+    if (scope.kind !== 'block') {
+      if (scope.kind === 'file') ctx.globalWrites.add(name);
+      return;
+    }
+    scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
+  }
 }
 
 /**

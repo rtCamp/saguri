@@ -1632,6 +1632,88 @@ def flush():
     expect(edge(db, 'flush', 'Store.save')?.confidence).toBe(0.9);
   });
 
+  test('a $GLOBALS write does not retype a same-named local', async () => {
+    const { db } = await build({
+      'src/Plug.php': `<?php class Plug { public function boot() {} }`,
+      'src/Local.php': `<?php class Local { public function boot() {} }`,
+      'src/go.php': `<?php function go( Local $plug ) { $GLOBALS['plug'] = new Plug(); $plug->boot(); }`,
+    });
+    expect(edge(db, 'go', 'Local::boot')?.confidence).toBeGreaterThanOrEqual(0.9);
+    expect(edge(db, 'go', 'Plug::boot')).toBeFalsy();
+  });
+
+  test('reference, compound and destructuring writes count as assignments', async () => {
+    const { db } = await build({
+      'src/Host.php': `<?php class Host {
+	public function __construct() { global $host; $host =& $this; }
+	public function boot() {}
+}`,
+      'src/list.php': `<?php function init() { global $pair; [ $pair, $unused ] = make_pair(); }`,
+      'src/log.php': `<?php function log_it() { global $log; $log .= 'x'; }`,
+      'src/go.php': `<?php function go() { global $host, $pair, $log; $host->boot(); $pair->boot(); $log->boot(); }`,
+      'app.py': `class Store:
+    def save(self): pass
+
+def init():
+    global store
+    store, unused = make()
+
+def flush():
+    global store
+    store.save()
+`,
+    });
+    for (const receiver of ['$host', '$pair', '$log']) {
+      expect(JSON.parse(memberRef(db, 'boot', receiver)!.meta).runtime).toBeUndefined();
+    }
+    expect(JSON.parse(memberRef(db, 'save', 'store')!.meta).runtime).toBeUndefined();
+  });
+
+  test('a nested callable does not inherit its parent’s global declarations', async () => {
+    const { db } = await build({
+      'src/Query.php': `<?php
+class Query {
+	public function prepare() {}
+	public function run() {
+		global $wpdb;
+		add( function ( $wpdb ) { $wpdb = make(); } );
+		return $wpdb->prepare( 'SELECT 1' );
+	}
+}
+`,
+      'app.py': `class Store:
+    def save(self): pass
+
+def outer():
+    global store
+    def inner():
+        store = make()
+
+def flush():
+    global store
+    store.save()
+`,
+    });
+    expect(edge(db, 'Query::run', 'Query::prepare')).toBeFalsy();
+    expect(edge(db, 'flush', 'Store.save')).toBeFalsy();
+  });
+
+  test('a variable read at file level is a global read', async () => {
+    // A bootstrap file declaring a class and then running code at top level.
+    const { db } = await build({
+      'plugin.php': `<?php
+class Query { public function prepare() {} public function boot() {} }
+$wpdb->prepare( 'SELECT 1' );
+foreach ( $queries as $query ) { $query->boot(); }
+`,
+    });
+    const r = memberRef(db, 'prepare', '$wpdb');
+    expect(r?.qname).toBeNull();
+    expect(JSON.parse(r!.meta).runtime).toBe('$wpdb');
+    // A loop variable is written by the loop, so it keeps the name rungs.
+    expect(memberRef(db, 'boot', '$query')?.qname).toBe('Query::boot');
+  });
+
   test('an untyped parameter still takes the same-file rung', async () => {
     // The narrower rule is deliberate: a parameter is usually the caller's
     // own kind of object, and refusing the name rungs for every untyped

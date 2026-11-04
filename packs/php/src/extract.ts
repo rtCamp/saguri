@@ -60,6 +60,8 @@ class Context {
   assignTo: { off: number; name: string } | null = null;
   /** Global variables this file assigns: see recordGlobalWrite. */
   readonly globalWrites = new Set<string>();
+  /** `$GLOBALS['name'] = new T()` statements: see bindGlobalsArrayWrites. */
+  readonly globalsArrayTypes: { scope: number; name: string; type: string }[] = [];
 
   /** Per-file counter giving anonymous callables a stable discriminator.
    *  An ordinal, never a line number -- ids must survive edits. */
@@ -162,6 +164,7 @@ export function extractPhp(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
+  bindGlobalsArrayWrites(ctx);
   if (ctx.globalWrites.size > 0) {
     const file = ctx.symbols[0]!;
     file.meta = { ...file.meta, globalWrites: [...ctx.globalWrites].sort() };
@@ -228,6 +231,21 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'assignment_expression':
       bindAssignment(node, ctx);
       break;
+    case 'foreach_statement':
+      // At file level the loop variables are globals like any other, and the
+      // loop is what writes them: `foreach ( $plugins as $plugin )`.
+      for (const child of node.namedChildren.slice(1)) {
+        if (!child || !['variable_name', 'pair', 'by_ref', 'list_literal'].includes(child.type)) continue;
+        for (const name of variablesIn(child)) recordGlobalWrite(name, ctx);
+      }
+      break;
+    case 'reference_assignment_expression':
+    case 'augmented_assignment_expression': {
+      // `$plug =& $this` and `$log .= ...` state no type, but they do write.
+      const left = field(node, 'left');
+      if (left) recordGlobalWrite(left, ctx);
+      break;
+    }
     case 'if_statement':
       return visitIf(node, ctx, input);
     case 'global_declaration':
@@ -622,12 +640,11 @@ function bindAssignment(node: Node, ctx: Context): void {
 
   // `$GLOBALS['plug'] = new Plug()` states the global's type exactly as
   // `global $plug; $plug = new Plug();` does, so it is recorded the same way.
+  // Held back until the file is read: see bindGlobalsArrayWrites.
   const viaGlobals = globalKey(left.text);
   if (viaGlobals) {
     const type = newlyCreatedType(right);
-    if (type && ctx.scope !== null) {
-      ctx.bindings.push({ scopeLocalId: ctx.scope, localName: viaGlobals, targetQname: type, kind: 'global' });
-    }
+    if (type && ctx.scope !== null) ctx.globalsArrayTypes.push({ scope: ctx.scope, name: viaGlobals, type });
     return;
   }
 
@@ -773,13 +790,64 @@ function recordGlobalWrite(left: Node, ctx: Context): void {
     ctx.globalWrites.add(viaGlobals);
     return;
   }
+  // `[$a, $b] = ...` and `list($a, $b) = ...` write each name they list.
+  if (left.type === 'list_literal' || left.type === 'array_creation_expression') {
+    for (const child of variablesIn(left)) recordGlobalWrite(child, ctx);
+    return;
+  }
   if (left.type !== 'variable_name') return;
-  const name = left.text;
-  const declared = ctx.stack.some((scope) =>
-    ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === name && b.kind === 'global'));
+  if (readsGlobal(ctx, left.text)) ctx.globalWrites.add(left.text);
+}
+
+/**
+ * `$GLOBALS['plug'] = new Plug()` types the global `$plug`.
+ *
+ * Recorded as a `global` binding in the scope it was written in, which is how
+ * `global $plug; $plug = new Plug();` is recorded and what the resolver reads
+ * a global's type from. Unless that scope already binds `$plug` some other way:
+ * `function go( Local $plug ) { $GLOBALS['plug'] = new Plug(); }` has a local
+ * `$plug` of its own, and one row per name and scope would merge the two. The
+ * write is still listed in `globalWrites`, so the global is not left to the
+ * runtime; it just goes untyped.
+ */
+function bindGlobalsArrayWrites(ctx: Context): void {
+  for (const write of ctx.globalsArrayTypes) {
+    const taken = ctx.bindings.some((b) =>
+      b.scopeLocalId === write.scope && b.localName === write.name && b.kind !== 'global');
+    if (taken) continue;
+    ctx.bindings.push({ scopeLocalId: write.scope, localName: write.name, targetQname: write.type, kind: 'global' });
+  }
+}
+
+/**
+ * Whether `$name`, written here, is the global of that name.
+ *
+ * At file or namespace level every variable is; inside a function only one it
+ * declares `global`. The search stops at the nearest function: a closure or a
+ * nested function does not inherit its parent's `global` declarations, so its
+ * `$db` parameter is a local whatever the enclosing function said.
+ */
+/** Every `$name` written inside a destructuring target or a loop header. */
+function variablesIn(node: Node): Node[] {
+  if (node.type === 'variable_name') return [node];
+  return node.namedChildren.flatMap((child) => (child ? variablesIn(child) : []));
+}
+
+function atGlobalLevel(ctx: Context): boolean {
   let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
   while (scope?.kind === 'block') scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
-  if (declared || scope?.kind === 'file' || scope?.kind === 'namespace') ctx.globalWrites.add(name);
+  return scope?.kind === 'file' || scope?.kind === 'namespace';
+}
+
+function readsGlobal(ctx: Context, name: string): boolean {
+  let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
+  while (scope) {
+    const id = scope.localId;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return true;
+    if (scope.kind !== 'block') return scope.kind === 'file' || scope.kind === 'namespace';
+    scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
+  }
+  return false;
 }
 
 /**
@@ -1024,7 +1092,12 @@ function visitMethodCall(node: Node, ctx: Context): void {
     : null;
 
   const writtenReceiver = receiverText(receiverNode);
-  const globalReceiver = writtenReceiver ? globalKey(writtenReceiver) : null;
+  // A global read either way: `$GLOBALS['db']->query()` anywhere, and a plain
+  // `$db->query()` at file or namespace level, where every variable is global.
+  const globalReceiver = !writtenReceiver ? null
+    : globalKey(writtenReceiver)
+      ?? (receiverNode?.type === 'variable_name' && writtenReceiver !== '$this' && atGlobalLevel(ctx)
+        ? writtenReceiver : null);
   const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
   const statedGeneric = genericReceiver !== writtenReceiver && ctx.stack.some((scope) =>
     ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === genericReceiver),
