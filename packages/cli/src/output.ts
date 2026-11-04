@@ -97,7 +97,7 @@ function textResult(result:any, body:boolean):string {
     for(const item of items){const path=item.path??'(graph)';groups.set(path,[...(groups.get(path)??[]),item]);}
     text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${item.dispatch==='override'?` (override dispatch, confidence=${item.confidence})`:''}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
   }
-  if(result.error)text+='\n'+result.error;
+  if(result.error)text=text?text+'\n'+result.error:result.error;
   if(result.truncated)text+=`\n+more, cursor=${result.cursor??'narrow-query'}`;
   return text;
 }

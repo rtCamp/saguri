@@ -154,14 +154,14 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
   {
     name: 'callers',
     description:
-      "Who calls this symbol, with exact file:line call sites so you never need to open a file to find them. Every answer says whose code it is -- first_party, platform, third_party, generated -- and `provenance` filters to the side of that boundary you care about. Low-confidence (ambiguous) edges are excluded by default.",
+      "Who calls this symbol, with exact file:line call sites so you never need to open a file to find them. Every answer says whose code it is -- first_party, platform, third_party, generated, test -- and `provenance` filters to the side of that boundary you care about. Low-confidence (ambiguous) edges are excluded by default.",
     inputSchema: schema(
       {
         symbol: str('Symbol name, qualified name, or id.'),
         limit: num('Default 25.'),
         min_confidence: num('0-1. Default 0.5, which excludes ambiguous matches.'),
         provenance: strs(
-          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated. Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
+          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated, test (this repository's test suites). Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
         ),
       },
       ['symbol'],
@@ -183,7 +183,7 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
         limit: num('Default 25.'),
         min_confidence: num('0-1. Default 0.5.'),
         provenance: strs(
-          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated. Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
+          "Restrict to code of these origins: first_party (this repository's own), platform (the framework it runs on), third_party (a vendored library), generated, test (this repository's test suites). Omit for everything. Every answer says which it is, so ask for first_party when you are working on the project and leave it off when you are debugging into the framework.",
         ),
       },
       ['symbol'],

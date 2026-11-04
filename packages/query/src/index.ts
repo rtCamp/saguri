@@ -123,8 +123,14 @@ export interface SearchHit {
  */
 export function search(db: GraphDb, query: string, limit?: number, options: {preferFirstParty?:boolean} = {}): Bounded<SearchHit> {
   const n = clamp(limit);
-  const terms = query.match(/[\p{L}\p{N}_$]+/gu) ?? [];
+  const words = query.match(/[\p{L}\p{N}_$]+/gu) ?? [];
+  // A brief is asked in prose; "how", "are", "from" as prefix terms match half the
+  // tree. Dropped only when something else is left to search for.
+  const content = options.preferFirstParty ? words.filter((word) => !STOPWORDS.has(word.toLowerCase())) : words;
+  const terms = content.length ? content : words;
   if (terms.length === 0) return { items: [], truncated: false, total: 0 };
+  // A brief reranks a wider BM25 pool by what the symbol is called (below).
+  const pool = options.preferFirstParty ? Math.max(n + 1, 64) : n + 1;
 
   const run = (joiner: string): SearchHit[] => {
     const expr = terms.map((t) => `"${t.replace(/"/g, '')}"*`).join(` ${joiner} `);
@@ -132,22 +138,25 @@ export function search(db: GraphDb, query: string, limit?: number, options: {pre
       return db.db
         .prepare(
           `SELECT s.id, s.name, s.qname, s.kind, f.path, f.provenance, s.line_start AS line,
-                  s.signature, s.doc
+                  s.signature, s.doc, s.summary
              FROM symbol_fts x
              JOIN symbols s ON s.id = x.symbol_id
              JOIN files f   ON f.id = s.file_id
             WHERE symbol_fts MATCH ?
-            ORDER BY ${options.preferFirstParty ? "CASE f.provenance WHEN 'first_party' THEN 0 ELSE 1 END," : ''} bm25(symbol_fts, 10.0, 8.0, 1.0, 2.0, 3.0)
+            ORDER BY ${options.preferFirstParty ? `${OWNERSHIP_TIER},` : ''} bm25(symbol_fts, 10.0, 8.0, 1.0, 2.0, 3.0)
             LIMIT ?`,
         )
-        .all(expr, n + 1) as SearchHit[];
+        .all(expr, pool) as SearchHit[];
     } catch {
       return [];
     }
   };
 
   let rows = run('AND');
-  if (rows.length === 0) rows = run('OR');
+  // A test that repeats every word of the question satisfies AND alone; a brief
+  // weighs both pools so the code it is about can still win.
+  if (options.preferFirstParty) rows = rankForBrief([...new Map([...rows, ...run('OR')].map((row) => [row.id, row])).values()], terms).slice(0, n + 1);
+  else if (rows.length === 0) rows = run('OR');
 
   // A prose query can name several functions. BM25 over their documentation
   // can otherwise rank callers above the functions explicitly requested.
@@ -155,7 +164,7 @@ export function search(db: GraphDb, query: string, limit?: number, options: {pre
   if (names.length) {
     const placeholders = names.map(() => '?').join(',');
     const exact = db.db.prepare(`SELECT s.id, s.name, s.qname, s.kind, f.path, f.provenance, s.line_start AS line,
-      s.signature, s.doc FROM symbols s JOIN files f ON f.id=s.file_id
+      s.signature, s.doc, s.summary FROM symbols s JOIN files f ON f.id=s.file_id
       WHERE s.kind != 'file' AND (s.name IN (${placeholders}) OR s.qname IN (${placeholders}))
       ORDER BY s.id LIMIT ?`).all(...names, ...names, n + 1) as SearchHit[];
     exact.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name));
@@ -167,6 +176,51 @@ export function search(db: GraphDb, query: string, limit?: number, options: {pre
   rows.sort((a, b) => Number(b.name.toLowerCase() === lowered) - Number(a.name.toLowerCase() === lowered));
 
   return bounded(rows, n, rows.length);
+}
+
+const STOPWORDS = new Set(['a','an','and','are','as','at','be','by','can','do','does','for','from','how','i','in','is','it','of','on','or','the','this','that','to','what','when','where','which','who','why','with']);
+
+/** Own code first, then its tests, then everything that is not this repository's. */
+const OWNERSHIP_TIER = "CASE f.provenance WHEN 'first_party' THEN 0 WHEN 'test' THEN 1 ELSE 2 END";
+const tier = (provenance: string) => provenance === 'first_party' ? 0 : provenance === 'test' ? 1 : 2;
+
+/** `FeaturesSettingsPage`, `is_feature_enabled`, `Util::x` -> lowercase words. */
+function nameWords(name: string): string[] {
+  return name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/** `features` matches `feature`, `enabled` matches `enable`; short words must be exact. */
+function sameWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length >= 4 && long.startsWith(short) && long.length - short.length <= 3;
+}
+
+/**
+ * Rerank a brief's BM25 pool by what each symbol is called.
+ *
+ * BM25 over documentation rewards repetition: three helpers whose docs all say
+ * "enabled" and "disabled" outrank the one class named after the question. A
+ * prose question names the thing it is about, so the score is how many distinct
+ * query words the symbol's own name carries, then its owning class, then its
+ * author-written summary; a class or interface named by the question is the
+ * entry point to the rest. Namespaces are ignored -- every symbol in a theme sits
+ * under one called `Theme`. Ownership still comes first, BM25 order breaks ties.
+ */
+function rankForBrief(rows: SearchHit[], terms: readonly string[]): SearchHit[] {
+  const wanted = [...new Set(terms.map((term) => term.toLowerCase()))];
+  if (wanted.length < 2) return rows;
+  const covered = (words: readonly string[]) => wanted.filter((term) => words.some((word) => sameWord(term, word))).length;
+  const scored = rows.map((row, order) => {
+    const segments = row.qname.split(/::|\\|\.|#|->/).filter(Boolean);
+    const own = covered(nameWords(row.name));
+    const owner = segments.length > 1 && /::|\.|#|->/.test(row.qname) ? covered(nameWords(segments.at(-2)!)) : 0;
+    const summary = covered(nameWords(`${row.summary ?? ''}`));
+    const type = own > 0 && ['class', 'interface', 'trait', 'enum'].includes(row.kind) ? 1 : 0;
+    return { row, order, score: own * 3 + owner + summary + type };
+  });
+  scored.sort((a, b) => tier(a.row.provenance) - tier(b.row.provenance) || b.score - a.score || a.order - b.order);
+  return scored.map((item) => item.row);
 }
 
 // ------------------------------------------------------------------- symbol
@@ -237,7 +291,7 @@ export interface Relation {
   type: string;
   confidence: number;
   /**
-   * Whose code this is: `first_party`, `third_party`, `platform`, `generated`.
+   * Whose code this is: `first_party`, `third_party`, `platform`, `generated`, `test`.
    *
    * Answered on every relation because "who calls this" means something
    * different four levels into the framework than it does inside your own code,
@@ -402,6 +456,21 @@ export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo
       firedBy:firedBy.slice(0,n),handlers:result.slice(0,n),removals:removals.slice(0,n),handlersTotal:resolvedTotal+unresolvedTotal,firedByTotal,
       truncated:resolvedTotal+unresolvedTotal>n || firedByTotal>n || removals.length>n};
   });
+}
+
+/**
+ * Registrations whose hook name a framework pass could not read statically,
+ * e.g. a variable or a constant with no single string value. Counted so that an
+ * empty hook lookup can say how many registrations it could not have matched.
+ * Only calls the pass marked as `listens`: a computed name at a firing or
+ * removal site cannot hide a handler.
+ */
+export function unresolvedHookRegistrations(db: GraphDb, limit = 3): { total: number; sites: { path: string; line: number }[] } {
+  const where = `json_extract(r.meta,'$.dynamic_hook.unresolved') = 1 AND json_extract(r.meta,'$.dynamic_hook.role') = 'listens'`;
+  const total = (db.db.prepare(`SELECT count(*) c FROM refs r WHERE ${where}`).get() as { c: number }).c;
+  const sites = total ? db.db.prepare(`SELECT f.path,r.line FROM refs r JOIN files f ON f.id=r.file_id WHERE ${where} ORDER BY f.path,r.line LIMIT ?`)
+    .all(Math.max(0, limit)) as { path: string; line: number }[] : [];
+  return { total, sites };
 }
 
 export interface EntityHit {

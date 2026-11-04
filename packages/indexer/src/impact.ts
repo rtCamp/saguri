@@ -63,8 +63,15 @@ export function resolutionShape(result: ExtractResult, ids: ReadonlyMap<Extracte
   const globalNames = new Set(result.bindings.filter((binding) => binding.kind === 'global').map((binding) => binding.localName));
   const globals = result.bindings.filter((binding) => globalNames.has(binding.localName))
     .map((binding) => [binding.localName, binding.targetQname, binding.kind]).sort();
-  const module = result.symbols.find((symbol) => symbol.kind === 'file')?.meta?.module === true;
-  return { symbols, module, environment: fileContentHash(JSON.stringify([evidence.get(null) ?? [], globals, result.imports.map(({specifier,kind}) => [specifier,kind])])) };
+  const file = result.symbols.find((symbol) => symbol.kind === 'file');
+  const module = file?.meta?.module === true;
+  // Whether a global is assigned anywhere decides whether readers in other
+  // files abstain on it, so the set of globals this file writes is part of the
+  // environment too, whatever the right-hand sides are.
+  // Which of them are written untyped decides whether the global is typed.
+  const writes = file?.meta?.globalWrites ?? [];
+  const untyped = file?.meta?.untypedGlobalWrites ?? [];
+  return { symbols, module, environment: fileContentHash(JSON.stringify([evidence.get(null) ?? [], globals, result.imports.map(({specifier,kind}) => [specifier,kind]), ...(Array.isArray(writes) && writes.length > 0 ? [writes] : []), ...(Array.isArray(untyped) && untyped.length > 0 ? [untyped] : [])])) };
 }
 
 export class Impact {

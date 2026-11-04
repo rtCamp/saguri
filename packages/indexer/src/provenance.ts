@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileContentHash } from '@saguri/core';
 import type { Registry } from '@saguri/registry';
-import type { Provenance, ProvenanceRule } from '@saguri/registry';
+import { PROVENANCES, type Provenance, type ProvenanceRule } from '@saguri/registry';
 
 /**
  * Which code in the tree is not this repository's own.
@@ -22,6 +22,26 @@ import type { Provenance, ProvenanceRule } from '@saguri/registry';
  * Later rules win, so a caller may state a broad rule and then its exceptions.
  */
 const GENERIC: readonly ProvenanceRule[] = [
+  // Test suites. The repository's own, but not the code a question is about:
+  // left first-party they crowd briefs, clusters and framework facts (a test that
+  // registers a fixture entity is not the product registering one). Listed
+  // first so a vendored library's tests below stay third-party, and so pack
+  // rules (generated build output) and checked-in rules override them.
+  { pattern: '**/tests/**', provenance: 'test' },
+  { pattern: '**/test/**', provenance: 'test' },
+  { pattern: '**/Tests/**', provenance: 'test', why: 'PSR-4 test namespaces' },
+  { pattern: '**/Test/**', provenance: 'test' },
+  { pattern: '**/__tests__/**', provenance: 'test' },
+  { pattern: '**/__mocks__/**', provenance: 'test' },
+  { pattern: '**/spec/**', provenance: 'test' },
+  { pattern: '**/*Test.php', provenance: 'test', why: 'PHPUnit naming' },
+  { pattern: '**/*.test.*', provenance: 'test', why: 'Jest, Vitest, node:test naming' },
+  { pattern: '**/*.spec.*', provenance: 'test', why: 'Jasmine, Mocha, Playwright naming' },
+  { pattern: '**/test_*.py', provenance: 'test', why: 'pytest and unittest discovery' },
+  { pattern: '**/*_test.py', provenance: 'test', why: 'pytest discovery' },
+  { pattern: '**/conftest.py', provenance: 'test', why: 'pytest fixtures' },
+  { pattern: '**/tests.py', provenance: 'test', why: 'one test module per app' },
+  { pattern: '**/test.py', provenance: 'test' },
   // Installed dependencies. Never walked by discovery either, so these are
   // belt-and-braces: what matters in practice are the rules below, for libraries
   // committed *outside* an installer's directory -- which is where every
@@ -75,7 +95,8 @@ export function indexingClassifier(packRules: readonly ProvenanceRule[] = []): (
 
 /** `*` within a segment, `**` across them -- the same shape fileReaders use. */
 function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  // `?` is a literal, never a regex quantifier.
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
   const body = escaped
     .replace(/\*\*\//g, '\u0000')
     .replace(/\*\*/g, '\u0001')
@@ -97,7 +118,7 @@ export function effectiveProvenanceRules(root: string, registry: Registry, overr
     if (!Array.isArray(value)) throw new Error('provenance must be an ordered array of rules');
     for (const rule of value) {
       if (!rule || typeof rule.pattern !== 'string' || !rule.pattern || rule.pattern.startsWith('/') || rule.pattern.includes('\\') || rule.pattern.split('/').includes('..') ||
-          !['first_party', 'third_party', 'platform', 'generated'].includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string') || (rule.index !== undefined && typeof rule.index !== 'boolean')) {
+          !PROVENANCES.includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string') || (rule.index !== undefined && typeof rule.index !== 'boolean')) {
         throw new Error('invalid provenance rule: expected a relative glob, valid provenance and optional boolean index');
       }
     }
@@ -109,7 +130,21 @@ export function provenanceSignature(root: string, registry: Registry, overrides:
   return provenanceRulesSignature(effectiveProvenanceRules(root, registry, overrides));
 }
 
+/**
+ * How globToRegExp reads a pattern. Bump it whenever the same rule text starts
+ * matching different paths, so stores stamped under the old reading reclassify
+ * once instead of reporting stale provenance as fresh.
+ *
+ * 2: `?` is a literal character (it was a regex quantifier).
+ */
+const GLOB_SEMANTICS = 2;
+
 /** Hash the already-read effective rules so a config edit cannot split classification and stamp. */
 export function provenanceRulesSignature(rules: readonly ProvenanceRule[]): string {
+  return fileContentHash(JSON.stringify({glob: GLOB_SEMANTICS, rules: [...GENERIC, ...rules]}));
+}
+
+/** The signature stores written before GLOB_SEMANTICS existed carry; for tests of the upgrade. */
+export function legacyProvenanceRulesSignature(rules: readonly ProvenanceRule[]): string {
   return fileContentHash(JSON.stringify([...GENERIC, ...rules]));
 }

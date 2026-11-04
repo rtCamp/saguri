@@ -1,6 +1,7 @@
 import { parseDoc } from '@saguri/parse';
 import { readFileSync } from 'node:fs';
 import { type GraphDb, entityId } from '@saguri/core';
+import { ConstantFolder, type Literal } from '../../support/src/facts.ts';
 
 /**
  * The WordPress hook graph.
@@ -92,12 +93,13 @@ function coreHook(kind:string,name:string) {
 }
 
 type Arg =
-  | { kind: 'string'; value: string }
+  | { kind: 'string'; value: string; constant?: string; confidence?: number }
   | { kind: 'int'; value: number }
   | { kind: 'array'; value: string[] }
   | { kind: 'closure'; line: number }
   | { kind: 'pattern'; prefix: string; segments?: string[]; raw: string }
-  | { kind: 'expr'; value: string };
+  | { kind: 'expr'; value: string }
+  | { kind: 'const'; target: string; raw: string; late?: boolean; parent?: boolean; fallback?: string };
 
 interface RefRow {
   id: number;
@@ -127,6 +129,7 @@ export function runHookPass(db: GraphDb): HookPassResult {
   raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:listens', 'listens']);
   raw.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', ['wp:removes', 'removes']);
   const result: HookPassResult = { entities: 0, edges: 0, notes: [] };
+  const constants = new ConstantFolder(db, result.notes);
 
   const byFn = new Map(HOOK_CALLS.map((h) => [h.fn, h]));
   const entityByFn = new Map(ENTITY_CALLS.map((e) => [e.fn, e]));
@@ -199,7 +202,7 @@ export function runHookPass(db: GraphDb): HookPassResult {
   };
 
   for (const row of rows) {
-    const args = parseArgs(row.meta);
+    const args = constants.fold(parseArgs(row.meta) as Literal[]) as Arg[];
     const documentation = JSON.parse(row.meta).doc;
     if (typeof documentation === 'string') {const hook = byFn.get(row.name);const name=args[hook?.nameArg??0];if(hook && name?.kind==='string'){const fields=parseDoc(documentation);addEntity(hook.kind,name.value,row.owner,{summary:fields.summary,doc_fields:fields});}}
     const hook = byFn.get(row.name);
@@ -295,21 +298,27 @@ function handleHook(
   let isPattern = false;
   if (nameArg.kind === 'string') {
     hookName = nameArg.value;
-    confidence = 1.0;
+    // Below 1 only for a `static::` constant, which a subclass may redeclare.
+    confidence = nameArg.confidence ?? 1.0;
   } else if (nameArg.kind === 'pattern') {
     hookName = (nameArg.segments ?? [nameArg.prefix, '*']).join('').replace(/\*+/g, '*');
     confidence = 1.0;
     isPattern = true;
   } else {
-    result.notes.push(`${row.path}:${row.line} ${row.name}: hook name is not statically known`);
-    raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...JSON.parse(row.meta),dynamic_hook:{unresolved:true,expression:nameArg,candidates:[]}}),row.id]);
+    result.notes.push(`${row.path}:${row.line} ${row.name}: hook name is not statically known${nameArg.kind === 'const' ? ` (${nameArg.raw})` : ''}`);
+    raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...JSON.parse(row.meta),dynamic_hook:{unresolved:true,role:hook.role,expression:nameArg,candidates:[]}}),row.id]);
     return;
   }
   if (isPattern && hookName === '*') {
     result.notes.push(`${row.path}:${row.line} ${row.name}: hook name is not statically known`);
-    raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...JSON.parse(row.meta),dynamic_hook:{unresolved:true,expression:nameArg,candidates:[]}}),row.id]);
+    raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...JSON.parse(row.meta),dynamic_hook:{unresolved:true,role:hook.role,expression:nameArg,candidates:[]}}),row.id]);
     return;
   }
+
+  // Refs keep their meta across incremental runs: one marked dynamic before its
+  // constant was declared must not stay counted as unresolved once it folds.
+  const stored = JSON.parse(row.meta);
+  if (stored.dynamic_hook) { delete stored.dynamic_hook; raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify(stored), row.id]); }
 
   const entity = addEntity(hook.kind, hookName, null, { pattern: isPattern });
   const site = { path: row.path, line: row.line, col: row.col, off: row.off };
@@ -324,7 +333,7 @@ function handleHook(
   const priorityValue = priority?.kind === 'int' ? priority.value : 10;
 
   const target = resolveCallback(callbackArg, row, raw);
-  const callbackName = callbackArg.kind === 'string' ? callbackArg.value : callbackArg.kind === 'array' ? callbackArg.value.join('::') : callbackArg.kind === 'closure' ? '{closure}' : callbackArg.kind === 'expr' ? callbackArg.value : callbackArg.kind === 'pattern' ? callbackArg.raw : String(callbackArg.value);
+  const callbackName = callbackArg.kind === 'string' ? callbackArg.value : callbackArg.kind === 'array' ? callbackArg.value.join('::') : callbackArg.kind === 'closure' ? '{closure}' : callbackArg.kind === 'expr' ? callbackArg.value : callbackArg.kind === 'pattern' || callbackArg.kind === 'const' ? callbackArg.raw : String(callbackArg.value);
   const external = !target && callbackArg.kind === 'string';
   const resolution = target ? 'local' : external && /^__return_(?:true|false|null|empty_array|empty_string|zero)$/.test(callbackName) ? 'external' : 'unresolved';
   const registration = {callback:callbackArg,callback_name:callbackName,target_id:target?.id ?? null,priority:priorityValue,resolution,external,site};
@@ -432,7 +441,8 @@ function handleEntity(
   }
 
   const entity = addEntity(spec.kind, nameArg.value, owner, meta);
-  addEdge(owner, entity, 'wp:registers', 1.0, {
+  // Below 1 only for a `static::` constant, which a subclass may redeclare.
+  addEdge(owner, entity, 'wp:registers', nameArg.confidence ?? 1.0, {
     call_sites: [{ path: row.path, line: row.line, col: row.col, off: row.off }],
   });
 }
