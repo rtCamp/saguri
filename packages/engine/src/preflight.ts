@@ -48,7 +48,7 @@ export function unchangedIndex(db: GraphDb, registry: Registry, stamp: ReturnTyp
   return {
     root: db.info.root, discovered: found.discovered, skipped_by_rule: found.skipped_by_rule, inventoryChanged: false, parsed: 0, unchanged: found.paths.length,
     removed: 0, auxiliary: 0, generated: [],
-    provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0 },
+    provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0, test: 0 },
     failed: [], withSyntaxErrors: 0,
     stats: { files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0, crossFileCollisions: 0 },
     seconds: (performance.now() - start) / 1000, truncated: false, changedPaths: [],
