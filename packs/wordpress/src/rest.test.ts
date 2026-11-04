@@ -245,6 +245,32 @@ function reg_static() { register_rest_route( 'acme/v1', '/static', [ 'callback' 
     } finally { db.close(); }
   });
 
+  test('a [$this, method] callback registered in a trait resolves to the class using it', async () => {
+    const { db } = await build({
+      't.php': `<?php trait Registers_Routes {
+  public function register_routes() { register_rest_route( 'acme/v1', '/trait', [ 'callback' => [ $this, 'get' ] ] ); }
+}
+class Uses_Trait { use Registers_Routes; public function get() {} }
+class Unrelated_Get { public function get() {} }`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/trait')).toEqual(['Uses_Trait::get']);
+    } finally { db.close(); }
+  });
+
+  test('a Child::method string callback finds the method on its parent', async () => {
+    const { db } = await build({
+      'c.php': `<?php
+class Str_Base { public static function get() {} }
+class Str_Other { public static function get() {} }
+class Str_Child extends Str_Base {}
+function reg_str() { register_rest_route( 'acme/v1', '/str', [ 'callback' => 'Str_Child::get' ] ); }`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/str')).toEqual(['Str_Base::get']);
+    } finally { db.close(); }
+  });
+
   test('a namespace passed in as a variable keeps the route as a pattern', async () => {
     const { db } = await build({
       'c.php': `<?php function reg_ns( $namespace ) { register_rest_route( $namespace, '/items', [ 'callback' => 'var_items' ] ); }

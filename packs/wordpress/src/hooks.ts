@@ -400,7 +400,10 @@ export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db'])
     // 'Class::method' or 'function_name'.
     if (arg.value.includes('::')) {
       const hit = (byQname.get(arg.value) ?? bySameFile.get(row.file_id, arg.value)) as { id: string } | null;
-      return hit ? { id: hit.id, confidence: 0.9 } : null;
+      if (hit) return { id: hit.id, confidence: 0.9 };
+      const split = arg.value.lastIndexOf('::');
+      const inherited = inheritedMethod(arg.value.slice(0, split).replace(/^\\+/, ''), arg.value.slice(split + 2), raw);
+      return inherited ? { id: inherited, confidence: 0.8 } : null;
     }
     const exact = byQname.get(arg.value) as { id: string } | null;
     if (exact) return { id: exact.id, confidence: 0.9 };
@@ -420,6 +423,11 @@ export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db'])
         // A controller usually inherits the handler from its base class.
         const inherited = inheritedMethod(cls, method, raw);
         if (inherited) return { id: inherited, confidence: 0.9 };
+        // Registered in a trait: `$this` is whichever class uses it. One
+        // handler shared by every such class is the handler.
+        const users = traitUsers(cls, raw);
+        const found = new Set(users.map((user) => (byQname.get(`${user}::${method}`) as { id: string } | null)?.id ?? inheritedMethod(user, method, raw)));
+        if (users.length && found.size === 1 && !found.has(null)) return { id: [...found][0]!, confidence: 0.85 };
       }
     }
     // `['ClassName', 'method']` or `[$obj, 'method']`.
@@ -468,6 +476,24 @@ function inheritedMethod(cls: string, method: string, raw: GraphDb['db']): strin
     if (current) visited.add(current);
   }
   return null;
+}
+
+/** The classes that use a trait, directly or through another trait; empty for a class. */
+function traitUsers(trait: string, raw: GraphDb['db']): string[] {
+  const users = raw.prepare(`SELECT DISTINCT c.qname, c.kind FROM symbols p JOIN refs r ON r.resolved_symbol = p.id AND r.role = 'implements'
+    JOIN scopes sc ON sc.id = r.scope_id JOIN symbols c ON c.id = sc.symbol_id
+    WHERE p.qname = ? AND p.kind = 'trait' AND c.kind IN ('class', 'trait', 'enum') ORDER BY c.qname`);
+  const out: string[] = [];
+  const pending = [trait];
+  const seen = new Set(pending);
+  while (pending.length) {
+    for (const row of users.all(pending.pop()!) as { qname: string; kind: string }[]) {
+      if (seen.has(row.qname)) continue;
+      seen.add(row.qname);
+      if (row.kind === 'trait') pending.push(row.qname); else out.push(row.qname);
+    }
+  }
+  return out;
 }
 
 /** Receivers that name the class the call is written in. */

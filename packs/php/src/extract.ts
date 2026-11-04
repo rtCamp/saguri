@@ -939,7 +939,10 @@ function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
     // A plain string default is kept so a pass can read `$this->name` where
     // the class never reassigns it. Any other default is recorded as present
     // but unknown, so it still shadows a parent's literal.
-    const initial = element.namedChildren.find((c) => c.startIndex > variable.startIndex);
+    // The WASM grammar wraps the default in a `property_initializer`; the
+    // native one puts the value directly after the variable.
+    const written = element.namedChildren.find((c) => c.startIndex > variable.startIndex);
+    const initial = written?.type === 'property_initializer' ? written.namedChildren.at(-1) ?? null : written ?? null;
     const value = initial ? stringLiteral(initial) : null;
     const isStatic = node.namedChildren.some((c) => c.type === 'static_modifier');
     ctx.addSymbol({

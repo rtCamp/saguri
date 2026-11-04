@@ -242,6 +242,41 @@ enum E: string { case A = 'a'; }
     expect(sym(r, 'E::A')?.meta?.value).toBe(undefined);
   });
 
+  test('a string property default records its value, and reassigned properties are listed on the class', () => {
+    const r = run(`<?php
+class Ctl {
+  protected $namespace = 'acme';
+  protected $version = "1";
+  protected $base;
+  protected $list = [];
+  protected static $shared = 'no';
+  public function __construct() { $this->base = 'x'; $this->version .= '.0'; }
+}`);
+    expect(sym(r, 'Ctl::$namespace')?.meta?.value).toBe('acme');
+    expect(sym(r, 'Ctl::$version')?.meta?.value).toBe('1');
+    expect(sym(r, 'Ctl::$base')?.meta?.value).toBe(undefined);
+    expect(sym(r, 'Ctl::$base')?.meta?.default).toBe(undefined);
+    expect(sym(r, 'Ctl::$list')?.meta?.default).toBe(true);
+    expect(sym(r, 'Ctl::$list')?.meta?.value).toBe(undefined);
+    expect(sym(r, 'Ctl::$shared')?.meta?.default).toBe(true);
+    expect(sym(r, 'Ctl')?.meta?.assigns).toEqual(['base', 'version']);
+  });
+
+  test('a concatenation keeps its literal, constant and $this property pieces beside the text', () => {
+    const r = run(`<?php
+namespace App;
+class Ctl { function f() { register_rest_route( $this->namespace . '/v' . self::V, '/' . $x, [ Items::class, 'get' ] ); } }`);
+    const args = r.refs.find((x) => x.name === 'register_rest_route')!.meta!.args as { kind: string; value: unknown; concat?: unknown[] }[];
+    expect(args[0]!.kind).toBe('expr');
+    expect(args[0]!.concat).toEqual([
+      { kind: 'property', target: 'App\\Ctl::$namespace', raw: '$this->namespace', late: true },
+      { kind: 'string', value: '/v' },
+      { kind: 'const', target: 'App\\Ctl::V', raw: 'self::V' },
+    ]);
+    expect(args[1]!.concat).toEqual([{ kind: 'string', value: '/' }, { kind: 'expr', value: '$x' }]);
+    expect(args[2]!.value).toEqual(['App\\Items', 'get']);
+  });
+
   test('self::, static::, parent::, Class:: and bare constant arguments are constant references, not expr', () => {
     const r = run(`<?php
 namespace App;
