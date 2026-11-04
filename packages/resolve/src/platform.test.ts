@@ -130,6 +130,23 @@ class Other { public function host_get() {} }`,
     expect(ref.p).toBe('host_get');
   });
 
+  test('an imported name means its target: aliases match, another namespace\'s function does not', async () => {
+    const { db } = await build({
+      'src/boot.php': `<?php
+namespace Acme;
+use function host_hook as on;
+use function host_escape as esc;
+use function Vendor\\host_url;
+use Host_Error as Failure;
+on( 'init', 'Acme\\boot' );
+function boot() { $e = new Failure( 'x' ); return esc( host_url( 'y' ) ); }`,
+    });
+    expect(platform(db, 'esc')).toBe('host_escape');
+    expect(platform(db, 'Failure')).toBe('Host_Error');
+    expect(platform(db, 'host_url')).toBeNull();
+    expect(leaves(db, 'Acme\\boot').map((l) => l.dst)).toEqual(['platform:host:Host_Error', 'platform:host:host_escape']);
+  });
+
   test('a scoped resolve revisits every file when the catalog starts to apply', async () => {
     const { db, update } = await build({ 'lib.php': `<?php function boot() { return host_escape( 'x' ); }` });
     expect(platform(db, 'host_escape')).toBeNull();

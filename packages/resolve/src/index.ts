@@ -1981,7 +1981,11 @@ function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | 
       `SELECT 1 FROM refs r JOIN files f ON f.id = r.file_id
         WHERE f.lang = ? AND r.receiver IS NULL AND r.name IN (${marks}) LIMIT 1`,
     ).get(platform.language, ...platform.markers);
-    if (!referenced) continue;
+    const imported = referenced ?? raw.prepare(
+      `SELECT 1 FROM bindings b JOIN scopes sc ON sc.id = b.scope_id JOIN files f ON f.id = sc.file_id
+        WHERE f.lang = ? AND b.kind = 'use' AND ltrim(b.target_qname, '\\') IN (${marks}) LIMIT 1`,
+    ).get(platform.language, ...platform.markers);
+    if (!imported) continue;
     const declarations = platform.declarations();
     const functions = [...declarations].filter(([, kind]) => kind === 'function').map(([name]) => name);
     raw.exec(`DROP TABLE IF EXISTS _platform_fn`);
@@ -2009,23 +2013,41 @@ function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | 
  * Records `$.platform` with the leaf's qualified name and kind.
  */
 function markPlatform(raw: Raw): number {
+  // The name a reference means: the target of the nearest `use` import of it
+  // (`use function Host\escape as e` makes `e()` mean `Host\escape`), else what was written.
+  raw.exec(`DROP TABLE IF EXISTS _platform_name`);
+  raw.exec(`
+    CREATE TEMP TABLE _platform_name AS
+    SELECT r.id AS ref_id, CASE
+             WHEN r.receiver IS NULL THEN r.name
+             WHEN substr(r.receiver, 1, 1) = '$' THEN NULL
+             ELSE ltrim(r.receiver, '\\') END AS written,
+           NULL AS target
+      FROM refs r JOIN _target_files t ON t.file_id = r.file_id
+     WHERE r.resolved_symbol IS NULL
+       AND json_extract(r.meta, '$.external') IS NULL
+       AND json_extract(r.meta, '$.runtime') IS NULL
+  `);
+  raw.exec(`DELETE FROM _platform_name WHERE written IS NULL`);
+  raw.exec(`CREATE UNIQUE INDEX _platform_name_ref ON _platform_name(ref_id)`);
+  raw.exec(`
+    UPDATE _platform_name SET target = (
+      SELECT ltrim(b.target_qname, '\\') FROM _chain c
+        JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = _platform_name.written AND b.kind = 'use'
+       WHERE c.ref_id = _platform_name.ref_id AND b.target_qname IS NOT NULL
+       ORDER BY c.depth LIMIT 1)
+  `);
   raw.exec(`DROP TABLE IF EXISTS _platform_ref`);
   raw.exec(`
     CREATE TEMP TABLE _platform_ref AS
     SELECT r.id AS ref_id, p.platform AS platform,
            CASE WHEN r.receiver IS NULL THEN p.name ELSE p.name || '::' || r.name END AS qname,
            CASE WHEN r.receiver IS NULL THEN p.kind ELSE 'method' END AS kind
-      FROM refs r
-      JOIN _target_files t ON t.file_id = r.file_id
+      FROM _platform_name n
+      JOIN refs r  ON r.id = n.ref_id
       JOIN files f ON f.id = r.file_id
-      JOIN _platform p ON p.lang = f.lang AND p.name = CASE
-             WHEN r.receiver IS NULL THEN r.name
-             WHEN substr(r.receiver, 1, 1) = '$' THEN NULL
-             ELSE ltrim(r.receiver, '\\') END
-     WHERE r.resolved_symbol IS NULL
-       AND json_extract(r.meta, '$.external') IS NULL
-       AND json_extract(r.meta, '$.runtime') IS NULL
-       AND (r.receiver IS NOT NULL OR json_extract(r.meta, '$.qualified') IS NULL
+      JOIN _platform p ON p.lang = f.lang AND p.name = COALESCE(n.target, n.written)
+     WHERE (n.target IS NOT NULL OR r.receiver IS NOT NULL OR json_extract(r.meta, '$.qualified') IS NULL
             OR ltrim(json_extract(r.meta, '$.qualified'), '\\') = r.name)
        AND CASE
              WHEN r.receiver IS NOT NULL THEN r.role = 'call' AND p.kind != 'function'
@@ -2269,7 +2291,7 @@ function dropTemp(raw: Raw): void {
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
     '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names',
-    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref',
+    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref', '_platform_name',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

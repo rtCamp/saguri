@@ -14,7 +14,8 @@ function details(db:GraphDb) {
   return db.db.prepare(`SELECT s.id,s.qname,f.path,s.line_start line,s.kind,f.provenance FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.id=? UNION ALL SELECT id,name qname,'' path,0 line,kind,'first_party' provenance FROM entities WHERE id=?
     UNION ALL SELECT * FROM (SELECT dst id,json_extract(meta,'$.qname') qname,'' path,0 line,json_extract(meta,'$.kind') kind,'platform' provenance FROM edges WHERE dst=? AND type='platform' LIMIT 1)`);
 }
-export function trace(db:GraphDb, id:string, options:{up?:boolean;depth?:number;fanout?:number;limit?:number;minConfidence?:number}={}):TraceResult {
+/** `platform: false` leaves out platform catalog leaves: flows are about this repository's own code. */
+export function trace(db:GraphDb, id:string, options:{up?:boolean;depth?:number;fanout?:number;limit?:number;minConfidence?:number;platform?:boolean}={}):TraceResult {
   const cap=(value:number|undefined,fallback:number,min:number,max:number)=>Math.max(min,Math.min(max,Number.isFinite(value)?Math.floor(value!):fallback));
   const maxDepth=cap(options.depth,8,0,32),fanout=cap(options.fanout,100,1,1000),limit=cap(options.limit,200,1,5000);
   const floor=Math.max(0.5,Math.min(1,Number.isFinite(options.minConfidence)?options.minConfidence!:0.5));
@@ -26,7 +27,7 @@ export function trace(db:GraphDb, id:string, options:{up?:boolean;depth?:number;
     FROM edges e WHERE e.${options.up?'dst':'src'}=? AND e.confidence>=?
       AND ((e.type IN ('calls','constructs') OR e.type IN(SELECT kind FROM control_kinds))
         AND (EXISTS(SELECT 1 FROM symbols s WHERE s.id=e.${endpoint}) OR EXISTS(SELECT 1 FROM entities n WHERE n.id=e.${endpoint}))
-        ${options.up?'':"OR e.type='platform'"})
+        ${options.up||options.platform===false?'':"OR e.type='platform'"})
     ) WHERE ordinal=1 ORDER BY type='platform',priority,type,id`);
   const node=details(db);
   type NodeDetails=Omit<TraceNode,'depth'|'confidence'|'via'|'parent'>;
