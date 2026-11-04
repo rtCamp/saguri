@@ -417,6 +417,9 @@ export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db'])
       if (cls) {
         const hit = byQname.get(`${cls}::${method}`) as { id: string } | null;
         if (hit) return { id: hit.id, confidence: 0.95 };
+        // A controller usually inherits the handler from its base class.
+        const inherited = inheritedMethod(cls, method, raw);
+        if (inherited) return { id: inherited, confidence: 0.9 };
       }
     }
     // `['ClassName', 'method']` or `[$obj, 'method']`.
@@ -428,6 +431,26 @@ export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db'])
     return loose ? { id: loose.id, confidence: loose.n === 1 ? 0.6 : 0.3 } : null;
   }
 
+  return null;
+}
+
+/**
+ * The nearest declaration of `method` in the classes and traits `cls` extends,
+ * implements or uses, breadth first.
+ */
+function inheritedMethod(cls: string, method: string, raw: GraphDb['db']): string | null {
+  const bases = raw.prepare(`SELECT DISTINCT p.qname FROM symbols c JOIN scopes sc ON sc.symbol_id = c.id
+    JOIN refs r ON r.scope_id = sc.id AND r.role IN ('extends', 'implements') JOIN symbols p ON p.id = r.resolved_symbol
+    WHERE c.qname = ? AND c.kind IN ('class', 'trait', 'enum') ORDER BY p.qname`);
+  const find = raw.prepare(`SELECT id FROM symbols WHERE qname = ? AND kind = 'method' ORDER BY id LIMIT 1`);
+  const seen = new Set([cls]);
+  let level = [cls];
+  for (let depth = 0; depth < 8 && level.length; depth++) {
+    const next: string[] = [];
+    for (const current of level) for (const row of bases.all(current) as { qname: string }[]) if (!seen.has(row.qname)) { seen.add(row.qname); next.push(row.qname); }
+    for (const base of next) { const hit = find.get(`${base}::${method}`) as { id: string } | undefined; if (hit) return hit.id; }
+    level = next;
+  }
   return null;
 }
 

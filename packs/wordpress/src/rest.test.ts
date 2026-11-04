@@ -165,6 +165,70 @@ export function load() { return apiFetch( { path: '/acme/v1/items' } ); }`,
     } finally { db.close(); }
   });
 
+  test('a namespace that is only a reassigned property is kept as a pattern route', async () => {
+    const { db } = await build({
+      'c.php': `<?php class Ctor_Namespace {
+  protected $namespace;
+  public function __construct() { $this->namespace = 'acme/v1'; }
+  public function register_routes() { register_rest_route( $this->namespace, '/items', [ 'callback' => [ $this, 'get' ] ] ); }
+  public function get() {}
+}`,
+      'c.js': `import apiFetch from '@wordpress/api-fetch';
+export function load() { return apiFetch( { path: '/acme/v1/items' } ); }`,
+    });
+    try {
+      expect(routes(db).map((r) => r.name)).toEqual(['/*/items']);
+      expect(shortestPath(db, lookup(db, 'load')!, lookup(db, 'Ctor_Namespace::get')!)).toBeTruthy();
+    } finally { db.close(); }
+  });
+
+  test('an unknown suffix may be empty when a pattern route matches a request', async () => {
+    const { db } = await build({
+      'c.php': `<?php class Suffix_Routes {
+  protected $suffix = '';
+  public function __construct( $s ) { $this->suffix = $s; }
+  public function register_routes() { register_rest_route( 'acme/v1', '/items' . $this->suffix, [ 'callback' => [ $this, 'get' ] ] ); }
+  public function get() {}
+}`,
+      'c.js': `import apiFetch from '@wordpress/api-fetch';
+export function load() { return apiFetch( { path: '/acme/v1/items' } ); }`,
+    });
+    try {
+      expect(routes(db).map((r) => r.name)).toEqual(['/acme/v1/items*']);
+      expect(shortestPath(db, lookup(db, 'load')!, lookup(db, 'Suffix_Routes::get')!)).toBeTruthy();
+    } finally { db.close(); }
+  });
+
+  test('a [$this, method] callback inherited from a base controller resolves to the base', async () => {
+    const { db } = await build({
+      'base.php': `<?php abstract class Base_Rest { public function get_items() {} }`,
+      'other.php': `<?php class Other_Rest { public function get_items() {} }`,
+      'child.php': `<?php class Child_Rest extends Base_Rest {
+  public function register_routes() { register_rest_route( 'acme/v1', '/inherited', [ 'callback' => [ $this, 'get_items' ] ] ); }
+}`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/inherited')).toEqual(['Base_Rest::get_items']);
+    } finally { db.close(); }
+  });
+
+  test('a [Foo::class, method] callback resolves through the namespace', async () => {
+    const { db } = await build({
+      'c.php': `<?php
+namespace Acme;
+class Items { public static function get() {} }
+class Other { public static function get() {} }
+function reg() {
+  register_rest_route( 'acme/v1', '/cls', [ 'callback' => [ Items::class, 'get' ] ] );
+  add_shortcode( 'acme_items', [ Items::class, 'get' ] );
+}`,
+    });
+    try {
+      expect(dispatched(db, 'rest_route', '/acme/v1/cls')).toEqual(['Acme\\Items::get']);
+      expect(dispatched(db, 'shortcode', 'acme_items')).toEqual(['Acme\\Items::get']);
+    } finally { db.close(); }
+  });
+
   test('a route registered from a closure inside a class resolves $this to that class', async () => {
     const { db } = await build({
       'k.php': `<?php class Closure_Routes {

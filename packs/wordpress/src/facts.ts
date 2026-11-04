@@ -29,7 +29,7 @@ function objectArg(arg: Literal | undefined): Record<string, unknown> {
  */
 function callable(arg: Literal | undefined): Literal | undefined {
   if (arg?.kind !== 'array' || !Array.isArray(arg.value) || arg.value.length !== 2) return arg;
-  const parts = arg.value.map((part: unknown) => typeof part === 'string' ? part : (part as Literal)?.kind === 'string' || (part as Literal)?.kind === 'expr' ? String((part as Literal).value) : null);
+  const parts = arg.value.map((part: unknown) => typeof part === 'string' ? part : (part as Literal)?.kind === 'string' || (part as Literal)?.kind === 'expr' ? String((part as Literal & { class?: string }).class ?? (part as Literal).value) : null);
   return parts.every((part) => part !== null) ? { kind: 'array', value: parts } : arg;
 }
 
@@ -72,7 +72,7 @@ function routePart(arg: Literal | undefined): { text: string; pattern: boolean; 
   const pieces = Array.isArray(arg?.concat) ? arg.concat.map((part) => literal(part) ?? '*')
     : arg?.kind === 'pattern' ? (arg as { segments?: string[]; prefix?: string }).segments ?? [String((arg as { prefix?: string }).prefix ?? ''), '*'] : null;
   const text = pieces?.join('').replace(/\*+/g, '*');
-  return text && text !== '*' ? { text, pattern: true, confidence: 1 } : null;
+  return text ? { text, pattern: true, confidence: 1 } : null;
 }
 
 /**
@@ -88,7 +88,7 @@ function routeOptions(arg: Literal | undefined): Literal[] {
 /** `/acme/v1/items/(?P<id>\d+)` or a `*` pattern route, as a matcher for request paths. */
 function routeMatcher(route: { path: string; pattern: boolean }): RegExp | null {
   if (!route.pattern) return null;
-  return new RegExp('^' + route.path.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$');
+  return new RegExp('^' + route.path.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
 }
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
@@ -130,7 +130,9 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       // One route, one entity: the namespace and path joined, with every
       // callback and permission callback of every option set linked to it.
       const namespace=routePart(call.args[0]), route=routePart(call.args[1]);
-      if(namespace && route){
+      // A pattern needs something literal to match on: `/*/*` names nothing.
+      const known=!!namespace && !!route && /[^/*]/.test(namespace.text+route.text);
+      if(namespace && route && known){
         const path=`/${namespace.text.replace(/^\/+|\/+$/g,'')}/${route.text.replace(/^\/+/, '')}`;
         const pattern=namespace.pattern||route.pattern;
         const confidence=Math.min(namespace.confidence,route.confidence)*(pattern?0.7:1);

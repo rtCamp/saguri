@@ -1198,19 +1198,19 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
       if (inner.type === 'array_creation_expression') {
         // `[$this, 'method']` — the common WordPress callback shape.
         const parts = inner.namedChildren
-          .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? (el.namedChildren[0] ?? el).text)
+          .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? classReference(el.namedChildren[0] ?? el, ctx) ?? (el.namedChildren[0] ?? el).text)
           .filter((v): v is string => typeof v === 'string');
         const properties: Record<string, unknown> = {};
         for (const element of inner.namedChildren) {
           if (element.namedChildren.length < 2) continue;
           const key = stringLiteral(element.namedChildren[0]!);
           const value = element.namedChildren.at(-1)!;
-          if (key !== null) properties[key] = argumentLiteral(value);
+          if (key !== null) properties[key] = argumentLiteral(value, ctx);
         }
         // A list of arrays (several option sets in one call) keeps each
         // element's structure; `value` alone flattens them to source text.
         const positional = inner.namedChildren.filter((el) => el.namedChildren.length === 1).map((el) => el.namedChildren[0]!);
-        const items = positional.some((el) => el.type === 'array_creation_expression') ? { items: positional.map((el) => argumentLiteral(el)) } : {};
+        const items = positional.some((el) => el.type === 'array_creation_expression') ? { items: positional.map((el) => argumentLiteral(el, ctx)) } : {};
         return { kind: 'array', value: parts, ...(Object.keys(properties).length ? {properties} : {}), ...items };
       }
       if (ANONYMOUS_CALLABLE.includes(inner.type as typeof ANONYMOUS_CALLABLE[number])) {
@@ -1389,7 +1389,20 @@ function signatureOf(node: Node, input: ExtractInput, name: string): { signature
   return { signature: text };
 }
 
-function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
+/**
+ * `Foo::class` as the class it names, resolved through the namespace and
+ * imports, so a `[ Foo::class, 'method' ]` callback names its class in full.
+ * `self::class` and `static::class` stay relative for the resolver.
+ */
+function classReference(node: Node, ctx: Context): string | null {
+  if (node.type !== 'class_constant_access_expression') return null;
+  const [scope, name] = node.namedChildren;
+  if (!scope || name?.text.toLowerCase() !== 'class') return null;
+  if (scope.type === 'relative_scope' || RELATIVE_SCOPES.includes(scope.text.toLowerCase())) return null;
+  return scope.type === 'name' || scope.type === 'qualified_name' ? className(scope.text, ctx) : null;
+}
+
+function argumentLiteral(node: Node, ctx: Context, depth = 0): Record<string, unknown> {
   const value = stringLiteral(node);
   if (value !== null) return {kind:'string',value};
   if (node.type === 'integer') return {kind:'int',value:Number(node.text)};
@@ -1399,10 +1412,11 @@ function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
     const values: unknown[] = [];
     for (const item of node.namedChildren) {
       const last=item.namedChildren.at(-1)??item;
-      if(item.namedChildren.length>1){const key=stringLiteral(item.namedChildren[0]!);if(key!==null)properties[key]=argumentLiteral(last,depth+1);}
-      else values.push(argumentLiteral(last,depth+1));
+      if(item.namedChildren.length>1){const key=stringLiteral(item.namedChildren[0]!);if(key!==null)properties[key]=argumentLiteral(last,ctx,depth+1);}
+      else values.push(argumentLiteral(last,ctx,depth+1));
     }
     return {kind:'array',value:values,properties};
   }
-  return {kind:'expr',value:node.text.slice(0,512)};
+  const cls = classReference(node, ctx);
+  return {kind:'expr',value:node.text.slice(0,512),...(cls ? {class:cls} : {})};
 }
