@@ -233,7 +233,7 @@ saguri groups code in two ways. **Flow families** gather code paths that do the 
 6. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `media import · dam asset · attachment meta`. They are tags, not summaries.
 7. **Canonical IDs.** Hash sorted membership, kind and flow identity. Body-only edits retain IDs; membership changes may change IDs. IDs do not depend on prior indexes.
 
-`sgr flow` lists stored flows, and `sgr flow --symbol <entry>` shows the steps of the flows starting at one entry point. The CLI has no command that lists families or communities directly; `sgr consumer export --version 2 --consumer <name> --kind family` (or `--kind community`) exports them with their members and quality diagnostics.
+`sgr flow` lists stored flows, and `sgr flow --symbol <entry> --compact` (or `--json`) shows the steps of the flows starting at one entry point, with depth and confidence; the plain-text output prints only the flow IDs. There is no `--families` option. `sgr consumer export --version 2 --consumer <name> --kind family` (or `--kind community`) exports families or communities with their members and quality diagnostics. `sgr flow --export` is an alias for the legacy cluster export, which acknowledges on emission; prefer version 2.
 
 ## Language and framework packs
 
@@ -264,7 +264,7 @@ Agents use saguri through the CLI: every command answers compact text, or JSON w
 | `impact <symbol>` | Blast radius of a change, ranked by distance and confidence |
 | `hook <name>` | Every handler and fire site of a WordPress hook or Frappe doc_event, in priority order |
 | `entity <name>` | Post type, DocType, REST route, block, shortcode or whitelisted method, with its defining code and consumers |
-| `flow [--symbol <entry>]` | Stored execution flows, or the steps of one entry point's flows. Families and communities are exported with `consumer export --version 2 --kind family\|community` |
+| `flow [--symbol <entry>]` | Stored execution flows, or the steps of one entry point's flows (steps need `--compact` or `--json`). Families and communities are exported with `consumer export --version 2 --kind family\|community` |
 | `show <id>` | One symbol: signature, doc, body slice and line range |
 | `status` | Freshness, parse errors, blind-spot tiers, tool-use rate |
 
