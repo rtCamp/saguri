@@ -154,12 +154,16 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   const found = discoverIndexInputs(root, registry, provenanceRules);
 
   const discoverySeconds=(performance.now()-discoverStarted)/1000;
-  const previous = new Map(
-    db.db
-      .query<{ path: string; content_hash: string }, []>('SELECT path, content_hash FROM files')
-      .all()
-      .map((r) => [r.path, r.content_hash] as const),
-  );
+  const stored = db.db
+    .query<{ path: string; content_hash: string; lang: string | null; provenance: string }, []>('SELECT path, content_hash, lang, provenance FROM files')
+    .all();
+  const previous = new Map(stored.map((r) => [r.path, r.content_hash] as const));
+  // An opt-in rule can move an unchanged file between source and auxiliary
+  // (`build/hooks.py`): its hash still matches, but what was recorded for it
+  // does not. Source rows carry a language unless recorded as generated;
+  // auxiliary rows never do.
+  const recordedAsAuxiliary = new Set(stored.filter((r) => r.lang === null && r.provenance !== 'generated').map((r) => r.path));
+  const recordedAsSource = new Set(stored.filter((r) => r.lang !== null).map((r) => r.path));
 
   // An unchanged file skipped by content hash keeps whatever the *previous*
   // build's extractors produced. Upgrade saguri and every file in the repository
@@ -180,7 +184,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
 
   const failedBefore = new Set<string>((JSON.parse(db.getMeta('verification') ?? '{}').failed ?? []).map((failure:{path:string}) => failure.path));
   const unchangedPaths=new Set<string>();const ownershipTransitions=new Set<string>();const dirtySources=new Map<string,{source:string;hash:string}>();
-  const dirtyPaths=found.paths.filter((path)=>{if(full||!previous.has(path)||failedBefore.has(path))return true;try{if (ownershipChanged) { const old = db.db.prepare('SELECT provenance,lang FROM files WHERE path=?').get(path) as {provenance:string;lang:string|null}; if ((old.provenance === 'generated') !== (classify(path) === 'generated')) { ownershipTransitions.add(path); return true; } } const source=readFileSync(join(root,path),'utf8'),hash=fileContentHash(source);if(previous.get(path)===hash){unchangedPaths.add(path);return false;}if(dirtySources.size<64&&source.length<2_000_000)dirtySources.set(path,{source,hash});return true;}catch{return true;}});
+  const dirtyPaths=found.paths.filter((path)=>{if(full||!previous.has(path)||failedBefore.has(path))return true;if(recordedAsAuxiliary.has(path)){ownershipTransitions.add(path);return true;}try{if (ownershipChanged) { const old = db.db.prepare('SELECT provenance,lang FROM files WHERE path=?').get(path) as {provenance:string;lang:string|null}; if ((old.provenance === 'generated') !== (classify(path) === 'generated')) { ownershipTransitions.add(path); return true; } } const source=readFileSync(join(root,path),'utf8'),hash=fileContentHash(source);if(previous.get(path)===hash){unchangedPaths.add(path);return false;}if(dirtySources.size<64&&source.length<2_000_000)dirtySources.set(path,{source,hash});return true;}catch{return true;}});
   const dirtyCount=dirtyPaths.length;
   const sourcePaths=dirtyPaths.filter((path)=>classify(path)!=='generated'&&!/\.min\.[a-z]+$|[.-](bundle|packed|compiled)\.[a-z]+$/i.test(path));
   const languageIds=[...new Set(sourcePaths.map((path)=>registry.languageForPath(path)?.id).filter((id):id is string=>!!id))];
@@ -442,7 +446,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       try {
         const source = readFileSync(join(root, path), 'utf8');
         const hash = fileContentHash(source);
-        if (!full && previous.get(path) === hash) continue;
+        if (!full && !recordedAsSource.has(path) && previous.get(path) === hash) continue;
         const stat = statFile(root, path);
         writer.writeAuxiliary({
           path,

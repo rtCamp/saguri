@@ -31,10 +31,16 @@ export function unchangedIndex(db: GraphDb, registry: Registry, stamp: ReturnTyp
   const found = discoverIndexInputs(db.info.root, registry, effectiveProvenanceRules(db.info.root, registry, provenanceRules));
   if (found.truncated) return null;
   if (db.getMeta('skipped_signature') !== found.skippedSignature) return null;
-  const previous = db.db.prepare('SELECT path, content_hash FROM files').all() as { path: string; content_hash: string }[];
+  const previous = db.db.prepare('SELECT path, content_hash, lang, provenance FROM files').all() as { path: string; content_hash: string; lang: string | null; provenance: string }[];
   const hashes = new Map(previous.map((row) => [row.path, row.content_hash]));
   const present = new Set([...found.paths, ...found.auxiliary]);
   if (present.size !== hashes.size) return null;
+  // An unchanged file can still change role: source rows carry a language
+  // unless recorded as generated, auxiliary rows never do.
+  const auxiliary = new Set(found.auxiliary);
+  for (const row of previous) {
+    if (auxiliary.has(row.path) ? row.lang !== null : row.lang === null && row.provenance !== 'generated') return null;
+  }
   for (const path of present) {
     try { if (hashes.get(path) !== fileContentHash(readFileSync(join(db.info.root, path), 'utf8'))) return null; }
     catch { return null; }

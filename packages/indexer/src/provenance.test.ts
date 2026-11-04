@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { GraphDb } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
 import { index, effectiveProvenanceRules, provenanceClassifier } from './index.ts';
-import { indexingClassifier, provenanceRulesSignature } from './provenance.ts';
+import { indexingClassifier, legacyProvenanceRulesSignature, provenanceRulesSignature } from './provenance.ts';
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
 function fixture(){const root=mkdtempSync(join(tmpdir(),'sgr-ownership-'));roots.push(root);return root;}
@@ -85,5 +85,23 @@ test('an index classified before tests had a provenance is reclassified without 
     assert.equal(report.parsed,0);assert.deepEqual(report.changedPaths,['tests/UtilTest.php']);
     assert.equal((db.db.prepare('SELECT provenance FROM files WHERE path=?').get('tests/UtilTest.php') as {provenance:string}).provenance,'test');
     assert.equal((db.db.prepare('SELECT provenance FROM files WHERE path=?').get('inc/Util.php') as {provenance:string}).provenance,'first_party');
+  }finally{db.close();}
+});
+test('a store stamped before `?` became literal reclassifies once, without reparsing',async()=>{
+  // Under the old matcher `x?y` meant "optional x, then y", so this rule claimed plugins/y/.
+  const root=fixture(),registry=buildRegistry(),path='plugins/y/main.php';mkdirSync(dirname(join(root,path)),{recursive:true});
+  writeFileSync(join(root,path),'<?php function y_handler() {}');
+  writeFileSync(join(root,'.saguri.json'),JSON.stringify({provenance:[{pattern:'plugins/x?y/**',provenance:'third_party'}]}));
+  const rules=effectiveProvenanceRules(root,registry);
+  assert.equal(provenanceClassifier(rules)(path),'first_party');
+  assert.notEqual(provenanceRulesSignature(rules),legacyProvenanceRulesSignature(rules));
+  const db=GraphDb.open({path:':memory:',root});
+  try {await index({root,db,registry});
+    // What the old build left behind: the old answer, stamped with the old signature.
+    db.db.run("UPDATE files SET provenance='third_party' WHERE path=?",[path]);db.setMeta('provenance_signature',legacyProvenanceRulesSignature(rules));
+    const report=await index({root,db,registry});assert.equal(report.parsed,0);assert.deepEqual(report.changedPaths,[path]);
+    assert.equal((db.db.prepare('SELECT provenance FROM files WHERE path=?').get(path) as {provenance:string}).provenance,'first_party');
+    assert.equal(db.getMeta('provenance_signature'),provenanceRulesSignature(rules));
+    assert.deepEqual((await index({root,db,registry})).changedPaths,[]);
   }finally{db.close();}
 });
