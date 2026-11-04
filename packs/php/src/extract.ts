@@ -807,14 +807,6 @@ function recordGlobalWrite(left: Node, ctx: Context, typed = false): void {
   if (readsGlobal(ctx, left.text)) record(left.text);
 }
 
-/**
- * Whether `$name`, written here, is the global of that name.
- *
- * At file or namespace level every variable is; inside a function only one it
- * declares `global`. The search stops at the nearest function: a closure or a
- * nested function does not inherit its parent's `global` declarations, so its
- * `$db` parameter is a local whatever the enclosing function said.
- */
 /** What a `foreach` header can write: its value, or its key and value. */
 const FOREACH_TARGETS = ['variable_name', 'pair', 'by_ref', 'list_literal', 'array_creation_expression', 'subscript_expression'];
 
@@ -857,6 +849,14 @@ function atGlobalLevel(ctx: Context): boolean {
   return scope?.kind === 'file' || scope?.kind === 'namespace';
 }
 
+/**
+ * Whether `$name`, written here, is the global of that name.
+ *
+ * At file or namespace level every variable is; inside a function only one it
+ * declares `global`. The search stops at the nearest function: a closure or a
+ * nested function does not inherit its parent's `global` declarations, so its
+ * `$db` parameter is a local whatever the enclosing function said.
+ */
 function readsGlobal(ctx: Context, name: string): boolean {
   let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
   while (scope) {
