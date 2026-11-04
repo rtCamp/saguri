@@ -40,7 +40,7 @@ npm run sgr -- path syncInvoice sync_invoice --repo demos/frappe
 - `impact <symbol>`: reverse execution reachability.
 - `hook <name>`: firing sites and listeners.
 - `entity [--name value] [--kind value]`: framework and config facts.
-- `flow [symbol]`: stored execution flows.
+- `flow [--symbol <entry>]`: stored execution flows; with `--symbol` and `--compact` or `--json`, the steps of that entry point's flows.
 - `consumer export --version 2 --consumer <name> [--changed]`: filtered, streamed Consumer snapshots with explicit acknowledgement.
 - `consumer ack <export-file> --consumer <name>`: acknowledge a durably processed snapshot.
 - `consumer grep <literal> [--include-data]`: bounded source literal discovery with enclosing symbols.
