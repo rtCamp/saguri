@@ -98,7 +98,9 @@ export function clusterGraph(db:GraphDb, options:FamilyOptions={}) {
   // the nearest community: by edge weight, else its lexical container, else its file.
   const neighbours=new Map<string,Map<string,number>>();
   graph.forEachEdge((_edge,attributes,a,b)=>{for(const [x,y] of [[a,b],[b,a]] as const){const map=neighbours.get(x)??new Map<string,number>();map.set(y,(map.get(y)??0)+(attributes.weight as number));neighbours.set(x,map);}});
-  const scopes=new Map(rows<{id:number;parent_id:number|null;symbol_id:string|null}>(db,'SELECT id,parent_id,symbol_id FROM scopes ORDER BY id').map((row)=>[row.id,row]));
+  // Scope trees are per file (the indexer only parents a scope within its own
+  // file), so placed first-party symbols can only reach first-party scopes.
+  const scopes=new Map(rows<{id:number;parent_id:number|null;symbol_id:string|null}>(db,"SELECT sc.id,sc.parent_id,sc.symbol_id FROM scopes sc JOIN files f ON f.id=sc.file_id WHERE f.provenance='first_party' ORDER BY sc.id").map((row)=>[row.id,row]));
   const containers=new Map<string,string>(),files=new Map<string,number>();
   for(const [id,{file,scope}] of placement){
     files.set(id,file);

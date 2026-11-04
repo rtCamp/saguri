@@ -127,3 +127,18 @@ test('connected singletons join the neighbouring community with the strongest ed
   // c's group weighs 1.5, a's 1 and b's 2; y's tie goes to the smaller group key.
   assert.deepEqual(folded,[['a','a2','y'],['b','b2','x'],['c','c2']]);
 });
+
+test('third-party scopes do not change singleton folding',()=>{
+  let baseline:unknown[]=[];
+  communityFixture(false,(db)=>{clusterGraph(db);baseline=db.db.prepare('SELECT * FROM clusters ORDER BY id').all();});
+  communityFixture(false,(db)=>{
+    // A vendor scope tree, one scope owned by the vendor symbol w, nested under
+    // the vendor file scope. None of it is reachable from first-party symbols.
+    db.db.run("INSERT INTO scopes(id,file_id,parent_id,kind,line_start,line_end,off_start,off_end,symbol_id) VALUES(41,4,40,'class',1,1,0,0,'w')");
+    db.db.run("INSERT INTO scopes(id,file_id,parent_id,kind,line_start,line_end,off_start,off_end) VALUES(42,4,41,'function',1,1,0,0)");
+    db.db.run("UPDATE scopes SET symbol_id='w' WHERE id=40");
+    clusterGraph(db);
+    assert.deepEqual(communities(db),[['c','f','g','h','m1','m2','p','v'],['k','k1','u'],['z']]);
+    assert.deepEqual(db.db.prepare('SELECT * FROM clusters ORDER BY id').all(),baseline);
+  });
+});
