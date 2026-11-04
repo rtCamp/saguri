@@ -296,6 +296,9 @@ export function resolve(options: ResolveOptions): ResolveReport {
     progress('edges');
     buildEdges(raw);
 
+    progress('constructors');
+    buildInitializerEdges(raw);
+
     progress('override dispatch');
     buildOverrideEdges(raw);
 
@@ -374,6 +377,34 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: R
     raw.exec(`WITH RECURSIVE affected(id) AS (
       SELECT file_id FROM _lookup_files UNION SELECT d.file_id FROM deps d JOIN affected a ON d.depends_on=a.id
     ) INSERT OR IGNORE INTO _target_files SELECT id FROM affected`);
+    // A class whose declaration changed may now descend from different
+    // classes. Calls on the current object in those classes, and in their
+    // ancestors, dispatch into it -- and nothing there depends on this file yet.
+    // The new parent is known only by name until this batch resolves it; above
+    // it, the hierarchy is the one already resolved. The old parents' callers
+    // depend on this file through the edges they had, and relink that way.
+    raw.exec(`
+      WITH RECURSIVE up(sym, depth) AS (
+        SELECT DISTINCT s.id, 1
+          FROM refs r
+          JOIN _target_files t ON t.file_id = r.file_id
+          JOIN scopes sc       ON sc.id = r.scope_id
+          JOIN symbols owner   ON owner.id = sc.symbol_id
+          JOIN _changed_names n ON n.name = owner.name AND n.qname = owner.qname
+          JOIN symbols s       ON s.name = r.name AND s.kind IN ('class', 'interface', 'trait')
+                              AND (json_extract(r.meta, '$.qualified') IS NULL
+                                   OR s.qname = json_extract(r.meta, '$.qualified'))
+         WHERE r.role IN ('extends', 'implements')
+        UNION
+        SELECT p.resolved_symbol, u.depth + 1
+          FROM up u
+          JOIN scopes sc ON sc.symbol_id = u.sym
+          JOIN refs p    ON p.scope_id = sc.id AND p.role IN ('extends', 'implements')
+                        AND p.resolved_symbol IS NOT NULL
+         WHERE u.depth < ${MAX_CHAIN_DEPTH}
+      )
+      INSERT OR IGNORE INTO _target_files SELECT DISTINCT s.file_id FROM up JOIN symbols s ON s.id = up.sym
+    `);
   } else {
     raw.exec(`INSERT INTO _target_files (file_id) SELECT id FROM files`);
   }
@@ -2062,6 +2093,68 @@ function buildEdges(raw: Raw): void {
 }
 
 /**
+ * Constructing a class runs its constructor.
+ *
+ * `new ExampleController()` produced a `constructs` edge to the class and
+ * nothing else, so every trace stopped at the class node: the constructor it
+ * runs -- often inherited, an abstract base's `__construct` that registers the
+ * subclass -- was never reached. Each construction also gets a `calls` edge to
+ * the constructor the class declares, or else the nearest one an ancestor
+ * declares, at the construction's own confidence: running it is what
+ * constructing means. The packs mark constructors as `initializer` in symbol
+ * meta; a construction resolved to a class (`new X`, or calling the class
+ * itself where the language constructs that way) is what reaches one. Only
+ * hierarchy links resolved at 0.5 or above are followed.
+ */
+function buildInitializerEdges(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _built`);
+  raw.exec(`
+    CREATE TEMP TABLE _built AS
+    SELECT DISTINCT r.resolved_symbol AS type_id
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN _sym k ON k.id = r.resolved_symbol AND k.klass = 'type'
+     WHERE r.role IN ('new', 'call')
+  `);
+  raw.exec(`DROP TABLE IF EXISTS _init`);
+  raw.exec(`
+    CREATE TEMP TABLE _init AS
+    SELECT type_id, init FROM (
+      SELECT c.child AS type_id, m.id AS init,
+             ROW_NUMBER() OVER (PARTITION BY c.child ORDER BY c.depth, m.id) AS rn
+        FROM (
+          SELECT type_id AS child, type_id AS ancestor, 0 AS depth FROM _built
+           UNION ALL
+          SELECT a.child, a.ancestor, a.depth
+            FROM _ancestors a JOIN _built b ON b.type_id = a.child
+           WHERE a.weakest >= 0.5
+        ) c
+        JOIN scopes sc ON sc.symbol_id = c.ancestor
+        JOIN _sym m    ON m.scope_id = sc.id AND m.klass IN ('method', 'function')
+                      AND json_extract(m.meta, '$.initializer') = 1
+    ) WHERE rn = 1
+  `);
+  raw.exec(`CREATE UNIQUE INDEX _init_type ON _init(type_id)`);
+  raw.exec(`
+    INSERT INTO edges (src, dst, type, confidence, weight, meta)
+    SELECT o.symbol_id AS src, i.init AS dst, 'calls', MAX(r.confidence), COUNT(*) AS weight,
+           json_object('call_sites', json_group_array(
+             json_object('path', f.path, 'line', r.line, 'col', r.col, 'off', r.off)
+           )) AS meta
+      FROM refs r
+      JOIN _target_files t ON r.file_id = t.file_id
+      JOIN files f         ON f.id = r.file_id
+      JOIN _init i         ON i.type_id = r.resolved_symbol
+      JOIN _scope_owner o  ON o.scope_id = r.scope_id
+     WHERE r.role IN ('new', 'call') AND o.symbol_id != i.init
+     GROUP BY o.symbol_id, i.init
+    ON CONFLICT(src, dst, type) DO UPDATE SET
+      confidence = MAX(edges.confidence, excluded.confidence),
+      weight = edges.weight + excluded.weight
+  `);
+}
+
+/**
  * A call on the object's own runtime class, to the overrides it may land in.
  *
  * `$this->register_routes()` in an abstract controller's constructor is written
@@ -2084,6 +2177,9 @@ function buildEdges(raw: Raw): void {
  * its subclasses implement), these are the only edges the call gets that name
  * a real target.
  *
+ * A call bound to a private method is left alone: a subclass method of the
+ * same name is a different method, and the call never reaches it.
+ *
  * A stronger edge between the same two symbols wins and is left as it is. A
  * weaker one -- a name-rung guess that happened to pick one of the overrides --
  * is raised to this tier and marked, since the hierarchy now vouches for it.
@@ -2104,8 +2200,11 @@ function buildOverrideEdges(raw: Raw): void {
       JOIN scopes msc      ON msc.symbol_id = a.child
       JOIN _sym m          ON m.scope_id = msc.id AND m.name = r.name AND m.klass IN ('method', 'function')
       JOIN _scope_owner o  ON o.scope_id = r.scope_id
+      LEFT JOIN _sym bound ON bound.id = r.resolved_symbol
      WHERE r.role = 'call'
        AND o.symbol_id != m.id
+       -- A private method is never overridden: the call stays where it is.
+       AND json_extract(bound.meta, '$.visibility') IS NOT 'private'
      GROUP BY o.symbol_id, m.id
     ON CONFLICT(src, dst, type) DO UPDATE SET
       confidence = excluded.confidence,
@@ -2135,6 +2234,20 @@ function buildOverrideEdges(raw: Raw): void {
  * something too, but it does not make this file depend on another one.
  */
 function buildDeps(raw: Raw): void {
+  // Edges no single reference resolved to: an override a call dispatches to, a
+  // constructor a construction runs. The caller depends on the file declaring
+  // the target all the same -- moving that class to another parent must relink
+  // the caller that dispatched into it.
+  raw.exec(`
+    INSERT OR IGNORE INTO deps (file_id, depends_on)
+    SELECT DISTINCT a.file_id, b.file_id
+      FROM symbols a
+      JOIN _target_files t ON t.file_id = a.file_id
+      JOIN edges e         ON e.src = a.id AND e.type = 'calls'
+      JOIN symbols b       ON b.id = e.dst
+     WHERE b.file_id != a.file_id
+  `);
+
   raw.exec(`
     INSERT OR IGNORE INTO deps (file_id, depends_on)
     SELECT DISTINCT r.file_id, s.file_id
@@ -2193,7 +2306,7 @@ function dropTemp(raw: Raw): void {
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
     '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names',
-    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain',
+    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_built', '_init',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

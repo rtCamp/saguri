@@ -621,3 +621,79 @@ class Example extends Base implements Shape, Sub\\Marker, Lib\\Thing, \\Countabl
     expect(r.refs.find((x) => x.name === 'ftp_base')?.qualified).toBeUndefined();
   });
 });
+
+describe('loader lists, as PHP reads them', () => {
+  const news = (r: ExtractResult) => r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
+
+  test('a keyed registry lists its values', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ 'mailer' => Mailer::class, 'cache' => Cache::class, ...self::MORE ];
+  public function load() { foreach ( self::MODULES as $slug => $c ) { new $c(); } }
+}`);
+    expect(news(r)).toEqual([['Mailer', null], ['Cache', null]]);
+  });
+
+  test('entries resolve against the namespace and its imports', () => {
+    const r = run(`<?php
+namespace App;
+use Vendor\\Imported;
+class L {
+  const MODULES = [ Local::class, Modules\\Nested::class, Imported::class, \\Root\\Abs::class ];
+  public function load() { foreach ( self::MODULES as $c ) { new $c(); $c::boot(); } }
+}`);
+    expect(news(r)).toEqual([
+      ['Local', 'App\\Local'],
+      ['Nested', 'App\\Modules\\Nested'],
+      ['Imported', null],
+      ['Abs', 'Root\\Abs'],
+    ]);
+    expect(r.refs.filter((x) => x.name === 'boot').map((x) => x.receiver)).toEqual([
+      '\\App\\Local', '\\App\\Modules\\Nested', 'Imported', '\\Root\\Abs',
+    ]);
+  });
+
+  test('a closure parameter or a nested loop rebinding the variable is not the listed class', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load( $unknown ) {
+    foreach ( self::MODULES as $c ) {
+      $make = function ( $c ) { return new $c(); };
+      $other = function () { return new $c(); };
+      foreach ( $unknown as $c ) { new $c(); }
+      foreach ( $unknown as $c => $v ) { new $c(); }
+    }
+  }
+}`);
+    expect(news(r)).toEqual([]);
+  });
+
+  test('a closure that captures the variable, or an arrow function, still sees the class', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load() {
+    foreach ( self::MODULES as $c ) {
+      $make = function () use ( $c ) { return new $c(); };
+      $arrow = fn() => new $c();
+      $param = fn( $c ) => new $c();
+    }
+  }
+}`);
+    expect(news(r)).toEqual([['A', null], ['A', null]]);
+  });
+});
+
+describe('method facts the hierarchy needs', () => {
+  test('a constructor and a private method say so', () => {
+    const r = run(`<?php class K {
+  public function __construct() {}
+  private function hidden() {}
+  private static function shared() {}
+  protected function open() {}
+}`);
+    expect(sym(r, 'K::__construct')?.meta?.initializer).toBe(true);
+    expect(sym(r, 'K::hidden')?.meta?.visibility).toBe('private');
+    expect(sym(r, 'K::shared')?.meta?.visibility).toBe('private');
+    expect(sym(r, 'K::open')?.meta?.visibility).toBeUndefined();
+    expect(sym(r, 'K::open')?.meta?.initializer).toBeUndefined();
+  });
+});

@@ -220,7 +220,8 @@ function visitFunction(node: Node, ctx: Context, input: ExtractInput): void {
     name, qname,
     opensScopeLocalId: opened, ...pos,
     ...docstringOf(node), ...signatureOf(node, input), ...inlineOf(node, input),
-    meta: arityOf(node, isMethod),
+    // `__init__` runs whenever the class, or a subclass declaring none, is called.
+    meta: { ...arityOf(node, isMethod), ...(isMethod && name === '__init__' ? { initializer: true } : {}) },
   });
 
   pushReturnTypeRef(node, ctx);

@@ -328,6 +328,21 @@ function visitTraitUse(node: Node, ctx: Context): void {
 }
 
 /**
+ * The fully qualified class a class name means, when the file alone says so.
+ *
+ * Fully qualified (`\Foo\Bar`) as written; otherwise, inside a namespace and
+ * not starting with an imported name, relative to that namespace. Null when an
+ * import answers it, or outside any namespace, where the resolver decides.
+ */
+function qualifiedClassName(ctx: Context, text: string): string | null {
+  if (text.startsWith('\\')) return normaliseQualified(text);
+  if (!ctx.namespace || text.startsWith('namespace\\')) return null;
+  const head = text.split('\\')[0]!;
+  const imported = ctx.bindings.some((b) => b.kind === 'use' && b.localName === head);
+  return imported ? null : qualify(ctx.namespace, text);
+}
+
+/**
  * A class named as a parent, an interface, or a trait.
  *
  * PHP resolves a class name it was not told to import against the current
@@ -343,13 +358,7 @@ function visitTraitUse(node: Node, ctx: Context): void {
 function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): void {
   const pos = positionOf(node);
   const text = node.text;
-  const head = text.split('\\')[0]!;
-  const imported = ctx.bindings.some((b) => b.kind === 'use' && b.localName === head);
-  const qualified = text.startsWith('\\')
-    ? normaliseQualified(text)
-    : ctx.namespace && !imported && !text.startsWith('namespace\\')
-      ? qualify(ctx.namespace, text)
-      : null;
+  const qualified = qualifiedClassName(ctx, text);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: text.split('\\').pop()!,
@@ -422,6 +431,13 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   const outer = ctx.scope;
   const returnType = returnTypeNode(node);
   const opened = ctx.openScope('function', name, node);
+  // What the hierarchy needs to know about a method: a constructor runs when its
+  // class (or a subclass without one) is constructed, and a private method is
+  // never overridden, so a call to it cannot dispatch anywhere else.
+  const constructor = isMethod && name.toLowerCase() === '__construct';
+  const isPrivate = isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'private');
+  const facts = { ...(constructor ? { initializer: true } : {}), ...(isPrivate ? { visibility: 'private' } : {}) };
+  const arity = arityOf(node).meta;
   ctx.addSymbol({
     scopeLocalId: outer,
     kind: CALLABLE[node.type] ?? 'function',
@@ -432,7 +448,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input, name),
     ...inlineOf(node, input),
-    ...arityOf(node),
+    ...(arity || constructor || isPrivate ? { meta: { ...(arity ?? {}), ...facts } } : {}),
   });
 
   // Declared return type, inside the function scope so it attributes here.
@@ -441,7 +457,11 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   else pushDocReturnTypeRef(ctx, doc, node);
   bindParameters(node, ctx, doc);
   bindDocVariables(ctx, doc);
+  // A named function has its own variables: nothing a loop outside bound.
+  const loops = ctx.loopClasses;
+  ctx.loopClasses = new Map();
   visitChildren(node, ctx, input);
+  ctx.loopClasses = loops;
   ctx.closeScope();
 }
 
@@ -488,8 +508,36 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
     meta: { anonymous: true, ...(arityOf(node).meta ?? {}) },
   });
   bindParameters(node, ctx);
+  const loops = ctx.loopClasses;
+  ctx.loopClasses = closureLoopClasses(node, loops);
   visitChildren(node, ctx, input);
+  ctx.loopClasses = loops;
   ctx.closeScope();
+}
+
+/**
+ * The loop variables a closure still sees. An arrow function captures the
+ * enclosing variables by value; a `function () use ( $c )` only the ones it
+ * names. A parameter of the same name shadows either way.
+ */
+function closureLoopClasses(
+  node: Node,
+  outer: Context['loopClasses'],
+): Context['loopClasses'] {
+  if (outer.size === 0) return outer;
+  const params = new Set(
+    (field(node, 'parameters')?.namedChildren ?? [])
+      .map((param) => field(param, 'name')?.text)
+      .filter((name): name is string => !!name),
+  );
+  const captured = node.type === 'arrow_function'
+    ? null
+    : new Set(
+      (node.namedChildren.find((c) => c.type === 'anonymous_function_use_clause')?.namedChildren ?? [])
+        .map((c) => (c.type === 'by_ref' ? c.namedChildren[0] : c)?.text)
+        .filter((name): name is string => !!name),
+    );
+  return new Map([...outer].filter(([name]) => !params.has(name) && (captured === null || captured.has(name))));
 }
 
 /**
@@ -1015,10 +1063,11 @@ function visitMethodCall(node: Node, ctx: Context): void {
     // differing return types then leave the local untyped, as they should.
     const meta = callMeta(node, ctx, { classList: listed.source });
     for (const target of listed.classes) {
+      const qualified = qualifiedClassName(ctx, target.text);
       ctx.addRef({
         scopeLocalId: ctx.scope,
         name: nameNode.text,
-        receiver: target.text,
+        receiver: qualified ? `\\${qualified}` : target.text,
         role: 'call',
         line: pos.lineStart,
         col: pos.colStart,
@@ -1058,16 +1107,16 @@ function visitObjectCreation(node: Node, ctx: Context): void {
     // `new $class_name()` over a list of classes constructs each of them.
     const pos = positionOf(variable);
     for (const target of listed.classes) {
-      const raw = target.text;
+      const qualified = qualifiedClassName(ctx, target.text);
       ctx.addRef({
         scopeLocalId: ctx.scope,
-        name: raw.split('\\').pop()!,
+        name: target.text.split('\\').pop()!,
         receiver: null,
         role: 'new',
         line: pos.lineStart,
         col: pos.colStart,
         off: pos.offStart,
-        ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+        ...(qualified ? { qualified } : {}),
         meta: { classList: listed.source },
       });
     }
@@ -1079,6 +1128,8 @@ function visitObjectCreation(node: Node, ctx: Context): void {
 
   const pos = positionOf(target);
   const raw = target.text;
+  // `new Own()` in `App` means `App\Own`, exactly as `extends Own` does.
+  const qualified = qualifiedClassName(ctx, raw) ?? (raw.includes('\\') ? normaliseQualified(raw) : null);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: raw.split('\\').pop()!,
@@ -1087,7 +1138,7 @@ function visitObjectCreation(node: Node, ctx: Context): void {
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+    ...(qualified ? { qualified } : {}),
   });
 }
 
@@ -1121,7 +1172,8 @@ function classNames(array: Node): Node[] {
   const names: Node[] = [];
   for (const entry of array.namedChildren) {
     if (entry.type !== 'array_element_initializer') continue;
-    const access = entry.namedChildren.length === 1 ? entry.namedChildren[0] : null;
+    // `Foo::class` or `'foo' => Foo::class`: the class is the value either way.
+    const access = entry.namedChildren.length <= 2 ? entry.namedChildren.at(-1) : null;
     if (access?.type !== 'class_constant_access_expression') continue;
     const [scope, member] = access.namedChildren;
     if (member?.text !== 'class') continue;
@@ -1159,12 +1211,16 @@ function visitForeach(node: Node, ctx: Context, input: ExtractInput): void {
     if (listed && reassigns(body, variable.text)) listed = null;
   }
 
-  if (!listed || !variable) return visitChildren(node, ctx, input);
-  const previous = ctx.loopClasses.get(variable.text);
-  ctx.loopClasses.set(variable.text, listed);
+  // Every variable this loop binds now holds what it iterates, not a class an
+  // outer loop listed: `foreach ( $unknown as $c )` inside one over MODULES.
+  const bound = (binding?.type === 'pair' ? binding.namedChildren : [binding])
+    .filter((n): n is Node => n?.type === 'variable_name')
+    .map((n) => n.text);
+  const loops = ctx.loopClasses;
+  ctx.loopClasses = new Map([...loops].filter(([name]) => !bound.includes(name)));
+  if (listed && variable) ctx.loopClasses.set(variable.text, listed);
   visitChildren(node, ctx, input);
-  if (previous) ctx.loopClasses.set(variable.text, previous);
-  else ctx.loopClasses.delete(variable.text);
+  ctx.loopClasses = loops;
 }
 
 function reassigns(node: Node, variable: string): boolean {

@@ -6,7 +6,7 @@ export interface ResolutionChanges {
   dependents: string[];
   global: boolean;
 }
-interface Shape { symbols: Record<string, { name: string; qname: string; hash: string }>; module: boolean; environment: string; }
+interface Shape { symbols: Record<string, { name: string; qname: string; hash: string; initializer?: true }>; module: boolean; environment: string; }
 
 /** Source coordinates and body hashes are not exported resolution facts. */
 export function resolutionShape(result: ExtractResult, ids: ReadonlyMap<ExtractedSymbol, string>): Shape {
@@ -48,7 +48,12 @@ export function resolutionShape(result: ExtractResult, ids: ReadonlyMap<Extracte
     const { contentHash: _bodyHash, ...meta } = symbol.meta ?? {};
     const facts = [symbol.kind, symbol.name, symbol.qname, lineage(symbol.scopeLocalId), meta,
       symbol.signature ?? null, evidence.get(id) ?? []];
-    symbols[id] = { name: symbol.name, qname: symbol.qname, hash: fileContentHash(JSON.stringify(facts)) };
+    symbols[id] = {
+      name: symbol.name, qname: symbol.qname, hash: fileContentHash(JSON.stringify(facts)),
+      // A constructor appearing or going changes what constructing this class,
+      // or any subclass declaring none, runs -- in files that never name it.
+      ...(symbol.meta?.initializer === true ? { initializer: true as const } : {}),
+    };
   }
   // Module-level imports and global type assignments can alter other files'
   // bindings even when no call currently points back to this file. Fall back to
@@ -83,6 +88,7 @@ export class Impact {
     for (const id of new Set([...Object.keys(previous?.symbols ?? {}), ...Object.keys(shape.symbols)])) {
       const before = previous?.symbols[id], after = shape.symbols[id];
       if (before?.hash === after?.hash) continue;
+      if (before?.initializer || after?.initializer) existingChanged = true;
       if (before) { existingChanged = true; this.changes.names.push({ lang, name: before.name, qname: before.qname }); }
       if (after) this.changes.names.push({ lang, name: after.name, qname: after.qname });
     }
