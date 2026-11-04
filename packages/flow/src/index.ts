@@ -3,6 +3,7 @@ import Graph from 'graphology';
 import louvain from 'graphology-communities-louvain';
 import type { GraphDb, FamilyQuality } from '@saguri/core';
 import { buildFamilies, type FamilyOptions } from './families.ts';
+import { foldSingletons } from './communities.ts';
 import { trace } from '@saguri/query';
 import type { TraceCap, TraceDiagnostics } from '../../query/src/traversal.ts';
 export type { FamilyOptions } from './families.ts';
@@ -82,7 +83,8 @@ export function clusterGraph(db:GraphDb, options:FamilyOptions={}) {
   const symbols=new Map(rows<{id:string;qname:string;content_hash:string}>(db,'SELECT id,qname,content_hash FROM symbols ORDER BY id').map((row)=>[row.id,row]));
   for(const family of buildFamilies(db,options))candidates.push({...family,key:family.flows.join(','),kind:'family',tags:[]});
   const graph=new Graph({type:'undirected',allowSelfLoops:false});
-  for(const row of rows<{id:string}>(db,"SELECT s.id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.provenance='first_party' AND s.kind NOT IN ('file','namespace') ORDER BY s.id"))graph.addNode(row.id);
+  const placement=new Map<string,{file:number;scope:number|null}>();
+  for(const row of rows<{id:string;file_id:number;scope_id:number|null}>(db,"SELECT s.id,s.file_id,s.scope_id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.provenance='first_party' AND s.kind NOT IN ('file','namespace') ORDER BY s.id")){graph.addNode(row.id);placement.set(row.id,{file:row.file_id,scope:row.scope_id});}
   for(const edge of rows<{src:string;dst:string;weight:number}>(db,"SELECT e.src,e.dst,e.confidence*COALESCE(k.weight,1) weight FROM edges e LEFT JOIN control_kinds k ON k.kind=e.type WHERE e.confidence>=0.5 ORDER BY e.src,e.dst,e.type")){
     if(edge.src===edge.dst||!graph.hasNode(edge.src)||!graph.hasNode(edge.dst))continue;
     if(graph.hasEdge(edge.src,edge.dst))graph.updateEdgeAttribute(edge.src,edge.dst,'weight',(weight:number)=>weight+edge.weight);else graph.addEdge(edge.src,edge.dst,{weight:edge.weight});
@@ -91,9 +93,22 @@ export function clusterGraph(db:GraphDb, options:FamilyOptions={}) {
   const communities=graph.order?louvain(graph,{rng,randomWalk:false}):{};
   const groups=new Map<string,string[]>();for(const node of graph.nodes().sort()){const community=String(communities[node]);const group=groups.get(community);if(group)group.push(node);else groups.set(community,[node]);}
   const communityEdges=new Map<string,[string,string][]>();for(const edge of graph.edges()){const [a,b]=graph.extremities(edge);const key=String(communities[a]);if(key===String(communities[b])){const edges=communityEdges.get(key)??[];edges.push([a,b]);communityEdges.set(key,edges);}}
+  const split:string[][]=[];for(const [key,group] of groups)split.push(...components(group,communityEdges.get(key)??[]));
+  // Uncalled symbols are isolated in the edge graph. Fold each singleton into
+  // the nearest community: by edge weight, else its lexical container, else its file.
+  const neighbours=new Map<string,Map<string,number>>();
+  graph.forEachEdge((_edge,attributes,a,b)=>{for(const [x,y] of [[a,b],[b,a]] as const){const map=neighbours.get(x)??new Map<string,number>();map.set(y,(map.get(y)??0)+(attributes.weight as number));neighbours.set(x,map);}});
+  // Scope trees are per file (the indexer only parents a scope within its own
+  // file), so placed first-party symbols can only reach first-party scopes.
+  const scopes=new Map(rows<{id:number;parent_id:number|null;symbol_id:string|null}>(db,"SELECT sc.id,sc.parent_id,sc.symbol_id FROM scopes sc JOIN files f ON f.id=sc.file_id WHERE f.provenance='first_party' ORDER BY sc.id").map((row)=>[row.id,row]));
+  const containers=new Map<string,string>(),files=new Map<string,number>();
+  for(const [id,{file,scope}] of placement){
+    files.set(id,file);
+    for(let at=scope,steps=0;at!==null&&steps<=scopes.size;steps++){const row=scopes.get(at);if(!row)break;if(row.symbol_id&&row.symbol_id!==id&&graph.hasNode(row.symbol_id)){containers.set(id,row.symbol_id);break;}at=row.parent_id;}
+  }
   // Candidate entries were never persisted or read. Exports obtain community
   // entry points from entry_points/cluster_members and families from their flows.
-  for(const [key,group] of groups){const edges=communityEdges.get(key)??[];for(const connected of components(group,edges))candidates.push({key:connected.join(','),flows:[],kind:'community',members:connected,effects:[],tags:[]});}
+  for(const members of foldSingletons(split,neighbours,containers,files))candidates.push({key:members.join(','),flows:[],kind:'community',members,effects:[],tags:[]});
   labelClusters(symbols,candidates);const memberKeys=new Map(candidates.map((cluster)=>[cluster,cluster.members.join(',')]));candidates.sort((a,b)=>a.kind.localeCompare(b.kind)||memberKeys.get(a)!.localeCompare(memberKeys.get(b)!));
   db.transaction(()=>{db.db.exec('DELETE FROM clusters');for(const cluster of candidates){
     const id=hash(`${cluster.kind}:${cluster.members.join(',')}:${cluster.key}`).slice(0,16);
