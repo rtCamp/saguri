@@ -277,6 +277,20 @@ class Ctl { function f() { register_rest_route( $this->namespace . '/v' . self::
     expect(args[2]!.value).toEqual(['App\\Items', 'get']);
   });
 
+  test('only a list of arrays passed directly as an argument keeps per-item structure', () => {
+    const r = run(`<?php
+acf_add_local_field_group( [ 'key' => 'g', 'fields' => [ [ 'key' => 'f1', 'sub_fields' => [ [ 'key' => 's1' ] ] ], [ 'key' => 'f2' ] ] ] );
+register_rest_route( 'a/v1', '/x', [ [ 'methods' => 'GET', 'callback' => 'get_x' ], [ 'methods' => 'POST', 'callback' => 'post_x' ] ] );`);
+    const meta = (name: string) => r.refs.find((x) => x.name === name)!.meta!.args as Record<string, unknown>[];
+    // Nested lists of arrays (ACF fields, sub_fields) are not duplicated as `items`.
+    const group = meta('acf_add_local_field_group')[0]!;
+    expect(group.items).toBe(undefined);
+    expect(JSON.stringify(group).includes('"items"')).toBe(false);
+    // The routes argument of register_rest_route is, and keeps each option set.
+    const routes = meta('register_rest_route')[2]! as { items?: { properties: Record<string, { value: unknown }> }[] };
+    expect(routes.items?.map((item) => item.properties.callback!.value)).toEqual(['get_x', 'post_x']);
+  });
+
   test('self::, static::, parent::, Class:: and bare constant arguments are constant references, not expr', () => {
     const r = run(`<?php
 namespace App;
