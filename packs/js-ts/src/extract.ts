@@ -319,6 +319,8 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
       exported: documentable(node).type === 'export_statement',
       // Runs whenever the class, or a subclass declaring none, is constructed.
       ...(isMethod && name === 'constructor' ? { initializer: true } : {}),
+      // `#run` is private to its class: a subclass's `#run` is another method.
+      ...(isMethod && name.startsWith('#') ? { visibility: 'private' } : {}),
     },
   });
 

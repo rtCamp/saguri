@@ -391,9 +391,14 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: R
           JOIN scopes sc       ON sc.id = r.scope_id
           JOIN symbols owner   ON owner.id = sc.symbol_id
           JOIN _changed_names n ON n.name = owner.name AND n.qname = owner.qname
-          JOIN symbols s       ON s.name = r.name AND s.kind IN ('class', 'interface', 'trait')
-                              AND (json_extract(r.meta, '$.qualified') IS NULL
-                                   OR s.qname = json_extract(r.meta, '$.qualified'))
+          JOIN symbols s       ON s.kind IN ('class', 'interface', 'trait')
+                              AND ((s.name = r.name
+                                    AND (json_extract(r.meta, '$.qualified') IS NULL
+                                         OR s.qname = json_extract(r.meta, '$.qualified')))
+                                   -- Or through an import, aliased or not.
+                                   OR s.qname IN (SELECT b.target_qname FROM bindings b
+                                                    JOIN scopes bs ON bs.id = b.scope_id
+                                                   WHERE bs.file_id = r.file_id AND b.local_name = r.name))
          WHERE r.role IN ('extends', 'implements')
         UNION
         SELECT p.resolved_symbol, u.depth + 1
@@ -2104,7 +2109,9 @@ function buildEdges(raw: Raw): void {
  * constructing means. The packs mark constructors as `initializer` in symbol
  * meta; a construction resolved to a class (`new X`, or calling the class
  * itself where the language constructs that way) is what reaches one. Only
- * hierarchy links resolved at 0.5 or above are followed.
+ * hierarchy links resolved at 0.5 or above are followed, and an inherited
+ * constructor offered by two branches of a multiple-inheritance hierarchy is
+ * not chosen between.
  */
 function buildInitializerEdges(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _built`);
@@ -2116,23 +2123,39 @@ function buildInitializerEdges(raw: Raw): void {
       JOIN _sym k ON k.id = r.resolved_symbol AND k.klass = 'type'
      WHERE r.role IN ('new', 'call')
   `);
+  raw.exec(`DROP TABLE IF EXISTS _init_cand`);
+  raw.exec(`
+    CREATE TEMP TABLE _init_cand AS
+    SELECT c.child AS type_id, c.ancestor AS owner, m.id AS init, c.depth AS depth
+      FROM (
+        SELECT type_id AS child, type_id AS ancestor, 0 AS depth FROM _built
+         UNION ALL
+        SELECT a.child, a.ancestor, a.depth
+          FROM _ancestors a JOIN _built b ON b.type_id = a.child
+         WHERE a.weakest >= 0.5
+      ) c
+      JOIN scopes sc ON sc.symbol_id = c.ancestor
+      JOIN _sym m    ON m.scope_id = sc.id AND m.klass IN ('method', 'function')
+                    AND json_extract(m.meta, '$.initializer') = 1
+  `);
+  // The nearest one, but only when every other candidate is above it on its own
+  // chain. With several bases (Python's `class Child(Left, Right)`), which
+  // constructor runs is a matter of method-resolution order: Left's ancestor's
+  // can beat Right's nearer one. Two branches each offering one is left alone.
   raw.exec(`DROP TABLE IF EXISTS _init`);
   raw.exec(`
     CREATE TEMP TABLE _init AS
-    SELECT type_id, init FROM (
-      SELECT c.child AS type_id, m.id AS init,
-             ROW_NUMBER() OVER (PARTITION BY c.child ORDER BY c.depth, m.id) AS rn
-        FROM (
-          SELECT type_id AS child, type_id AS ancestor, 0 AS depth FROM _built
-           UNION ALL
-          SELECT a.child, a.ancestor, a.depth
-            FROM _ancestors a JOIN _built b ON b.type_id = a.child
-           WHERE a.weakest >= 0.5
-        ) c
-        JOIN scopes sc ON sc.symbol_id = c.ancestor
-        JOIN _sym m    ON m.scope_id = sc.id AND m.klass IN ('method', 'function')
-                      AND json_extract(m.meta, '$.initializer') = 1
-    ) WHERE rn = 1
+    SELECT n.type_id, n.init FROM (
+      SELECT type_id, owner, init,
+             ROW_NUMBER() OVER (PARTITION BY type_id ORDER BY depth, init) AS rn
+        FROM _init_cand
+    ) n
+     WHERE n.rn = 1
+       AND NOT EXISTS (
+         SELECT 1 FROM _init_cand o
+          WHERE o.type_id = n.type_id AND o.owner != n.owner
+            AND NOT EXISTS (SELECT 1 FROM _ancestors a WHERE a.child = n.owner AND a.ancestor = o.owner)
+       )
   `);
   raw.exec(`CREATE UNIQUE INDEX _init_type ON _init(type_id)`);
   raw.exec(`
@@ -2178,7 +2201,8 @@ function buildInitializerEdges(raw: Raw): void {
  * a real target.
  *
  * A call bound to a private method is left alone: a subclass method of the
- * same name is a different method, and the call never reaches it.
+ * same name is a different method, and the call never reaches it -- unless the
+ * pack marked the call `lateBound`, looked up by name on the runtime class.
  *
  * A stronger edge between the same two symbols wins and is left as it is. A
  * weaker one -- a name-rung guess that happened to pick one of the overrides --
@@ -2204,7 +2228,10 @@ function buildOverrideEdges(raw: Raw): void {
      WHERE r.role = 'call'
        AND o.symbol_id != m.id
        -- A private method is never overridden: the call stays where it is.
-       AND json_extract(bound.meta, '$.visibility') IS NOT 'private'
+       -- Unless the call is late-bound, looked up by name on the runtime class
+       -- whatever the class it is written in declares (PHP's static::).
+       AND (json_extract(bound.meta, '$.visibility') IS NOT 'private'
+            OR json_extract(r.meta, '$.lateBound') = 1)
      GROUP BY o.symbol_id, m.id
     ON CONFLICT(src, dst, type) DO UPDATE SET
       confidence = excluded.confidence,
@@ -2306,7 +2333,7 @@ function dropTemp(raw: Raw): void {
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
     '_recv', '_recv_typed', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names',
-    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_built', '_init',
+    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_built', '_init', '_init_cand',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

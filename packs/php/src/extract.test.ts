@@ -611,9 +611,9 @@ class Example extends Base implements Shape, Sub\\Marker, Lib\\Thing, \\Countabl
     expect(q('Marker')).toBe('App\\Types\\Sub\\Marker');
     expect(q('Helper')).toBe('App\\Types\\Helper');
     expect(q('Countable')).toBe('Countable');
-    // An imported name is the import's to answer.
+    // A bare imported name is the import's to answer; an imported prefix expands.
     expect(q('Shape')).toBeUndefined();
-    expect(q('Thing')).toBeUndefined();
+    expect(q('Thing')).toBe('Vendor\\Lib\\Thing');
   });
 
   test('outside a namespace the bare name is left to the resolver', () => {
@@ -695,5 +695,42 @@ describe('method facts the hierarchy needs', () => {
     expect(sym(r, 'K::shared')?.meta?.visibility).toBe('private');
     expect(sym(r, 'K::open')?.meta?.visibility).toBeUndefined();
     expect(sym(r, 'K::open')?.meta?.initializer).toBeUndefined();
+  });
+});
+
+describe('loader lists, round two', () => {
+  const news = (r: ExtractResult) => r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
+
+  test('an imported namespace prefix expands', () => {
+    const r = run(`<?php
+namespace App;
+use Vendor\\Modules as Mods;
+class L {
+  const MODULES = [ Mods\\One::class ];
+  public function load() { foreach ( self::MODULES as $c ) { new $c(); $c::boot(); } }
+}`);
+    expect(news(r)).toEqual([['One', 'Vendor\\Modules\\One']]);
+    expect(r.refs.find((x) => x.name === 'boot')?.receiver).toBe('\\Vendor\\Modules\\One');
+  });
+
+  test('after a nested loop rebinds the variable, it no longer holds the listed class', () => {
+    const r = run(`<?php class L {
+  const MODULES = [ A::class ];
+  public function load() {
+    foreach ( self::MODULES as $c ) {
+      new $c();
+      foreach ( [ B::class ] as $c ) {}
+      new $c();
+    }
+  }
+}`);
+    expect(news(r)).toEqual([['A', null]]);
+  });
+
+  test('static:: says it is late-bound, $this-> does not need to', () => {
+    const r = run(`<?php class K { function f() { static::a(); $this->b(); self::c(); } }`);
+    expect(r.refs.find((x) => x.name === 'a')?.meta?.lateBound).toBe(true);
+    expect(r.refs.find((x) => x.name === 'b')?.meta?.lateBound).toBeUndefined();
+    expect(r.refs.find((x) => x.name === 'c')?.meta?.lateBound).toBeUndefined();
   });
 });

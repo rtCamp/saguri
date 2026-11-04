@@ -254,7 +254,44 @@ class Child extends Base { public function run() {} public static function helpe
     });
     expect(edge(db, 'App\\Base::go', 'App\\Base::run')!.confidence).toBeGreaterThanOrEqual(0.9);
     expect(edge(db, 'App\\Base::go', 'App\\Child::run')).toBeFalsy();
-    expect(edge(db, 'App\\Base::go', 'App\\Child::helper')).toBeFalsy();
+    // `static::` is late-bound: PHP looks the name up on the runtime class and
+    // calls Child's public helper, private base declaration or not.
+    expect(edge(db, 'App\\Base::go', 'App\\Child::helper')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+  });
+
+  test('TypeScript #private and Python __private names never dispatch', async () => {
+    const { db } = await build({
+      'src/base.ts': `export class Job { start() { this.#run(); this.go(); } #run() {} go() {} }`,
+      'src/mail.ts': `import { Job } from './base.ts';\nexport class MailJob extends Job { #run() {} go() {} }`,
+      'py/base.py': `class Task:\n    def start(self):\n        self.__run()\n        self.go()\n    def __run(self):\n        pass\n    def go(self):\n        pass\n`,
+      'py/mail.py': `from .base import Task\n\nclass MailTask(Task):\n    def __run(self):\n        pass\n    def go(self):\n        pass\n`,
+    });
+    const dispatched = db.db.query<{ name: string; lang: string }, []>(`SELECT d.name, d.lang FROM edges e
+      JOIN symbols d ON d.id = e.dst WHERE json_extract(e.meta,'$.dispatch')='override' ORDER BY d.lang, d.name`).all();
+    expect(dispatched.map((row) => row.name)).toEqual(['go', 'go']);
+  });
+
+  test('moving a class to an aliased parent moves its dispatch edges under a scoped relink', async () => {
+    const snapshot = (db: GraphDb) =>
+      db.db.query<{ s: string }, []>(
+        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+           SELECT a.qname||' -'||e.type||'-> '||b.qname||' @'||e.confidence AS x
+             FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
+            ORDER BY x)`,
+      ).get()!.s;
+    const tree = {
+      'a.php': `<?php namespace Lib; class A { public function go() { $this->run(); } public function run() {} }`,
+      'b.php': `<?php namespace Lib; class B { public function go() { $this->run(); } public function run() {} }`,
+      'c.php': `<?php namespace App; use Lib\\A as OldBase; use Lib\\B as NewBase; class C extends OldBase { public function run() {} }`,
+    };
+    const moved = { 'c.php': `<?php namespace App; use Lib\\A as OldBase; use Lib\\B as NewBase; class C extends NewBase { public function run() {} }` };
+    const incremental = await build(tree);
+    write(incremental.root, moved);
+    const rerun = await index({ root: incremental.root, db: incremental.db, registry: incremental.registry });
+    resolve({ db: incremental.db, files: rerun.changedPaths, ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}) });
+    const scratch = await build({ ...tree, ...moved });
+    expect(snapshot(incremental.db)).toBe(snapshot(scratch.db));
+    expect(edge(incremental.db, 'Lib\\B::go', 'App\\C::run')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
   });
 
   test('moving a class to another parent moves its dispatch edges under a scoped relink', async () => {
@@ -325,6 +362,18 @@ class Make { public function run(): void { new ExampleController(); new Own(); }
       JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
       WHERE s.name='make' AND s.lang='python' AND d.qname='Task.__init__' AND e.type='calls'`).get();
     expect(py!.c).toBe(1);
+  });
+
+  test('a constructor inherited from one of several Python bases is not guessed', async () => {
+    const { db } = await build({
+      'py/m.py': `class Base:\n    def __init__(self):\n        pass\n\nclass Left(Base):\n    pass\n\nclass Right:\n    def __init__(self):\n        pass\n\nclass Child(Left, Right):\n    pass\n\nclass Only(Left):\n    pass\n\ndef make():\n    Child()\n    Only()\n`,
+    });
+    const reached = db.db.query<{ qname: string }, []>(`SELECT d.qname FROM edges e
+      JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
+      WHERE s.name='make' AND e.type='calls' AND d.name='__init__'`).all().map((row) => row.qname);
+    // Child's MRO runs Base.__init__ through Left, not Right's nearer one; the
+    // single-chain Only is unambiguous.
+    expect(reached).toEqual(['Base.__init__']);
   });
 
   test('the trace from the bootstrap reaches the override through loader, constructor and dispatch', async () => {

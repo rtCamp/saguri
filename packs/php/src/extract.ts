@@ -330,16 +330,20 @@ function visitTraitUse(node: Node, ctx: Context): void {
 /**
  * The fully qualified class a class name means, when the file alone says so.
  *
- * Fully qualified (`\Foo\Bar`) as written; otherwise, inside a namespace and
- * not starting with an imported name, relative to that namespace. Null when an
- * import answers it, or outside any namespace, where the resolver decides.
+ * Fully qualified (`\Foo\Bar`) as written; a prefix that is an imported name
+ * expands through the import; otherwise, inside a namespace, relative to that
+ * namespace. Null for a bare imported name, which its binding answers, and
+ * outside any namespace, where the resolver decides.
  */
 function qualifiedClassName(ctx: Context, text: string): string | null {
   if (text.startsWith('\\')) return normaliseQualified(text);
+  const [head, ...rest] = text.split('\\');
+  const imported = ctx.bindings.find((b) => b.kind === 'use' && b.localName === head);
+  // `Mods\One` under `use Vendor\Modules as Mods` is `Vendor\Modules\One`. A
+  // bare imported name is the import binding's to answer, as before.
+  if (imported) return rest.length > 0 && imported.targetQname ? [imported.targetQname, ...rest].join('\\') : null;
   if (!ctx.namespace || text.startsWith('namespace\\')) return null;
-  const head = text.split('\\')[0]!;
-  const imported = ctx.bindings.some((b) => b.kind === 'use' && b.localName === head);
-  return imported ? null : qualify(ctx.namespace, text);
+  return qualify(ctx.namespace, text);
 }
 
 /**
@@ -1093,6 +1097,9 @@ function visitMethodCall(node: Node, ctx: Context): void {
     off: pos.offStart,
     ...callMeta(node, ctx, {
       ...(inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
+      // `static::m()` looks `m` up on the runtime class even where the class it
+      // is written in declares a private `m`; `$this->m()` would not.
+      ...(node.type === 'scoped_call_expression' && writtenReceiver === 'static' ? { lateBound: true } : {}),
       ...(writtenReceiver?.includes('[') && !statedGeneric
         ? { containerReceiver: containerKey(writtenReceiver) }
         : {}),
@@ -1220,6 +1227,9 @@ function visitForeach(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.loopClasses = new Map([...loops].filter(([name]) => !bound.includes(name)));
   if (listed && variable) ctx.loopClasses.set(variable.text, listed);
   visitChildren(node, ctx, input);
+  // Once this loop has run, its variables hold what it iterated last, for the
+  // rest of any enclosing loop too.
+  for (const name of bound) loops.delete(name);
   ctx.loopClasses = loops;
 }
 
