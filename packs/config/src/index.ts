@@ -24,7 +24,10 @@ export function runConfigPass(db: GraphDb, root: string) {
       const source=readFileSync(join(root,path),'utf8');
       const data=filename==='composer.lock'||path.endsWith('.json')?JSON.parse(source):/\.ya?ml$/.test(path)?parseYaml(source):{xml:source};
       if(!record(data))throw new Error('Expected a manifest object');
-      const node=facts.entity('manifest',path,null,{path,data});
+      // A lockfile's body is thousands of resolved packages, each already a
+      // dependency edge below; repeating it on the node only grows the index.
+      const lockfile=filename==='package-lock.json'||filename==='composer.lock';
+      const node=facts.entity('manifest',path,null,lockfile?{path,lockfile:true,packages:Object.keys(data.packages??data.dependencies??{}).length+(Array.isArray(data['packages-dev'])?data['packages-dev'].length:0)}:{path,data});
       // A package node identifies a name/version. Declaration and resolution
       // are facts about a particular manifest, and belong on its dependency edge.
       const dependencies=new Map<string,{name:string;version:string|null;meta:RecordData}>();

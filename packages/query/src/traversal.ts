@@ -69,9 +69,14 @@ export function trace(db:GraphDb, id:string, options:{up?:boolean;depth?:number;
   diagnostics.truncated=diagnostics.reasons.length>0;
   return {items,truncated:diagnostics.truncated,depth:maxDepth,visited:seen.size,diagnostics};
 }
-export function shortestPath(db:GraphDb,from:string,to:string,maxDepth=8):TraceNode[]|null {
+/**
+ * Shortest path over calls, control edges and registrations: registering a
+ * callback is how a method reaches it, so "how does A reach B" follows it.
+ * `floor` is the minimum confidence of each edge and of the whole path.
+ */
+export function shortestPath(db:GraphDb,from:string,to:string,maxDepth=8,floor=0.5):TraceNode[]|null {
   maxDepth=Math.max(0,Math.min(32,maxDepth));
-  const next=(up:boolean)=>db.db.prepare(`SELECT ${up?'src':'dst'} id,type,confidence FROM edges WHERE ${up?'dst':'src'}=? AND confidence>=0.5 AND (type IN('calls','constructs') OR type IN(SELECT kind FROM control_kinds)) ORDER BY ${up?'src':'dst'},type`);
+  const next=(up:boolean)=>db.db.prepare(`SELECT ${up?'src':'dst'} id,type,confidence FROM edges WHERE ${up?'dst':'src'}=? AND confidence>=${floor} AND (type IN('calls','constructs') OR type IN(SELECT kind FROM control_kinds) OR type IN(SELECT kind FROM edge_roles WHERE role='listens')) ORDER BY ${up?'src':'dst'},type`);
   const outgoing=next(false),incoming=next(true),node=details(db);
   const forward=new Map<string,{parent:string|null;depth:number;via:string|null;confidence:number;total:number}>([[from,{parent:null,depth:0,via:null,confidence:1,total:1}]]);
   const backward=new Map<string,{parent:string|null;depth:number;via:string|null;confidence:number;total:number}>([[to,{parent:null,depth:0,via:null,confidence:1,total:1}]]);
@@ -83,10 +88,10 @@ export function shortestPath(db:GraphDb,from:string,to:string,maxDepth=8):TraceN
       const info=node.get(current,current,current) as {provenance:string}|null;
       if(!up && current!==from && ['platform','third_party','generated'].includes(info?.provenance??''))continue;
       for(const step of (up?incoming:outgoing).all(current) as {id:string;type:string;confidence:number}[]){
-        const product=record.total*step.confidence;if(product<0.5)continue;
+        const product=record.total*step.confidence;if(product<floor)continue;
         if(!own.has(step.id)){own.set(step.id,{parent:current,depth:record.depth+1,via:step.type,confidence:step.confidence,total:product});following.push(step.id);}
         const total=own.get(step.id)!.depth+(other.get(step.id)?.depth??Infinity);
-        if(total<=maxDepth&&total<best&&own.get(step.id)!.total*(other.get(step.id)?.total??0)>=0.5){best=total;meeting=step.id;}
+        if(total<=maxDepth&&total<best&&own.get(step.id)!.total*(other.get(step.id)?.total??0)>=floor){best=total;meeting=step.id;}
       }
     }
     if(up)right=following;else left=following;

@@ -8,6 +8,7 @@ import { PYTHON_INTERNAL, PYTHON_STDLIB_MODULES } from './builtins.generated.ts'
 import { lazyExtractor } from '../../support/src/extractor.ts';
 export const extractPython=lazyExtractor(new URL(import.meta.url.endsWith('.ts')?'./extract.ts':'./extract.js',import.meta.url),'extractPython');
 import { pythonModuleMap } from './packages.ts';
+import { runModuleAliasPass } from './modules.ts';
 
 export default definePack({
   id: 'python',
@@ -20,6 +21,7 @@ export default definePack({
       globals: [...PY_GLOBALS, ...PYTHON_STDLIB_MODULES] },
   ],
   resolvers: [{ id: 'packages', moduleMap: pythonModuleMap }],
+  passes: [{ id: 'python:modules', run: ((context: { db: import('@saguri/core').GraphDb }) => runModuleAliasPass(context.db)) as never }],
 });
 
 

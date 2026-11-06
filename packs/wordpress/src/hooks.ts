@@ -2,6 +2,7 @@ import { parseDoc } from '@saguri/parse';
 import { readFileSync } from 'node:fs';
 import { type GraphDb, entityId } from '@saguri/core';
 import { ConstantFolder, type Literal } from '../../support/src/facts.ts';
+import { classesOf, lateBoundStrings, loopKeysOf, nearestMethod, thisCallbackUnder } from '../../support/src/php-source.ts';
 
 /**
  * The WordPress hook graph.
@@ -73,6 +74,8 @@ export const ENTITY_CALLS: readonly EntityCall[] = [
   { fn: 'add_shortcode', nameArg: 0, kind: 'shortcode' },
   { fn: 'register_block_type', nameArg: 0, kind: 'block' },
   { fn: 'register_setting', nameArg: 1, kind: 'setting' },
+  // A settings page field: its id is the option the page edits.
+  { fn: 'add_settings_field', nameArg: 0, kind: 'setting', extra: { 3: 'page' } },
   { fn: 'add_meta_box', nameArg: 0, kind: 'meta_box' },
   { fn: 'wp_register_script', nameArg: 0, kind: 'script' },
   { fn: 'wp_enqueue_script', nameArg: 0, kind: 'script' },
@@ -116,6 +119,7 @@ interface RefRow {
   off: number;
   owner: string | null;
   owner_qname: string | null;
+  receiver: string | null;
 }
 
 export interface HookPassResult {
@@ -162,7 +166,7 @@ export function runHookPass(db: GraphDb): HookPassResult {
 
   const rows = raw
     .prepare(
-      `SELECT r.id, r.name, r.meta, r.file_id, f.path, r.line, r.col, r.off,
+      `SELECT r.id, r.name, r.meta, r.file_id, f.path, r.line, r.col, r.off, r.receiver,
               o.symbol_id AS owner, s.qname AS owner_qname
          FROM refs r
          JOIN files f ON f.id = r.file_id
@@ -220,10 +224,61 @@ export function runHookPass(db: GraphDb): HookPassResult {
       continue;
     }
 
-    if (hook) {
-      handleHook(row, args, hook, owner, addEntity, addEdge, raw, result);
-    } else if (entity) {
-      handleEntity(row, args, entity, owner, addEntity, addEdge, result);
+    // A hook loader: `$this->loader->add_action( 'hook', $component, 'method', 10 )`
+    // stores the pair and registers `[ $component, 'method' ]` later. A third
+    // argument that is a method name (a priority never is) marks the form; each
+    // class the component can hold gives one registration.
+    const callbackAt = hook?.callbackArg;
+    const methodArg = callbackAt === undefined ? undefined : args[callbackAt + 1];
+    if (hook && callbackAt !== undefined && row.receiver && row.receiver !== '$this' && methodArg?.kind === 'string') {
+      const method = String(methodArg.value);
+      // Subclasses that inherit the method share one handler: register it once.
+      const seen = new Set<string>();
+      const classes = classesOf(raw, db.info.root, owner, args[callbackAt] as Literal | undefined).filter((cls) => {
+        const target = nearestMethod(raw, cls, method) ?? `${cls}::${method}`;
+        if (seen.has(target)) return false;
+        seen.add(target);
+        return true;
+      });
+      for (const cls of classes) {
+        const shifted = args.filter((_, index) => index !== callbackAt + 1);
+        shifted[callbackAt] = { kind: 'array', value: [cls, method] } as Arg;
+        handleHook(row, shifted, hook, owner, addEntity, addEdge, raw, result);
+      }
+      if (classes.length) continue;
+    }
+    // `register_post_type( static::get_slug(), ... )` in a base class names
+    // one entity per subclass that returns a literal slug.
+    const nameIndex = hook?.nameArg ?? entity?.nameArg;
+    const named = nameIndex === undefined ? [] : lateBoundStrings(raw, db.info.root, owner, args[nameIndex]);
+    // `foreach ( $this->get_fields() as $name => ... ) add_settings_field( $name, ... )`.
+    const keyed = entity && nameIndex !== undefined && !named.length ? loopKeysOf(raw, db.info.root, owner, args[nameIndex], constants) : [];
+    // Other late-bound arguments with one value (a settings page `static::get_slug()`).
+    const settled = args.map((arg, index) => {
+      if (index === nameIndex) return arg;
+      const values = lateBoundStrings(raw, db.info.root, owner, arg);
+      return values.length === 1 ? { kind: 'string', value: values[0]!.value, confidence: values[0]!.confidence } as Arg : arg;
+    });
+    const variants = named.length
+      ? named.map((name) => settled.map((arg, index) => index === nameIndex ? { kind: 'string', value: name.value, confidence: name.confidence } as Arg : arg))
+      : keyed.length
+        ? keyed.map((key) => settled.map((arg, index) => index === nameIndex ? { kind: 'string', value: key } as Arg : arg))
+        : [settled];
+    for (const variant of variants) {
+      if (hook) {
+        handleHook(row, variant, hook, owner, addEntity, addEdge, raw, result);
+      } else if (entity) {
+        handleEntity(row, variant, entity, owner, addEntity, addEdge, result);
+      }
+    }
+    // A block registered from a base class renders through the subclass:
+    // `$args['render_callback'] = [ $this, 'render' ]` in `register_block()`.
+    if (entity?.kind === 'block' && named.length) {
+      const method = thisCallbackUnder(raw, db.info.root, owner, 'render_callback');
+      for (const name of method ? named : []) {
+        const target = nearestMethod(raw, name.classQname, method!);
+        if (target) addEdge(entityId(FRAMEWORK, 'block', name.value), target, 'wp:dispatches', 0.9 * name.confidence, { role: 'render_callback', call_sites: [{ path: row.path, line: row.line, col: row.col, off: row.off }] });
+      }
     }
   }
 
@@ -308,6 +363,12 @@ function handleHook(
     hookName = (nameArg.segments ?? [nameArg.prefix, '*']).join('').replace(/\*+/g, '*');
     confidence = 1.0;
     isPattern = true;
+  } else if (concatPieces(nameArg).some((part) => part.kind === 'string' && part.value)) {
+    // `'prefix_' . $key`: the folded pieces are literal, the rest is a wildcard,
+    // the same pattern an interpolated `"prefix_{$key}"` makes.
+    hookName = concatPieces(nameArg).map((part) => part.kind === 'string' ? String(part.value ?? '') : '*').join('').replace(/\*+/g, '*');
+    confidence = 1.0;
+    isPattern = true;
   } else {
     result.notes.push(`${row.path}:${row.line} ${row.name}: hook name is not statically known${nameArg.kind === 'const' ? ` (${nameArg.raw})` : ''}`);
     raw.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({...JSON.parse(row.meta),dynamic_hook:{unresolved:true,role:hook.role,expression:nameArg,candidates:[]}}),row.id]);
@@ -360,6 +421,42 @@ function handleHook(
     call_sites: [site],
     registrations: [registration],
   });
+  // `[ $this, 'register_routes' ]` written in a base class runs whichever
+  // class the object is: each subclass override is a handler too, at the
+  // override-dispatch tier, as `$this->m()` in a base class is.
+  if (callbackArg.kind === 'array' && LATE_BOUND_RECEIVERS.has(String(callbackArg.value[0]))) {
+    for (const override of overridesOf(raw, target.id)) {
+      const overrideConfidence = Math.min(OVERRIDE_DISPATCH, target.confidence) * confidence;
+      addEdge(entity, override, 'wp:dispatches', overrideConfidence, {
+        priority: priorityValue,
+        dispatch: 'override',
+        call_sites: [site],
+        registrations: [{ ...registration, target_id: override, target_confidence: overrideConfidence, dispatch: 'override' }],
+      });
+    }
+  }
+}
+
+/** The pieces of a partly folded concatenation, or none. */
+function concatPieces(arg: Arg): { kind: string; value?: unknown }[] {
+  const concat = (arg as unknown as { concat?: unknown }).concat;
+  return Array.isArray(concat) ? concat as { kind: string; value?: unknown }[] : [];
+}
+
+/** Receivers whose runtime class may be a subclass of the class they are written in. */
+const LATE_BOUND_RECEIVERS = new Set(['$this', 'static', 'static::class']);
+/** The resolver's tier for a call written against a base and landing on an override. */
+const OVERRIDE_DISPATCH = 0.7;
+
+/** Methods of descendant classes that override `methodId`, nearest first. */
+function overridesOf(raw: GraphDb['db'], methodId: string): string[] {
+  const rows = raw.prepare(`WITH RECURSIVE m AS (SELECT name, substr(qname, 1, length(qname) - length(name) - 2) AS owner FROM symbols WHERE id = ? AND kind = 'method'),
+      down(id, depth) AS (
+        SELECT c.id, 0 FROM symbols c JOIN m ON c.qname = m.owner AND c.kind IN ('class','trait','interface')
+        UNION SELECT e.src, down.depth + 1 FROM down JOIN edges e ON e.dst = down.id AND e.type IN ('extends','implements') AND e.confidence >= 0.5 WHERE down.depth < 8)
+    SELECT DISTINCT o.id FROM down JOIN symbols c ON c.id = down.id JOIN m JOIN symbols o ON o.qname = c.qname || '::' || m.name AND o.kind = 'method'
+     WHERE down.depth > 0 AND o.id != ? ORDER BY down.depth, o.id`).all(methodId, methodId) as { id: string }[];
+  return rows.map((row) => row.id);
 }
 
 export interface CallbackTarget {

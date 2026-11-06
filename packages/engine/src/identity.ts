@@ -32,12 +32,16 @@ export interface SnapshotIdentity {
 
 /** Saguri output is not an input to the source snapshot's dirty state. */
 export function observeGit(root: string): GitObservation {
-  const head = gitHead(root);
-  if (!head) return { head: null, clean: null, state: null };
-  const result = spawnSync('git', ['-C', root, 'status', '--porcelain=v1', '--untracked-files=all', '--', '.',
+  // One process reports both HEAD (`# branch.oid`) and the worktree state.
+  const result = spawnSync('git', ['-C', root, 'status', '--porcelain=v2', '--branch', '--untracked-files=all', '--', '.',
     ':(exclude).saguri', ':(exclude).saguri/**', ':(exclude).codegraph', ':(exclude).codegraph/**'], { encoding: 'utf8' });
-  if (result.status !== 0) return { head, clean: null, state: null };
-  return { head, clean: result.stdout.length === 0, state: result.stdout };
+  const oid = result.status === 0 ? /^# branch\.oid ([0-9a-f]{40,64})$/m.exec(result.stdout)?.[1] : undefined;
+  if (!oid) {
+    const head = gitHead(root);
+    return head ? { head, clean: null, state: null } : { head: null, clean: null, state: null };
+  }
+  const state = result.stdout.split('\n').filter((line) => line && !line.startsWith('# ')).map((line) => `${line}\n`).join('');
+  return { head: oid, clean: state.length === 0, state };
 }
 
 export function validateSourceSha(value: string | undefined): string | undefined {
@@ -90,7 +94,12 @@ export function verifyGitIndexedBlobs(db: GraphDb, head: string): boolean {
   return true;
 }
 
+let cachedBuild: { ref: string | null; version: string } | undefined;
+/** Saguri's own build does not change within a process. */
 function buildIdentity(): { ref: string | null; version: string } {
+  return cachedBuild ??= readBuildIdentity();
+}
+function readBuildIdentity(): { ref: string | null; version: string } {
   const base = fileURLToPath(new URL('../../../', import.meta.url));
   const manifest = JSON.parse(readFileSync(join(base, 'package.json'), 'utf8')) as { version: string };
   const info = join(base, 'build-info.json');

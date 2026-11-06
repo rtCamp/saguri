@@ -944,18 +944,22 @@ class L {
 });
 
 describe('method facts the hierarchy needs', () => {
-  test('a constructor and a private method say so', () => {
+  test('a constructor, private and protected methods and static ones say so', () => {
     const r = run(`<?php class K {
   public function __construct() {}
   private function hidden() {}
   private static function shared() {}
   protected function open() {}
+  public function run() {}
 }`);
     expect(sym(r, 'K::__construct')?.meta?.initializer).toBe(true);
     expect(sym(r, 'K::hidden')?.meta?.visibility).toBe('private');
     expect(sym(r, 'K::shared')?.meta?.visibility).toBe('private');
-    expect(sym(r, 'K::open')?.meta?.visibility).toBeUndefined();
+    expect(sym(r, 'K::shared')?.meta?.static).toBe(true);
+    // Protected is recorded so a framework exposing only public methods can tell.
+    expect(sym(r, 'K::open')?.meta?.visibility).toBe('protected');
     expect(sym(r, 'K::open')?.meta?.initializer).toBeUndefined();
+    expect(sym(r, 'K::run')?.meta?.visibility).toBeUndefined();
   });
 });
 

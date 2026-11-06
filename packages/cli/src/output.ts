@@ -21,7 +21,7 @@ function hookText(item:any):string {
       const name=record.qname??record.callback_name??record.callbackName??record.callback??record.name??'(unknown callback)';
       const attributes=field==='handlers'?` priority=${record.priority??10}${record.confidence!==undefined?' confidence='+record.confidence:''}${record.resolution?' resolution='+record.resolution:''}`:'';
       lines.push(`  ${location(record)} ${name}${record.id?' id='+String(record.id).slice(0,8):''}${attributes}`);
-      for(const site of record.registrations??(record.registration?[record.registration]:record.site?[record.site]:[]))lines.push(`    registered at ${site.path??'?'}:${site.line??'?'}${site.scoped?' (scoped)':''}`);
+      for(const site of record.registrations??(record.registration?[record.registration]:record.site?[record.site]:[]))lines.push(`    registered at ${site.path??'?'}:${site.line??'?'}${site.by?' by '+site.by:''}${site.scoped?' (scoped)':''}`);
     }
   }
   if(item.truncated)lines.push('Hook query truncated; increase --limit or refine the hook query.');
@@ -85,6 +85,7 @@ function registrationText(result:any):string {
   const lines=[`Registrations: ${result.registrations.length}${total>result.registrations.length?` of ${total}`:''}`];
   const traced=new Set(result.registrations.map((r:any)=>r.registeredBy)).size>1||Array.isArray(result?.diagnostics?.reasons);
   for(const r of result.registrations){
+    if(r.role==='fires'){lines.push(`  fires ${r.hookKind} ${r.hook}${r.pattern?' (pattern)':''} at ${r.path??'?'}:${r.line??'?'}${traced&&r.registeredByQname?' by '+r.registeredByQname:''}`);continue;}
     const callback=r.callbackQname??r.callback??'(no callback)';
     const where=r.callbackPath?` (${r.callbackPath}:${r.callbackLine??'?'})`:'';
     const extra=`${r.priority!==null&&r.priority!==undefined?' priority='+r.priority:''}${r.resolution&&r.resolution!=='local'?' resolution='+r.resolution:''}`;
@@ -92,6 +93,21 @@ function registrationText(result:any):string {
   }
   if(result.registrationsTruncated)lines.push('Registrations truncated; raise --budget or --limit, or ask about one hook with sgr hook <name>.');
   return lines.join('\n');
+}
+
+/** Hooks, routes and shortcodes that reach a callback, appended to refs --callers. */
+function dispatchedText(result:any):string {
+  if(!Array.isArray(result?.dispatchedBy)||!result.dispatchedBy.length)return '';
+  const lines=[`Dispatched${result.dispatchedTo?' to '+result.dispatchedTo:''} by: ${result.dispatchedBy.length}`];
+  for(const d of result.dispatchedBy)lines.push(`  ${d.framework} ${d.entityKind} ${d.entity}${d.registeredByQname?' registered by '+d.registeredByQname:''}${d.path?` at ${d.path}:${d.line??'?'}`:''}${d.dispatch==='override'?` (override dispatch, confidence=${d.confidence})`:''}`);
+  return lines.join('\n');
+}
+
+/** An entity's handlers, under its line in an entity listing. */
+function handlerLines(item:any):string {
+  const used=Array.isArray(item?.usedBy)&&item.usedBy.length?'\n'+item.usedBy.map((u:any)=>`    <- ${u.edge.split(':').pop()} by ${u.qname} ${u.path}:${u.line}`).join('\n'):'';
+  if(!Array.isArray(item?.handlers)||!item.handlers.length)return used;
+  return used+'\n'+item.handlers.map((h:any)=>`    -> ${h.qname} ${h.path}:${h.line}${h.role?' ('+h.role+')':''}${h.dispatch==='override'?` (override dispatch, confidence=${h.confidence})`:''}`).join('\n');
 }
 
 function textResult(result:any, body:boolean):string {
@@ -106,7 +122,14 @@ function textResult(result:any, body:boolean):string {
     const missing=items.filter((item:any)=>!item.inlineSource&&!item.outline).map((item:any)=>String(item.id).slice(0,8));
     if(missing.length)text+=`\nBodies not stored: ${missing.join(',')}. Use sgr source <id> --find "<identifier>|<identifier>", --lines <start>-<end> or --tail.`;
     if(result.hooks?.length)text+='\nHooks: '+JSON.stringify(compactRecords(result.hooks));
-    if(result.entities?.length)text+='\nEntities: '+JSON.stringify(compactRecords(result.entities));
+    if(Array.isArray(result.reaches)&&result.reaches.length)text+='\nReaches:'+result.reaches.map((r:any)=>`\n  ${r.from} -${r.edge}-> ${r.qname} ${r.path}:${r.line}`).join('');
+    if(Array.isArray(result.wiring)&&result.wiring.length){
+      // Named entities first, as lines: what registers, renders or binds each one.
+      text+='\nWiring:'+result.wiring.map((entity:any)=>`\n  ${entity.framework} ${entity.kind} ${entity.name}${entity.path?` (${entity.path}${entity.line?':'+entity.line:''})`:''}${entity.symbols.map((s:any)=>`\n    ${s.direction==='in'?'<-':'->'} ${s.edge} ${s.qname} ${s.path}:${s.line}`).join('')}`).join('');
+    }else if(result.entities?.length)text+='\nEntities: '+JSON.stringify(compactRecords(result.entities));
+  }else if(result.path===true) {
+    // A path is an order, not a set: one step per line, with how it was reached.
+    text=items.map((item:any,index:number)=>`${index===0?'  ':`  -${item.via??'?'} ${item.confidence!==undefined?Number(item.confidence).toFixed(2):''}-> `}${item.kind??''} ${item.qname??item.name??''}${item.path?` ${item.path}:${item.line??item.lineStart??'?'}`:''} id=${String(item.id??'').slice(0,8)}`).join('\n');
   }else if(items.every(isHook)) {
     text=items.map(hookText).join('\n\n');
   }else {
@@ -114,10 +137,15 @@ function textResult(result:any, body:boolean):string {
     // A platform leaf (`platform:<id>:<qname>`) has no file and no id to query further.
     const leaf=(item:any)=>typeof item.id==='string'&&item.id.startsWith('platform:')&&!item.path;
     for(const item of items){const path=leaf(item)?`(platform ${item.id.split(':')[1]}, not in this index)`:item.path??'(graph)';groups.set(path,[...(groups.get(path)??[]),item]);}
-    text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>leaf(item)?`  ${item.kind??''} ${item.qname}`:`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${item.dispatch==='override'?` (override dispatch, confidence=${item.confidence})`:''}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}`).join('\n')}`).join('\n');
+    text=[...groups].map(([path,group])=>`${path}\n${group.map((item)=>leaf(item)?`  ${item.kind??''} ${item.qname}`:`  ${item.line??item.lineStart??0} ${item.kind??''} ${item.qname??item.name??item.id??''} id=${String(item.id??'').slice(0,8)}${item.dispatch==='override'?` (override dispatch, confidence=${item.confidence})`:''}${typeof item.type==='string'&&item.type.includes(':')?` (${item.type.split(':')[1]}, confidence=${item.confidence})`:''}${inventoryText(item)}${item.signature?' '+item.signature:''}${item.summary?' — '+item.summary:''}${handlerLines(item)}`).join('\n')}`).join('\n');
   }
   const registrations=registrationText(result);
   if(registrations)text=text?text+'\n'+registrations:registrations;
+  if(Array.isArray(result?.subclasses)&&result.subclasses.length){const lines=[`Subclassed by: ${result.subclasses.length}`];for(const c of result.subclasses){lines.push(`  ${c.path}:${c.line} ${c.qname} extends ${c.extends} id=${String(c.id).slice(0,8)}`);for(const m of c.methods)lines.push(`    ${m.path}:${m.line} ${m.qname}`);}text=text?text+'\n'+lines.join('\n'):lines.join('\n');}
+  if(Array.isArray(result?.overriddenBy)&&result.overriddenBy.length){const lines=[`Overridden or implemented by: ${result.overriddenBy.length}`,...result.overriddenBy.map((o:any)=>`  ${o.path}:${o.line} ${o.qname} id=${String(o.id).slice(0,8)}`)];text=text?text+'\n'+lines.join('\n'):lines.join('\n');}
+  const dispatched=dispatchedText(result);
+  if(dispatched)text=text?text+'\n'+dispatched:dispatched;
+  if(Array.isArray(result?.unresolved)&&result.unresolved.length){const unresolved=`Unresolved (not in this index): ${result.unresolved.map((u:any)=>`${u.call}:${u.line}`).join(', ')}`;text=text?text+'\n'+unresolved:unresolved;}
   if(result.error)text=text?text+'\n'+result.error:result.error;
   if(result.truncated)text+=`\n+more, cursor=${result.cursor??'narrow-query'}`;
   return text;

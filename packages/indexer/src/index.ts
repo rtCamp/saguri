@@ -370,6 +370,7 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
     const scanned = scanSecrets(source);
     source = scanned.source;
     if (scanned.fingerprints.length) report.flaggedSecrets.push(path);
+    if (language.prepare) source = language.prepare(source);
     // Extraction uses file coordinates and file-symbol names; adapt those on cache reuse.
     const key = `${languageId}:${hash}:${signature}`;
     const cached = cache.get(key);

@@ -17,6 +17,7 @@ export function runFrontendFacts(facts: Facts, root: string): void {
     const registers=['registerStore','createReduxStore','store'].includes(name);
     facts.edge(call.owner,facts.entity(interactive?'interactive_store':'data_store',store,registers?call.owner:null),registers?'registers':name.toLowerCase().includes('dispatch')?'writes':'reads',0.8,{path:call.path,line:call.line,partial:true});
   }
+  bindDirectives(facts,root);
   for(const file of facts.files('*')) {
     if(!/\.(?:php|html|htm)$/.test(file.path))continue;
     const source=readFileSync(join(root,file.path),'utf8');
@@ -30,6 +31,66 @@ export function runFrontendFacts(facts: Facts, root: string): void {
         const directive=facts.entity('interactive_directive',`${file.path}:${line}:${attribute[1]}:${attribute[3]}`,null,{path:file.path,line,attribute:attribute[1],expression:attribute[3],partial:true});
         if(store)facts.edge(directive,store,'depends_on',0.8,{partial:true});
       }
+    }
+  }
+}
+
+/**
+ * PHP that emits Interactivity API directives, linked to the store they bind.
+ *
+ * Markup carries the binding: `data-wp-interactive="ns"` (or the JSON form
+ * `{ "namespace": "ns" }`) names the store, and `data-wp-on--click="actions.play"`
+ * names one of its members. In PHP it is written as HTML in a template or as
+ * strings handed to `WP_HTML_Tag_Processor::set_attribute()`. Each function,
+ * method or template file that writes a directive gets a `binds` edge to its
+ * store: the namespace it writes, else the one its file writes, else the one
+ * store whose script defines the member the directive names. This is what
+ * answers "which PHP wires this store", which no call edge can.
+ */
+function bindDirectives(facts: Facts, root: string): void {
+  const raw = facts.db.db;
+  // Store -> member names: the functions and methods its registering file declares.
+  const stores = raw.prepare(`SELECT DISTINCT n.name store, f.id file_id FROM edges e JOIN entities n ON n.id = e.dst AND n.kind = 'interactive_store'
+      JOIN symbols s ON s.id = e.src JOIN files f ON f.id = s.file_id WHERE e.type = 'wordpress:registers'`).all() as { store: string; file_id: number }[];
+  const memberRows = raw.prepare("SELECT name FROM symbols WHERE file_id = ? AND kind IN ('function','method','property','variable')");
+  const members = new Map<string, Set<string>>();
+  for (const { store, file_id } of stores) {
+    const set = members.get(store) ?? new Set<string>();
+    for (const row of memberRows.all(file_id) as { name: string }[]) set.add(row.name);
+    members.set(store, set);
+  }
+  const enclosing = raw.prepare(`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.path = ? AND s.kind IN ('function','method') AND s.line_start <= ? AND s.line_end >= ?
+      ORDER BY s.line_end - s.line_start LIMIT 1`);
+  const fileSymbol = raw.prepare("SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.path = ? AND s.kind = 'file' LIMIT 1");
+  for (const file of facts.files('*.php')) {
+    let source: string;
+    try { source = readFileSync(join(root, file.path), 'utf8'); } catch { continue; }
+    if (!source.includes('data-wp-')) continue;
+    const bySymbol = new Map<string, { namespaces: Set<string>; directives: { attribute: string; expression: string; line: number }[] }>();
+    const fileNamespaces = new Set<string>();
+    for (const match of source.matchAll(/(data-wp-[\w:-]+)['"]?\s*(?:,|=>|=)\s*(['"])(.*?)\2/g)) {
+      const attribute = match[1]!, expression = match[3]!;
+      const line = source.slice(0, match.index).split('\n').length;
+      const owner = (enclosing.get(file.path, line, line) as { id: string } | undefined)?.id ?? (fileSymbol.get(file.path) as { id: string } | undefined)?.id;
+      if (!owner) continue;
+      const entry = bySymbol.get(owner) ?? { namespaces: new Set<string>(), directives: [] };
+      if (attribute === 'data-wp-interactive') {
+        let namespace = expression.trim();
+        if (namespace.startsWith('{')) { try { namespace = String(JSON.parse(namespace).namespace ?? ''); } catch { namespace = /"namespace"\s*:\s*"([^"]+)"/.exec(namespace)?.[1] ?? ''; } }
+        if (namespace) { entry.namespaces.add(namespace); fileNamespaces.add(namespace); }
+      } else entry.directives.push({ attribute, expression, line });
+      bySymbol.set(owner, entry);
+    }
+    for (const [owner, { namespaces, directives }] of bySymbol) {
+      let targets = [...namespaces];
+      let confidence = 0.9;
+      if (!targets.length && fileNamespaces.size === 1) { targets = [...fileNamespaces]; confidence = 0.8; }
+      if (!targets.length) {
+        const named = directives.map((d) => /^!?(?:actions|callbacks|state)\.(\w+)/.exec(d.expression)?.[1]).filter((name): name is string => !!name);
+        const matching = [...members].filter(([, set]) => named.length > 0 && named.every((name) => set.has(name))).map(([store]) => store);
+        if (matching.length === 1) { targets = matching; confidence = 0.7; }
+      }
+      for (const store of targets) facts.edge(owner, facts.entity('interactive_store', store), 'binds', confidence, { directives: directives.slice(0, 10), path: file.path });
     }
   }
 }

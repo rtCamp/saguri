@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
-import { Facts, literal } from '../../support/src/facts.ts';
+import { Facts, literal, type Literal } from '../../support/src/facts.ts';
 import { DottedPathResolver } from './hooks.ts';
 
 export function runFrappeFacts(db: GraphDb, root: string) {
   const facts = new Facts(db,'frappe'); const resolver=new DottedPathResolver(db);
-  const calls = facts.calls(['call','xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
+  const calls = facts.calls(['enqueue','useCall','createResource','createListResource','call','xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
   const documents=new Map<string,string>();
   const eventTargets=db.db.prepare("SELECT id,name FROM entities WHERE framework='frappe' AND kind='doc_event' ORDER BY name").all() as {id:string;name:string}[];
   for(const call of calls) {
@@ -17,6 +17,22 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       if(call.args[0]?.kind==='object')method=literal(properties?.method);
       if(!method && typeof properties==='string')method=properties.match(/\bmethod\s*:\s*['"]([^'"]+)['"]/)?.[1]??null;
       if(method){const target=resolver.resolve(method);if(target && target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line});else facts.notes.push(`${call.path}:${call.line}: ${method} unresolved`);}
+    }
+    // frappe.enqueue( 'app.module.fn' | fn, ... ): the job runs that function later.
+    if(receiver==='frappe' && call.name==='enqueue') {
+      const job=call.args[0];const dotted=literal(job);
+      const target=dotted?resolver.resolve(dotted):job?.kind==='expr'&&/^[A-Za-z_]\w*$/.test(String(job.value))?(()=>{const id=facts.lookup(String(job.value),call.path);return id?{id,confidence:0.9}:null;})():null;
+      if(target&&target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line,enqueued:true});
+    }
+    // frappe-ui on the frontend: call( 'app.module.fn' | CONSTANT, ... ) and
+    // useCall / createResource / createListResource( { url } ).
+    if(FRONTEND.test(call.path) && receiver==='' && (call.name==='call' || RESOURCES.includes(call.name))) {
+      const arg=call.args[0];
+      const written=call.name==='call'
+        ? literal(arg) ?? (arg?.kind==='expr'&&/^[A-Za-z_$][\w$]*$/.test(String(arg.value))?constantString(root,call.path,String(arg.value)):null)
+        : (()=>{const url=(arg?.kind==='object'?(arg.value as Record<string,Literal>)?.url:undefined);return literal(url) ?? (url?.kind==='expr'&&/^[A-Za-z_$][\w$]*$/.test(String(url.value))?constantString(root,call.path,String(url.value)):null);})();
+      const target=written?serverMethod(written,resolver,db):null;
+      if(target&&target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line});
     }
     if(receiver === 'frappe.qb' && call.name === 'DocType') {
       const doctype = literal(call.args[0]);
@@ -47,4 +63,31 @@ export function runFrappeFacts(db: GraphDb, root: string) {
     try{const schema=JSON.parse(readFileSync(join(root,file.path),'utf8'));if(schema.doctype!=='DocType')continue;const node=facts.entity('doctype',schema.name,resolver.controllerFor(file.path,schema.name),{...schema,path:file.path,summary:schema.description??''});for(const field of schema.fields??[]){if(['Link','Table','Table MultiSelect'].includes(field.fieldtype)&&typeof field.options==='string')facts.edge(node,facts.entity('doctype',field.options),'links',1,{field:field.fieldname,fieldtype:field.fieldtype,description:field.description??''});if(field.fieldtype==='Dynamic Link')facts.edge(node,facts.entity('dynamic_link',`${schema.name}.${field.fieldname}`),'links',0.5,{field:field.fieldname,depends_on:field.options,condition:'target is stored in a document field'});}}catch(error){facts.notes.push(`${file.path}: ${(error as Error).message}`);}
   }
   return {entities:facts.entities,edges:facts.edges,notes:facts.notes};
+}
+
+const FRONTEND = /\.(?:js|jsx|ts|tsx|vue)$/;
+const RESOURCES = ['useCall', 'createResource', 'createListResource'];
+
+/**
+ * The server method a frontend request names: `app.module.fn`, or a URL
+ * `/api/method/app.module.fn` or `/api/v2/method/DocType/method` (a method on
+ * that DocType's controller, whose class is the DocType name without spaces).
+ */
+function serverMethod(written: string, resolver: DottedPathResolver, db: GraphDb): { id: string; confidence: number } | null {
+  const path = written.replace(/^\/?api\/(?:v2\/)?method\//, '');
+  const slash = path.lastIndexOf('/');
+  if (slash > 0) {
+    const klass = path.slice(0, slash).replace(/\s+/g, '');
+    const row = db.db.prepare("SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.qname = ? AND f.lang = 'python' LIMIT 2").all(`${klass}.${path.slice(slash + 1)}`) as { id: string }[];
+    return row.length === 1 ? { id: row[0]!.id, confidence: 0.9 } : null;
+  }
+  return /^[A-Za-z_][\w.]*\.[A-Za-z_]\w*$/.test(path) ? resolver.resolve(path) : null;
+}
+
+/** A module-level `const NAME = 'value'` string in the same frontend file. */
+function constantString(root: string, path: string, name: string): string | null {
+  let source: string;
+  try { source = readFileSync(join(root, path), 'utf8'); } catch { return null; }
+  const match = new RegExp(`(?:^|\\n)\\s*(?:export\\s+)?(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*(['"\`])([^'"\`$]+)\\1`).exec(source);
+  return match ? match[2]! : null;
 }
