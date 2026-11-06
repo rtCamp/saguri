@@ -30,6 +30,13 @@ export interface LanguagePack {
   /** Builds the scope tree, symbols, bindings and refs for one parsed file. */
   readonly extract: Extractor;
   /**
+   * For a file that embeds this language in another (a `.vue` single-file
+   * component's `<script>`): returns the source with everything that is not
+   * this language blanked out. It must keep the length and every newline, so
+   * offsets and lines still point into the real file.
+   */
+  readonly prepare?: (source: string) => string;
+  /**
    * Names defined by the language itself, not by the repository.
    *
    * Without this, `sprintf` and `isset` count as resolution failures, which

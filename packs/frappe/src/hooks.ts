@@ -159,6 +159,8 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
         const entity = addEntity('doc_event', name, null, {
           doctype,
           event,
+          // Asked for as `on_trash`, by the DocType, or as `DocType on_trash`.
+          aliases: [event, doctype, `${doctype} ${event}`],
           lifecycle: LIFECYCLE_EVENTS.has(event),
           // `*` means every DocType, which is a far bigger blast radius than
           // a single one and worth flagging rather than flattening.
@@ -190,7 +192,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
           : [[frequency, value]];
 
       for (const [label, handlers] of groups) {
-        const entity = addEntity('scheduled_job', label, null, { frequency: label, path: file.path });
+        const entity = addEntity('scheduled_job', label, null, { frequency: label, path: file.path, ...(label.startsWith('cron:') ? { aliases: ['cron', label.slice(5)] } : {}) });
         for (const handler of toList(handlers)) {
           const target = resolver.resolve(handler);
           if (!target) {
@@ -214,7 +216,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
     for (const key of ['fixtures','permission_query_conditions','has_permission','doctype_js','app_include_js','website_route_rules','jinja','required_apps','extend_doctype_class','before_install','after_install','before_migrate','after_migrate']) {
       const value = assignments[key];
       if (value === undefined) continue;
-      const node = facts.entity(key, file.path + ':' + key, null, {value, path:file.path});
+      const node = facts.entity(key, file.path + ':' + key, null, {value, path:file.path, aliases:[key]});
       const visit = (item: unknown) => {
         if (typeof item === 'string') {
           const target = resolver.resolve(item);
@@ -232,6 +234,9 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
       const target = resolver.resolve(klass);
       if (target) {
         addEdge(entityId(FRAMEWORK, 'doctype', doctype), target.id, 'frappe:overrides', target.confidence);
+        // Also as its own entity, so `override_doctype_class` or the DocType name finds the class.
+        const override = addEntity('class_override', doctype, null, { doctype, class: klass, path: file.path, aliases: ['override_doctype_class', doctype] });
+        addEdge(override, target.id, 'frappe:dispatches', target.confidence, { role: 'controller' });
       }
     }
   }
@@ -373,6 +378,19 @@ function collect(root: Node, out: Record<string, Record<string, unknown>>): void
   }
 }
 
+/** Two dict entries for one key (a tuple key and a plain one): handlers from both. */
+function mergeLiteral(before: unknown, after: unknown): unknown {
+  if (before === undefined) return after;
+  const isDict = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isDict(before) || !isDict(after)) return after;
+  const out: Record<string, unknown> = { ...before };
+  for (const [k, v] of Object.entries(after)) {
+    const old = out[k];
+    out[k] = old === undefined ? v : isDict(old) && isDict(v) ? mergeLiteral(old, v) : [...(Array.isArray(old) ? old : [old]), ...(Array.isArray(v) ? v : [v])];
+  }
+  return out;
+}
+
 /** Convert a Python literal node to JSON, or null if it is not literal. */
 function literalOf(node: Node): unknown {
   switch (node.type) {
@@ -383,9 +401,11 @@ function literalOf(node: Node): unknown {
         const key = field(pair, 'key');
         const value = field(pair, 'value');
         if (!key || !value) continue;
-        const keyText = stringValue(key);
-        if (keyText === null) continue;
-        out[keyText] = literalOf(value);
+        // A tuple key applies the value to each name in it:
+        // doc_events = { ("Has Role", "DocShare"): { "validate": ... } }.
+        const names = key.type === 'tuple' ? key.namedChildren.map(stringValue).filter((k): k is string => k !== null) : [stringValue(key)].filter((k): k is string => k !== null);
+        const literal = literalOf(value);
+        for (const name of names) out[name] = mergeLiteral(out[name], literal);
       }
       return out;
     }

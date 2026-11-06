@@ -159,3 +159,14 @@ describe('ids', () => {
     expect(fileContentHash('abc')).not.toBe(fileContentHash('abd'));
   });
 });
+
+import { scanSecrets as scanSecretsForTest } from './secrets.ts';
+import { createHash as createHashForTest } from 'node:crypto';
+test('scanSecrets replaces many distinct values in one pass, longest first', () => {
+  const hashes = Array.from({ length: 300 }, (_, i) => `sha512-${createHashForTest('sha512').update(String(i)).digest('base64')}`);
+  const source = hashes.map((hash) => `"integrity": "${hash}"`).join(',\n');
+  const { source: scanned, fingerprints } = scanSecretsForTest(source);
+  expect(fingerprints.length).toBe(300);
+  for (const hash of hashes) expect(scanned.includes(hash)).toBe(false);
+  expect(scanned.split('secret:sha256:').length - 1).toBe(300);
+});

@@ -12,6 +12,7 @@ export const extractJsTs=lazyExtractor(new URL(import.meta.url.endsWith('.ts')?'
 import { tsconfigModuleMap } from './tsconfig.ts';
 import { workspaceModuleMap } from './workspaces.ts';
 import { documentationAssets } from './generated.ts';
+import { runVueComponentPass, vueScript } from './vue.ts';
 
 export default definePack({
   id: 'js-ts',
@@ -28,11 +29,14 @@ export default definePack({
     { id: 'javascript', extensions: ['.js', '.jsx', '.mjs', '.cjs'], grammarPath: javascript, nativeGrammar: {bindingRoot:'../..',module:'tree-sitter-javascript'}, extract: extractJsTs, builtins: [...JS_BUILTINS, ...JS_RUNTIME_GLOBALS], globals: [...JS_GLOBALS, ...JS_RUNTIME_GLOBALS] },
     { id: 'typescript', extensions: ['.ts', '.mts', '.cts'], grammarPath: typescript, nativeGrammar: {bindingRoot:'../..',module:'tree-sitter-typescript',export:'typescript'}, extract: extractJsTs, builtins: [...JS_BUILTINS, ...JS_RUNTIME_GLOBALS], globals: [...JS_GLOBALS, ...JS_RUNTIME_GLOBALS] },
     { id: 'tsx', extensions: ['.tsx'], grammarPath: tsx, nativeGrammar: {bindingRoot:'../..',module:'tree-sitter-typescript',export:'tsx'}, extract: extractJsTs, builtins: [...JS_BUILTINS, ...JS_RUNTIME_GLOBALS], globals: [...JS_GLOBALS, ...JS_RUNTIME_GLOBALS] },
+    // A Vue single-file component: its <script> blocks, read as TypeScript in place.
+    { id: 'vue', extensions: ['.vue'], grammarPath: typescript, nativeGrammar: {bindingRoot:'../..',module:'tree-sitter-typescript',export:'typescript'}, prepare: vueScript, extract: extractJsTs, builtins: [...JS_BUILTINS, ...JS_RUNTIME_GLOBALS], globals: [...JS_GLOBALS, ...JS_RUNTIME_GLOBALS] },
   ],
   resolvers: [
     { id: 'tsconfig', moduleMap: tsconfigModuleMap },
     { id: 'workspaces', moduleMap: workspaceModuleMap },
   ],
+  passes: [{ id: 'js-ts:vue-components', run: ((context: { db: import('@saguri/core').GraphDb }) => runVueComponentPass(context.db)) as never }],
 });
 
 

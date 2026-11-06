@@ -4,7 +4,8 @@ import { trace, shortestPath } from './traversal.ts';
 export { trace, shortestPath } from './traversal.ts';
 export type { TraceCap, TraceDiagnostics, TraceResult, TraceNode } from './traversal.ts';
 export { sourceExcerpt, sourceOutline, type SourceOutline } from './source.ts';
-export { registrationsBy, type Registration, type Registrations } from './registrations.ts';
+export { registrationsBy, dispatchedBy, entityHandlers, entityUsers, unresolvedCalls, type Registration, type Registrations, type DispatchedBy } from './registrations.ts';
+import { entityHandlers, entityUsers } from './registrations.ts';
 import type { GraphDb } from '@saguri/core';
 
 /**
@@ -262,23 +263,97 @@ export function getSymbol(db: GraphDb, id: string): SymbolDetail | null {
   return row ?? null;
 }
 
-/** Resolve a user-supplied name or id to a symbol id. */
-export function lookup(db: GraphDb, nameOrId: string): string | null {
+export interface SymbolCandidate { id: string; qname: string; kind: string; path: string; line: number; provenance: string; }
+
+/** A name that matches several declarations equally well; the CLI exits 3 and lists them. */
+export class AmbiguousSymbolError extends Error {
+  readonly exitCode = 3;
+  readonly candidates: SymbolCandidate[];
+  constructor(name: string, candidates: SymbolCandidate[]) {
+    const shown = candidates.slice(0, 12).map((c) => `  ${c.qname} (${c.kind}) ${c.path}:${c.line} id=${c.id.slice(0, 8)}`).join('\n');
+    super(`"${name}" matches ${candidates.length} symbols; retry with Class::member, a namespace tail or an id:\n${shown}${candidates.length > 12 ? `\n  … ${candidates.length - 12} more` : ''}`);
+    this.candidates = candidates;
+  }
+}
+
+const VALUE_KINDS = new Set(['variable', 'constant', 'property', 'parameter', 'field']);
+const isTestPath = (path: string) => /(?:^|\/)(?:tests?|__tests__|spec|fixtures?)\/|(?:Test|\.test|\.spec)\.[A-Za-z]+$/.test(path);
+/** `A\B::c`, `A.B.c`, `B::c` and `B.c` compare equal segment by segment. */
+const segments = (name: string) => name.split(/::|\\|\.|#|->/).filter(Boolean);
+
+/**
+ * Every declaration a name could mean, best tier first.
+ *
+ * Tiers: an id or id prefix; the exact qualified name; a qualified-name tail
+ * on segment boundaries (`ExampleCronJob::run`, `Cron\ExampleCronJob::run`,
+ * `ExampleCronJob.run`); the bare name. Within the first tier that matches,
+ * declarations that are not values, not tests and are the project's own code
+ * are preferred, each step applied only when it leaves something.
+ */
+export function lookupCandidates(db: GraphDb, nameOrId: string): SymbolCandidate[] {
   if (/^#[\da-f]{6,}$/i.test(nameOrId)) nameOrId = nameOrId.slice(1);
-  const direct = db.db.prepare(`SELECT id FROM symbols WHERE id = ?`).get(nameOrId) as { id: string } | null;
-  if (direct) return direct.id;
-  const short = db.db.prepare("SELECT id FROM symbols WHERE substr(id,1,?)=? ORDER BY id LIMIT 2").all(nameOrId.length, nameOrId) as {id:string}[];
-  if (nameOrId.length >= 6 && short.length === 1) return short[0]!.id;
-  // A bare name is often ambiguous; prefer the declaration an agent means --
-  // a function or class over a same-named variable, source over tests.
-  const preferred = `ORDER BY CASE WHEN s.kind IN ('variable','constant','property','parameter','field') THEN 1 ELSE 0 END,
-    CASE WHEN f.path GLOB '*test*' OR f.path GLOB '*spec*' OR f.path GLOB '*fixture*' THEN 1 ELSE 0 END, s.id LIMIT 1`;
-  const byQname = db.db.prepare(`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.qname = ? ${preferred}`).get(nameOrId) as { id: string } | null;
-  if (byQname) return byQname.id;
-  const byName = db.db
-    .prepare(`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name = ? AND s.kind != 'file' ${preferred}`)
-    .get(nameOrId) as { id: string } | null;
-  return byName?.id ?? null;
+  const select = `SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line, f.provenance FROM symbols s JOIN files f ON f.id = s.file_id`;
+  const direct = db.db.prepare(`${select} WHERE s.id = ?`).all(nameOrId) as unknown as SymbolCandidate[];
+  if (direct.length) return direct;
+  if (nameOrId.length >= 6 && /^[\da-f]+$/i.test(nameOrId)) {
+    const short = db.db.prepare(`${select} WHERE substr(s.id,1,?)=? ORDER BY s.id LIMIT 2`).all(nameOrId.length, nameOrId) as unknown as SymbolCandidate[];
+    if (short.length === 1) return short;
+  }
+  const narrow = (rows: SymbolCandidate[]): SymbolCandidate[] => {
+    for (const keep of [(c: SymbolCandidate) => !VALUE_KINDS.has(c.kind), (c: SymbolCandidate) => c.provenance !== 'test' && !isTestPath(c.path), (c: SymbolCandidate) => c.provenance === 'first_party']) {
+      const kept = rows.filter(keep);
+      if (kept.length) rows = kept;
+    }
+    return rows.sort((a, b) => (a.qname < b.qname ? -1 : a.qname > b.qname ? 1 : a.id < b.id ? -1 : 1));
+  };
+  // Another name a language pack records for a symbol (a dotted module path).
+  const aliased = db.db.prepare(`${select} JOIN aliases a ON a.target = s.id WHERE a.alias = ? AND a.kind = 'symbol'`).all(nameOrId.replace(/^\\+/, '')) as unknown as SymbolCandidate[];
+  if (aliased.length) return narrow(aliased);
+  const wanted = segments(nameOrId);
+  // A one-segment qname (a JS local, a global function) is only a bare name;
+  // it must not outrank same-named methods.
+  if (wanted.length > 1) {
+    const exact = db.db.prepare(`${select} WHERE s.qname = ? AND s.kind != 'file'`).all(nameOrId) as unknown as SymbolCandidate[];
+    if (exact.length) return narrow(exact);
+  }
+  const last = wanted.at(-1);
+  if (!last) return [];
+  const named = db.db.prepare(`${select} WHERE s.name = ? AND s.kind != 'file'`).all(last) as unknown as SymbolCandidate[];
+  if (wanted.length > 1) {
+    const tail = named.filter((c) => {
+      const have = segments(c.qname);
+      return have.length >= wanted.length && wanted.every((part, i) => have[have.length - wanted.length + i] === part);
+    });
+    if (tail.length) return narrow(tail);
+    // `Class::method` for a method the class inherits or uses from a trait.
+    const owners = db.db.prepare(`${select} WHERE s.name = ? AND s.kind IN ('class','interface','trait','enum')`).all(wanted.at(-2)!) as unknown as SymbolCandidate[];
+    const inherited = owners.flatMap((owner) => inheritedMember(db, owner.id, last));
+    if (inherited.length) return narrow([...new Map(inherited.map((c) => [c.id, c])).values()]);
+    return [];
+  }
+  return narrow(named);
+}
+
+/** The nearest declaration of `member` up a class's extends/implements chain. */
+function inheritedMember(db: GraphDb, classId: string, member: string): SymbolCandidate[] {
+  const rows = db.db.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT ?, 0 UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type IN ('extends','implements') WHERE up.depth < 8)
+    SELECT s.id, s.qname, s.kind, f.path, s.line_start AS line, f.provenance, up.depth FROM up JOIN symbols c ON c.id = up.id JOIN symbols s ON s.qname = c.qname || '::' || ? JOIN files f ON f.id = s.file_id ORDER BY up.depth`).all(classId, member) as unknown as (SymbolCandidate & { depth: number })[];
+  if (!rows.length) return [];
+  const nearest = rows[0]!.depth;
+  return rows.filter((row) => row.depth === nearest).map(({ depth: _depth, ...row }) => row);
+}
+
+/** Resolve a user-supplied name or id to a symbol id; an ambiguous name yields the first candidate. */
+export function lookup(db: GraphDb, nameOrId: string): string | null {
+  return lookupCandidates(db, nameOrId)[0]?.id ?? null;
+}
+
+/** Resolve exactly one symbol, or throw: an ambiguous name lists its candidates (exit 3). */
+export function resolveSymbol(db: GraphDb, nameOrId: string): string {
+  const candidates = lookupCandidates(db, nameOrId);
+  if (candidates.length === 1) return candidates[0]!.id;
+  if (candidates.length > 1) throw new AmbiguousSymbolError(nameOrId, candidates);
+  throw new Error(`no symbol matches "${nameOrId}"; use brief to find it`);
 }
 
 // ------------------------------------------------------------- relationships
@@ -326,10 +401,18 @@ export interface RelationOptions {
   provenance?: readonly string[];
 }
 
+/** Edge kinds a pack declares with the `calls` role: calls in all but form. */
+function callLikeKinds(db: GraphDb): string[] {
+  return (db.db.prepare("SELECT kind FROM edge_roles WHERE role = 'calls'").all() as { kind: string }[]).map((row) => row.kind);
+}
+
 function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: RelationOptions): Bounded<Relation> {
   const n = clamp(options.limit);
   const minConfidence = options.minConfidence ?? 0.5;
-  const types = options.types ?? ['calls', 'constructs'];
+  // Call-like edges a language pack derives (a closure a method defines, a
+  // callable it hands on, a virtual dispatch) answer "what does this reach"
+  // too; each keeps its own type so the answer can say how.
+  const types = options.types ?? ['calls', 'constructs', ...callLikeKinds(db)];
   const typeList = types.map((t) => `'${t.replace(/'/g, "")}'`).join(',');
   const wanted = options.provenance;
   const provenanceFilter = wanted && wanted.length > 0
@@ -434,8 +517,14 @@ export interface HookInfo {
 /** Resolved handlers and unresolved callback evidence, with separate registration sites. */
 export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo[] {
   const n = clamp(limit);
-  const entities = db.db.prepare(`SELECT id, kind, framework, name, meta FROM entities WHERE name = ? OR name = ? || '*'`)
-    .all(name, name) as { id: string; kind: string; framework: string; name: string; meta: string }[];
+  // A name a pattern covers (`rest_prepare_post` for `rest_prepare_*`) also
+  // answers with that pattern: its handlers run for this name too. A pack may
+  // list other names an entity is asked for by in `meta.aliases`.
+  const entities = db.db.prepare(`SELECT id, kind, framework, name, meta FROM entities WHERE name = ? OR name = ? || '*'
+      OR (json_extract(meta, '$.pattern') = 1 AND instr(name, '*') > 0 AND ? GLOB name)
+      OR EXISTS (SELECT 1 FROM json_each(entities.meta, '$.aliases') a WHERE a.value = ?)
+      ORDER BY name <> ?, instr(name, '*') > 0, name LIMIT 50`)
+    .all(name, name, name, name, name) as { id: string; kind: string; framework: string; name: string; meta: string }[];
   return entities.map((entity) => {
     const handlers = db.db.prepare(`SELECT s.id,s.qname,f.path,s.line_start AS line,
         COALESCE(json_extract(r.value,'$.priority'),json_extract(e.meta,'$.priority'),10) AS priority,e.confidence,e.meta,r.value AS registrationMeta
@@ -446,9 +535,14 @@ export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo
     const resolvedTotal = (db.db.prepare(`SELECT count(*) c FROM edges e JOIN symbols s ON s.id=e.dst
       LEFT JOIN json_each(e.meta,'$.registrations') r
       WHERE e.src=? AND e.type IN (SELECT kind FROM edge_roles WHERE role='dispatches')`).get(entity.id) as {c:number}).c;
+    // The method whose body makes each registration: the listens edge written at that site.
+    const registrar = db.db.prepare(`SELECT s.qname FROM edges e JOIN json_each(e.meta, '$.call_sites') c JOIN symbols s ON s.id = e.src
+       WHERE e.dst = ? AND e.type IN (SELECT kind FROM edge_roles WHERE role = 'listens') AND json_extract(c.value, '$.path') = ? AND json_extract(c.value, '$.off') = ? LIMIT 1`);
     const result: HookHandler[] = handlers.map(({meta,registrationMeta,...handler}) => {
       const data = JSON.parse(meta || '{}'), registration = registrationMeta ? JSON.parse(registrationMeta) : null;
-      return {...handler,external:false,resolution:'local',callback:registration?.callback,registration:registration?.site ?? data.call_sites?.[0],scopePair:registration?.scope_pair};
+      const site = registration?.site ?? data.call_sites?.[0];
+      const by = site ? (registrar.get(entity.id, site.path, site.off) as { qname: string } | undefined)?.qname : undefined;
+      return {...handler,external:false,resolution:'local',callback:registration?.callback,registration:site ? {...site, ...(by ? { by } : {})} : site,scopePair:registration?.scope_pair};
     });
     const registrations = db.db.prepare(`SELECT e.type,e.confidence,e.meta FROM edges e
       WHERE e.dst=? AND e.type IN (SELECT kind FROM edge_roles WHERE role IN ('listens','removes'))
@@ -464,7 +558,7 @@ export function resolveHook(db: GraphDb, name: string, limit?: number): HookInfo
         external:registration.external,resolution:registration.resolution,callback:registration.callback,registration:registration.site,scopePair:registration.scope_pair});
     }
     result.sort((a,b)=>a.priority-b.priority || a.qname.localeCompare(b.qname));
-    const firedBy = db.db.prepare(`SELECT s.qname,f.path,json_extract(e.meta,'$.call_sites[0].line') AS line
+    const firedBy = db.db.prepare(`SELECT s.qname,f.path,COALESCE(json_extract(e.meta,'$.call_sites[0].line'),json_extract(e.meta,'$.line')) AS line
       FROM edges e JOIN symbols s ON s.id=e.src JOIN files f ON f.id=s.file_id
       WHERE e.dst=? AND e.type IN (SELECT kind FROM edge_roles WHERE role='fires')
       ORDER BY s.qname LIMIT ?`).all(entity.id,n+1) as {qname:string;path:string;line:number}[];
@@ -501,6 +595,10 @@ export interface EntityHit {
   metadata?: Record<string,unknown>;
   path: string | null;
   line: number | null;
+  /** What the entity dispatches to. */
+  handlers?: ReturnType<typeof entityHandlers>;
+  /** Who registers, writes or reads it, on a narrow answer (a few entities). */
+  usedBy?: ReturnType<typeof entityUsers>;
 }
 
 export function findEntity(
@@ -527,7 +625,15 @@ export function findEntity(
     .all(...args, n + 1) as (EntityHit & {publicMeta:string|null})[];
 
   const total = db.db.prepare(`SELECT count(*) c FROM entities en ${clause}`).get(...args) as { c: number };
-  return bounded(rows.map(({publicMeta,...row}) => publicMeta ? {...row,metadata:JSON.parse(publicMeta)} : row), n, total.c);
+  // A narrow answer names its handlers: "what handles this route" is the
+  // question an entity lookup is usually asked.
+  const narrow = rows.length <= 5;
+  return bounded(rows.map(({publicMeta,...row}) => {
+    const hit: EntityHit = publicMeta ? {...row,metadata:JSON.parse(publicMeta)} : row;
+    const handlers = entityHandlers(db, row.id, narrow ? 10 : 2);
+    const usedBy = narrow ? entityUsers(db, row.id) : [];
+    return {...hit, ...(handlers.length ? { handlers } : {}), ...(usedBy.length ? { usedBy } : {})};
+  }), n, total.c);
 }
 
 // ------------------------------------------------------------------- impact
@@ -569,6 +675,10 @@ export interface ContextPack {
   symbols: (SymbolDetail & { why: string })[];
   hooks: HookInfo[];
   entities: EntityHit[];
+  /** Entities the query names whole, with the symbols wired to them. */
+  wiring?: EntityWiring[];
+  /** Boundary calls (role `calls` pack edges) the top hit or its nested code makes. */
+  reaches?: ReturnType<typeof boundaryCalls>;
   /** Rough character count of the pack, so a caller can budget. */
   size: number;
   truncated: boolean;
@@ -627,9 +737,137 @@ export function contextPack(
 
   const terms = query.match(/[\p{L}\p{N}_]+/gu) ?? [];
   const hooks = terms.flatMap((t) => resolveHook(db, t, 10)).slice(0, 3);
-  const entities = terms.flatMap((t) => findEntity(db, { name: t }, 5).items).slice(0, 5);
+  // A compound name in the query (`vendor/store`, `my-block`) names an entity
+  // exactly; word fragments of it would match unrelated entities by substring.
+  const wiring = namedEntityWiring(db, query);
+  // Requests the matched code sends across a boundary (a frontend call to a
+  // server method, a queued job): pack edges with the `calls` role from the top
+  // hit or anything defined inside it, which a nested function usually makes.
+  const reaches = hits.length ? boundaryCalls(db, hits[0]!.id) : [];
+  const entities = wiring.length
+    ? wiring.map(({ symbols: _symbols, ...entity }) => entity)
+    : terms.flatMap((t) => findEntity(db, { name: t }, 5).items).slice(0, 5);
 
-  return { query, symbols, hooks, entities, size, truncated };
+  return { query, symbols, hooks, entities, ...(wiring.length ? { wiring } : {}), ...(reaches.length ? { reaches } : {}), size, truncated };
+}
+
+/** Pack edges with the `calls` role out of a symbol and the symbols defined inside it. */
+export function boundaryCalls(db: GraphDb, id: string, limit = 12): { from: string; qname: string; path: string; line: number; edge: string }[] {
+  return db.db.prepare(`SELECT o.qname "from", t.qname, tf.path, t.line_start line, e.type edge
+      FROM symbols h JOIN symbols o ON o.file_id = h.file_id AND o.line_start >= h.line_start AND o.line_end <= h.line_end
+      JOIN edges e ON e.src = o.id AND e.type IN (SELECT kind FROM edge_roles WHERE role = 'calls') AND e.confidence >= 0.5
+      JOIN symbols t ON t.id = e.dst JOIN files tf ON tf.id = t.file_id
+     WHERE h.id = ? ORDER BY o.line_start, t.qname LIMIT ?`).all(id, limit) as { from: string; qname: string; path: string; line: number; edge: string }[];
+}
+
+export interface EntityWiring extends EntityHit {
+  /** Symbols joined to the entity by a pack edge, either direction. */
+  symbols: { id: string; qname: string; path: string; line: number; edge: string; direction: 'in' | 'out'; confidence: number }[];
+}
+
+/**
+ * Entities a query names whole -- a token with `-`, `/` or `.` that equals an
+ * entity name or is its last path segment -- with every symbol a pack edge
+ * joins to them: what registers, renders, binds or handles each one.
+ */
+export function namedEntityWiring(db: GraphDb, query: string, limit = 4): EntityWiring[] {
+  const tokens = [...new Set(query.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}@_]+|[^\p{L}\p{N}_]+$/gu, '')).filter((w) => w.length >= 5 && /[-/]/.test(w)))];
+  if (!tokens.length) return [];
+  const find = db.db.prepare(`SELECT id, framework, kind, name, defined_by AS definedBy,
+      COALESCE(json_extract(meta,'$.header_path'),json_extract(meta,'$.path')) AS path, json_extract(meta,'$.line') AS line
+    FROM entities WHERE (name = ? OR name LIKE ?) AND kind NOT GLOB '*directive*' ORDER BY kind, name LIMIT ?`);
+  const linked = db.db.prepare(`SELECT s.id, s.qname, f.path, s.line_start line, e.type edge, CASE WHEN e.src = ? THEN 'out' ELSE 'in' END direction, e.confidence
+      FROM edges e JOIN symbols s ON s.id = CASE WHEN e.src = ? THEN e.dst ELSE e.src END JOIN files f ON f.id = s.file_id
+     WHERE (e.src = ? OR e.dst = ?) AND e.type GLOB '*:*' AND e.confidence >= 0.5
+     ORDER BY e.confidence DESC, s.qname LIMIT 12`);
+  const out: EntityWiring[] = [];
+  for (const token of tokens) {
+    for (const row of find.all(token, `%/${token}`, limit) as unknown as EntityHit[]) {
+      if (out.some((e) => e.id === row.id)) continue;
+      out.push({ ...row, symbols: linked.all(row.id, row.id, row.id, row.id) as unknown as EntityWiring['symbols'] });
+    }
+  }
+  return out.slice(0, limit);
+}
+
+/**
+ * Callers of a platform function or class the index records only as a leaf
+ * (`platform:<id>:<qname>`): a framework's own API, such as a core function a
+ * plugin calls. Null when the name is no such leaf.
+ */
+export function platformCallers(db: GraphDb, name: string, options: RelationOptions = {}): (Bounded<Relation> & { platform: { id: string; qname: string } }) | null {
+  const leaf = db.db.prepare(`SELECT dst id, json_extract(meta, '$.qname') qname FROM edges WHERE type = 'platform' AND (json_extract(meta, '$.qname') = ? OR dst = ?) LIMIT 1`)
+    .get(name.replace(/^\\+/, ''), name) as { id: string; qname: string } | undefined;
+  if (!leaf) return null;
+  const n = clamp(options.limit);
+  const rows = db.db.prepare(`SELECT s.id, s.qname, s.kind, f.path, s.line_start line, 'calls' type, e.confidence, f.provenance, e.meta
+      FROM edges e JOIN symbols s ON s.id = e.src JOIN files f ON f.id = s.file_id
+     WHERE e.dst = ? AND e.type = 'platform' AND e.confidence >= ? ${options.provenance?.length ? `AND f.provenance IN (${options.provenance.map(() => '?').join(',')})` : ''}
+     ORDER BY f.provenance <> 'first_party', f.path, s.line_start LIMIT ?`)
+    .all(leaf.id, options.minConfidence ?? 0.5, ...(options.provenance ?? []), n + 1) as (Relation & { meta: string })[];
+  const total = (db.db.prepare(`SELECT count(*) c FROM edges WHERE dst = ? AND type = 'platform'`).get(leaf.id) as { c: number }).c;
+  const items = rows.map(({ meta, ...row }) => ({ ...row, callSites: (JSON.parse(meta || '{}').call_sites ?? []) as Relation['callSites'] }));
+  return { ...bounded(items, n, total), platform: leaf };
+}
+
+/**
+ * Methods in descendant classes (through `extends` and `implements`, any
+ * depth) that redeclare `id`'s method: its overrides and, for an interface or
+ * abstract method, its implementations. Nearest first.
+ */
+export function overridesOf(db: GraphDb, id: string, limit = 50): { id: string; qname: string; path: string; line: number; depth: number }[] {
+  return db.db.prepare(`WITH RECURSIVE m AS (SELECT name, substr(qname, 1, length(qname) - length(name) - 2) AS owner FROM symbols WHERE id = ? AND kind = 'method'),
+      down(id, depth) AS (
+        SELECT c.id, 0 FROM symbols c JOIN m ON c.qname = m.owner AND c.kind IN ('class','trait','interface','enum')
+        UNION SELECT e.src, down.depth + 1 FROM down JOIN edges e ON e.dst = down.id AND e.type IN ('extends','implements') AND e.confidence >= 0.5 WHERE down.depth < 12)
+    SELECT o.id, o.qname, f.path, o.line_start line, MIN(down.depth) depth FROM down JOIN symbols c ON c.id = down.id JOIN m
+      JOIN symbols o ON o.qname = c.qname || '::' || m.name AND o.kind = 'method' JOIN files f ON f.id = o.file_id
+     WHERE down.depth > 0 AND o.id != ? GROUP BY o.id ORDER BY depth, o.qname LIMIT ?`).all(id, id, limit) as { id: string; qname: string; path: string; line: number; depth: number }[];
+}
+
+export interface Subclass { id: string; qname: string; path: string; line: number; extends: string; depth: number; methods: { id: string; qname: string; path: string; line: number }[] }
+
+/**
+ * Classes that extend or implement a class, directly or through others, each
+ * with the methods it declares that the base chain also has (its overrides).
+ *
+ * The base need not be indexed: `class Separator extends WP_Customize_Control`
+ * or a mixin from an installed framework is still an `extends` reference, and
+ * asking which code subclasses a platform class is the usual reason to ask.
+ * Then the base's members are unknown, so every method the subclass declares
+ * is listed.
+ */
+export function subclassesOf(db: GraphDb, base: { id?: string; name: string }, maxDepth = 3, limit = 50): Subclass[] {
+  const raw = db.db;
+  const short = base.name.replace(/^.*[\\.:]/, '');
+  const memberRows = (qname: string) => raw.prepare(`SELECT s.id, s.qname, s.name, f.path, s.line_start line FROM symbols s JOIN files f ON f.id = s.file_id
+     WHERE (substr(s.qname, 1, ?) = ? OR substr(s.qname, 1, ?) = ?) AND s.kind IN ('method','constructor') ORDER BY s.line_start`)
+    .all(qname.length + 2, qname + '::', qname.length + 1, qname + '.') as { id: string; qname: string; name: string; path: string; line: number }[];
+  // Direct subclasses: resolved edges, or references by name to an unindexed base.
+  const direct = (id: string | undefined, name: string) => (id
+    ? raw.prepare(`SELECT DISTINCT e.src id FROM edges e JOIN symbols s ON s.id = e.src WHERE e.dst = ? AND e.type IN ('extends','implements') AND e.confidence >= 0.5`).all(id)
+    : raw.prepare(`SELECT DISTINCT (SELECT c.id FROM symbols c WHERE c.file_id = r.file_id AND c.kind IN ('class','interface','trait','enum') AND c.line_start <= r.line AND c.line_end >= r.line ORDER BY c.line_end - c.line_start LIMIT 1) id
+         FROM refs r WHERE r.role IN ('extends','implements') AND r.name = ?`).all(name)) as { id: string | null }[];
+  const known = new Set<string>(base.id ? memberRows((raw.prepare('SELECT qname FROM symbols WHERE id = ?').get(base.id) as { qname: string } | undefined)?.qname ?? '').map((m) => m.name) : []);
+  const out: Subclass[] = [];
+  const seen = new Set<string>(base.id ? [base.id] : []);
+  let frontier: { id: string | undefined; name: string; inherited: Set<string> }[] = [{ id: base.id, name: short, inherited: known }];
+  for (let depth = 1; depth <= maxDepth && frontier.length && out.length < limit; depth++) {
+    const next: typeof frontier = [];
+    for (const parent of frontier) for (const row of direct(parent.id, parent.name)) {
+      if (!row.id || seen.has(row.id)) continue;
+      seen.add(row.id);
+      const sub = raw.prepare('SELECT s.id, s.qname, s.name, f.path, s.line_start line FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?').get(row.id) as { id: string; qname: string; name: string; path: string; line: number } | undefined;
+      if (!sub) continue;
+      const members = memberRows(sub.qname);
+      // An unindexed base's members are unknown: every declared method may override one.
+      const methods = (base.id || depth > 1 ? members.filter((m) => parent.inherited.has(m.name)) : members).slice(0, 12).map(({ name: _name, ...m }) => m);
+      out.push({ id: sub.id, qname: sub.qname, path: sub.path, line: sub.line, extends: parent.id ? ((raw.prepare('SELECT qname FROM symbols WHERE id = ?').get(parent.id) as { qname: string } | undefined)?.qname ?? parent.name) : parent.name, depth, methods });
+      next.push({ id: sub.id, name: sub.name, inherited: new Set([...parent.inherited, ...members.map((m) => m.name)]) });
+    }
+    frontier = next;
+  }
+  return out.slice(0, limit);
 }
 
 // --------------------------------------------------------------------- path

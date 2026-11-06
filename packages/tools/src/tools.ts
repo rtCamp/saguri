@@ -45,9 +45,7 @@ function schema(
 /** Resolve a caller-supplied name or id, failing with a useful message. */
 function mustLookup(db: GraphDb, value: unknown, field: string): string {
   if (typeof value !== 'string' || value.length === 0) throw new Error(`"${field}" is required`);
-  const id = q.lookup(db, value);
-  if (!id) throw new Error(`no symbol matches "${value}" — try the search tool first`);
-  return id;
+  return q.resolveSymbol(db, value);
 }
 
 const asNumber = (value: unknown): number | undefined =>
@@ -108,8 +106,8 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
       framework: str(`One of: ${v.frameworks}.`),
       limit: num('Default 25.'),
     }),
-    run: (db, a) =>
-      q.findEntity(
+    run: (db, a) => {
+      const found = q.findEntity(
         db,
         {
           ...(typeof a.name === 'string' ? { name: a.name } : {}),
@@ -117,7 +115,15 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
           ...(typeof a.framework === 'string' ? { framework: a.framework } : {}),
         },
         asNumber(a.limit),
-      ),
+      );
+      // An entity is a framework registration; a code name asked for here is
+      // usually a function or method, which refs and impact answer.
+      if (found.items.length || typeof a.name !== 'string') return found;
+      const symbols = q.lookupCandidates(db, a.name);
+      return symbols.length
+        ? { ...found, error: `no entity named "${a.name}"; it names ${symbols.length} symbol${symbols.length === 1 ? '' : 's'} (${symbols.slice(0, 5).map((c) => c.qname).join(', ')}). Use sgr refs, sgr impact or sgr show for code.` }
+        : found;
+    },
   },
   {
     name: 'impact_of',
@@ -131,11 +137,25 @@ export function buildTools(registry: Registry): readonly ToolDef[] {
       },
       ['symbol'],
     ),
-    run: (db, a) =>
-      q.impactOf(db, mustLookup(db, a.symbol, 'symbol'), {
+    run: (db, a) => {
+      // A class that is not in the index (a platform or framework base) is
+      // still subclassed here: those subclasses are what its changes reach.
+      if (!q.lookupCandidates(db, String(a.symbol)).length) {
+        const subclasses = q.subclassesOf(db, { name: String(a.symbol) });
+        if (subclasses.length) return { items: [], truncated: false, total: 0, subclassesOf: String(a.symbol), subclasses };
+      }
+      const id = mustLookup(db, a.symbol, 'symbol');
+      const result = q.impactOf(db, id, {
         ...(asNumber(a.depth) !== undefined ? { depth: asNumber(a.depth)! } : {}),
         ...(asNumber(a.limit) !== undefined ? { limit: asNumber(a.limit)! } : {}),
-      }),
+      });
+      // Changing a base or interface method changes the contract every
+      // override and implementation must keep: they are in its blast radius.
+      const overriddenBy = q.overridesOf(db, id);
+      const target = q.getSymbol(db, id);
+      const subclasses = target && ['class', 'interface', 'trait', 'enum'].includes(target.kind) ? q.subclassesOf(db, { id, name: target.qname }) : [];
+      return { ...result, ...(overriddenBy.length ? { overriddenBy } : {}), ...(subclasses.length ? { subclassesOf: target!.qname, subclasses } : {}) };
+    },
   },
   {
     name: 'search',

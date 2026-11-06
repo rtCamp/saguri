@@ -41,9 +41,13 @@ export function pruneTestFacts(db: GraphDb): { edges: number; entities: number; 
   const raw = db.db;
   raw.exec(`CREATE TEMP TABLE IF NOT EXISTS _test_symbols(id TEXT PRIMARY KEY); DELETE FROM _test_symbols;
     INSERT INTO _test_symbols SELECT s.id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.provenance='test'`);
+  // Drive from the test symbols through the edge indexes: two IN lists over
+  // test symbols and entities make SQLite probe their cross product.
   raw.exec(`CREATE TEMP TABLE IF NOT EXISTS _test_candidates(id TEXT PRIMARY KEY); DELETE FROM _test_candidates;
-    INSERT OR IGNORE INTO _test_candidates SELECT e.dst FROM edges e WHERE e.type LIKE '%:%' AND e.src IN (SELECT id FROM _test_symbols) AND e.dst IN (SELECT id FROM entities);
-    INSERT OR IGNORE INTO _test_candidates SELECT e.src FROM edges e WHERE e.type LIKE '%:%' AND e.dst IN (SELECT id FROM _test_symbols) AND e.src IN (SELECT id FROM entities);
+    INSERT OR IGNORE INTO _test_candidates SELECT e.dst FROM _test_symbols t CROSS JOIN edges e ON e.src=t.id
+      WHERE e.type LIKE '%:%' AND EXISTS (SELECT 1 FROM entities en WHERE en.id=e.dst);
+    INSERT OR IGNORE INTO _test_candidates SELECT e.src FROM _test_symbols t CROSS JOIN edges e ON e.dst=t.id
+      WHERE e.type LIKE '%:%' AND EXISTS (SELECT 1 FROM entities en WHERE en.id=e.src);
     INSERT OR IGNORE INTO _test_candidates SELECT en.id FROM entities en WHERE en.defined_by IN (SELECT id FROM _test_symbols)
       OR COALESCE(json_extract(en.meta,'$.header_path'),json_extract(en.meta,'$.path')) IN (SELECT path FROM files WHERE provenance='test')`);
   const edges = raw.prepare(`DELETE FROM edges WHERE type LIKE '%:%' AND (src IN (SELECT id FROM _test_symbols) OR dst IN (SELECT id FROM _test_symbols))`).run().changes;

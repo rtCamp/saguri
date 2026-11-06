@@ -23,3 +23,12 @@ benchmarks/output/
 
 # Internal audits, benchmark evidence and working reports.
 /.docs/
+
+# Fallow's local analysis cache.
+/.fallow/
+
+# Generated benchmark evidence; keep runners, task specifications and fixtures.
+# Run outputs carry excerpts of the benchmarked repositories' source.
+/benchmarks/elementary/results/*.json
+/benchmarks/elementary/*/results.json
+/benchmarks/generalization/results.json

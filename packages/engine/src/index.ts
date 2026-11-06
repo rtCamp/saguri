@@ -35,7 +35,7 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
     }
     db=GraphDb.open({root,local:true});
     const pipelineChanged=db.getMeta('ingest_complete')!==stamp.pipeline;
-    for(const kind of registry.edgeKinds()){if(kind.control)db.db.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)',[kind.id,kind.weight]);}
+    for(const kind of registry.edgeKinds()){if(kind.control)db.db.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)',[kind.id,kind.weight]);if(kind.role)db.db.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)',[kind.id,kind.role]);}
     if(options.clustersOnly){
       const clusters=clusterGraph(db);const stamp=db.getMeta('stamp');phase('clusters');writeStatus(db,root,registry);migrateExportReceipts(db);
       if(options.canonical){db.setMeta('storage_format','canonical');publishCanonical(db);}else{db.setMeta('storage_format','mutable');db.close();}db=null;

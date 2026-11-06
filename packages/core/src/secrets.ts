@@ -12,11 +12,16 @@ export function scanSecrets(source: string): { source: string; fingerprints: str
     const value = match[2]!;
     if (/[A-Za-z]/.test(value) && /[0-9]/.test(value) && entropy(value) >= 4.5) values.add(value);
   }
+  if (!values.size) return { source, fingerprints: [] };
   const fingerprints: string[] = [];
+  const replacement = new Map<string, string>();
   for (const value of [...values].sort()) {
     const fingerprint = `secret:sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`;
     fingerprints.push(fingerprint);
-    source = source.split(value).join(fingerprint);
+    replacement.set(value, fingerprint);
   }
-  return { source, fingerprints };
+  // One pass, longest value first: a lockfile carries thousands of integrity
+  // hashes, and a split/join per value rescans the whole text each time.
+  const pattern = new RegExp([...replacement.keys()].sort((a, b) => b.length - a.length || (a < b ? -1 : 1)).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  return { source: source.replace(pattern, (value) => replacement.get(value)!), fingerprints };
 }

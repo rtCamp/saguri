@@ -20,6 +20,15 @@ export interface EdgeKind {
   readonly control: boolean;
   /** Colour for the visualizer. Pack-contributed kinds render automatically. */
   readonly color: string;
+  /**
+   * What the edge means to queries that do not know the pack, recorded in
+   * `edge_roles`: `calls` for an edge that hands control to its target the way
+   * a call does (a callback passed on, a closure, a virtual dispatch, a client
+   * request to a server handler), so callers and callees include it; `fires`
+   * for an edge that makes a hook or event run (scheduling it counts), so a
+   * hook's "fired by" lists it.
+   */
+  readonly role?: 'calls' | 'fires';
   readonly description: string;
 }
 

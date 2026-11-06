@@ -8,6 +8,8 @@ const samples:Record<string,string>={
  javascript:'/** héllo */ export class A { run(){ return "😀"; } } export function go(a){return a.run();}',
  typescript:'/** héllo */ export class A { run():string{return "😀";} } export function go(a:A):string{return a.run();}',
  tsx:'export function App(){ return <section title="😀"><Card /></section>; } function Card(){return null;}',
+ // What the indexer hands over once the pack's prepare() has blanked the template.
+ vue:'/** héllo */ export class A { run():string{return "😀";} } export function go(a:A):string{return a.run();}',
  python:'"""héllo 😀"""\nclass A:\n    def run(self):\n        return "é"\ndef go(a: A):\n    return a.run()\n',
 };
 for(const language of buildRegistry().packs().flatMap((pack)=>pack.languages??[]))test(`native ${language.id} preserves WASM extraction and coordinates`,async()=>{

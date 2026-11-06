@@ -1,0 +1,159 @@
+import { afterEach, describe, test } from 'node:test';
+import { expect } from '../../../scripts/test-assert.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+import { GraphDb } from '@saguri/core';
+import { index } from '@saguri/indexer';
+import { buildRegistry } from '@saguri/registry/packs';
+import { resolve } from '@saguri/resolve';
+import { boundaryCalls, callers, lookupCandidates, resolveHook } from '@saguri/query';
+import { buildCommands } from '@saguri/tools';
+
+import { runFrappePass } from './hooks.ts';
+import { runFrappeFacts } from './facts.ts';
+import { runModuleAliasPass } from '../../python/src/modules.ts';
+import { runVueComponentPass } from '../../js-ts/src/vue.ts';
+
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+async function build(files: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), 'sgr-frappe-reach-'));
+  dirs.push(root);
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  const db = GraphDb.open({ path: ':memory:', root });
+  const registry = buildRegistry();
+  // As the engine does: declared roles say which pack edges count as calls.
+  for (const kind of registry.edgeKinds()) {
+    if (kind.control) db.db.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)', [kind.id, kind.weight]);
+    if (kind.role) db.db.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)', [kind.id, kind.role]);
+  }
+  await index({ root, db, registry });
+  resolve({ db });
+  runModuleAliasPass(db);
+  runVueComponentPass(db);
+  await runFrappePass(db, root);
+  runFrappeFacts(db, root);
+  return db;
+}
+
+const APP = {
+  'acme/hooks.py': `
+doc_events = {"*": {"on_trash": "acme.cleanup.on_trash"}, "Todo": {"on_update": "acme.cleanup.touched"}, ("Has Role", "Todo"): {"validate": "acme.cleanup.touched"}}
+scheduler_events = {"cron": {"*/5 * * * *": ["acme.jobs.expire"]}}
+override_doctype_class = {"Assignment Rule": "acme.overrides.AcmeAssignmentRule"}
+`,
+  'acme/cleanup.py': `
+def on_trash(doc, method=None):
+    pass
+
+def touched(doc, method=None):
+    pass
+`,
+  'acme/jobs.py': `
+import frappe
+
+def expire():
+    frappe.enqueue("acme.jobs.reindex", queue="long")
+    frappe.enqueue(rebuild, queue="long")
+
+def reindex():
+    pass
+
+def rebuild():
+    pass
+`,
+  'acme/overrides.py': `
+class AcmeAssignmentRule:
+    pass
+`,
+  'acme/api.py': `
+import frappe
+
+@frappe.whitelist()
+def publish_draft(name):
+    pass
+`,
+  'frontend/src/useDraft.ts': `
+import { call, useCall } from 'frappe-ui'
+const PUBLISH = 'acme.api.publish_draft'
+export function useDraft() {
+  function publish(name: string) { return call(PUBLISH, { name }) }
+  const count = useCall({ url: '/api/v2/method/acme.jobs.reindex' })
+  return { publish, count }
+}
+`,
+  'frontend/src/components/PublishButton.vue': `<template>
+  <Button @click="publish">Publish</Button>
+</template>
+
+<script setup lang="ts">
+import { call } from 'frappe-ui'
+async function publish() {
+  await confirmFirst(() => call('acme.api.publish_draft', { name: 'x' }))
+}
+</script>
+
+<style scoped>
+.x { color: red; }
+</style>
+`,
+};
+
+describe('Frappe reach through dotted paths, hooks.py keys and the frontend', () => {
+  test('a dotted module path names a Python function', async () => {
+    const db = await build(APP);
+    expect(lookupCandidates(db, 'acme.jobs.reindex').map((c) => c.qname)).toEqual(['reindex']);
+    expect(lookupCandidates(db, 'acme.overrides.AcmeAssignmentRule').map((c) => c.qname)).toEqual(['AcmeAssignmentRule']);
+  });
+
+  test('hook finds doc events by event or DocType, cron jobs by cron, and class overrides', async () => {
+    const db = await build(APP);
+    const names = (name: string) => resolveHook(db, name).map((h) => `${h.kind} ${h.name}`).sort();
+    expect(names('on_trash')).toEqual(['doc_event *:on_trash']);
+    expect(names('cron')).toEqual(['scheduled_job cron:*/5 * * * *']);
+    expect(resolveHook(db, 'override_doctype_class')[0]!.handlers.map((h) => h.qname)).toEqual(['AcmeAssignmentRule']);
+  });
+
+  test('frappe.enqueue reaches the job function, by string or by reference', async () => {
+    const db = await build(APP);
+    const expire = lookupCandidates(db, 'acme.jobs.expire')[0]!.id;
+    const reached = db.db.prepare(`SELECT d.qname FROM edges e JOIN symbols d ON d.id = e.dst WHERE e.src = ? AND e.type = 'frappe:calls_method' ORDER BY 1`).all(expire) as { qname: string }[];
+    expect(reached.map((r) => r.qname)).toEqual(['rebuild', 'reindex']);
+  });
+
+  test('frontend call( CONST ) and useCall( { url } ) reach whitelisted methods, visible to callers and brief', async () => {
+    const db = await build(APP);
+    const publish = lookupCandidates(db, 'acme.api.publish_draft')[0]!.id;
+    expect(callers(db, publish).items.map((c) => c.qname).sort()).toEqual(['frontend/src/components/PublishButton.vue:{closure#0}', 'publish']);
+    const composable = lookupCandidates(db, 'useDraft')[0]!.id;
+    expect(boundaryCalls(db, composable).map((r) => r.qname).sort()).toEqual(['publish_draft', 'reindex']);
+  });
+
+  test('a doc event answers to "DocType event", and a tuple key registers for each DocType', async () => {
+    const db = await build(APP);
+    expect(resolveHook(db, 'Todo on_update').map((h) => h.name)).toEqual(['Todo:on_update']);
+    expect(resolveHook(db, 'Has Role:validate')[0]!.handlers.map((h) => h.qname)).toEqual(['touched']);
+    expect(resolveHook(db, 'Todo:validate')[0]!.handlers.map((h) => h.qname)).toEqual(['touched']);
+  });
+
+  test('a Vue component is a symbol by its name, and its script reaches the server', async () => {
+    const db = await build(APP);
+    const component = lookupCandidates(db, 'PublishButton');
+    expect(component.map((c) => c.qname)).toEqual(['frontend/src/components/PublishButton.vue']);
+    const publish = lookupCandidates(db, 'acme.api.publish_draft')[0]!.id;
+    expect(callers(db, publish).items.map((c) => c.path).sort()).toEqual(['frontend/src/components/PublishButton.vue', 'frontend/src/useDraft.ts']);
+    // Lines point into the .vue file itself.
+    const site = db.db.prepare("SELECT s.line_start line FROM symbols s WHERE s.name = 'publish' AND s.qname NOT LIKE '%useDraft%' AND s.kind = 'function'").get() as { line: number };
+    expect(site.line).toBe(7);
+    // The component's callees include what its inner functions and closures call.
+    const refs = buildCommands(buildRegistry()).find((tool) => tool.name === 'refs')!;
+    const callees = refs.run(db, { symbol: 'PublishButton', callees: true }) as { items: { qname: string }[] };
+    expect(callees.items.map((c) => c.qname)).toContain('publish_draft');
+  });
+});

@@ -74,6 +74,10 @@ class Context {
    * written.
    */
   classLists = new Map<string, Node[]>();
+  /** Locals holding a class name as a string, for `new $class()`: `$cls = '\\App\\Page'`. */
+  stringClasses = new Map<string, string>();
+  /** The callable being visited, so its body can add facts to its symbol. */
+  callable: { meta?: Record<string, unknown> } | null = null;
   /**
    * Loop variables that hold one of those classes in turn, while the loop body
    * is being visited: `foreach ( self::MODULES as $class_name ) { ... }`.
@@ -242,11 +246,27 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       return visitTraitUse(node, ctx);
     case 'function_call_expression':
       visitFunctionCall(node, ctx);
+      passedClassLists(node, ctx);
       break;
     case 'member_call_expression':
     case 'scoped_call_expression':
       visitMethodCall(node, ctx);
+      passedClassLists(node, ctx);
       break;
+    case 'array_creation_expression':
+      // A callable stored for later (`'item' => array( $this, 'process_post' )`).
+      // One inside a call's arguments, at any depth (`register_rest_route( ..., [
+      // 'callback' => [ $this, 'm' ] ] )`), is handed to that call: a
+      // registration, which the callee or a framework pass reads, not a call.
+      if (!insideArguments(node)) callableArrayRef(node, ctx);
+      break;
+    case 'return_statement': {
+      const value = node.namedChildren[0];
+      const classes = value?.type === 'array_creation_expression' ? onlyClassNames(value) : [];
+      if (classes.length > 0) classListRefs(classes, ctx, 'return');
+      if (value?.type === 'array_creation_expression') recordReturnedKeys(value, ctx);
+      break;
+    }
     case 'object_creation_expression':
       // An anonymous class owns its body: it opens a scope, and returns rather
       // than falling through to the generic descent below.
@@ -529,7 +549,11 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   // never overridden, so a call to it cannot dispatch anywhere else.
   const constructor = isMethod && name.toLowerCase() === '__construct';
   const isPrivate = isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'private');
-  const facts = { ...(constructor ? { initializer: true } : {}), ...(isPrivate ? { visibility: 'private' } : {}) };
+  // Protected is recorded too: a framework that exposes only public methods
+  // (WP-CLI subcommands, for one) must be able to tell them apart.
+  const isProtected = isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'protected');
+  const isStatic = isMethod && node.namedChildren.some((c) => c.type === 'static_modifier');
+  const facts = { ...(constructor ? { initializer: true } : {}), ...(isPrivate ? { visibility: 'private' } : isProtected ? { visibility: 'protected' } : {}), ...(isStatic ? { static: true } : {}) };
   const arity = arityOf(node).meta;
   ctx.addSymbol({
     scopeLocalId: outer,
@@ -541,8 +565,10 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input, name),
     ...inlineOf(node, input),
-    ...(arity || constructor || isPrivate ? { meta: { ...(arity ?? {}), ...facts } } : {}),
+    ...(arity || constructor || isPrivate || isProtected || isStatic ? { meta: { ...(arity ?? {}), ...facts } } : {}),
   });
+  const callable = ctx.callable;
+  ctx.callable = ctx.symbols.at(-1) as { meta?: Record<string, unknown> };
 
   // Declared return type, inside the function scope so it attributes here.
   const doc = docOf(node, input).doc;
@@ -552,9 +578,13 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   bindDocVariables(ctx, doc);
   // A named function has its own variables: nothing a loop outside bound.
   const loops = ctx.loopClasses;
+  const strings = ctx.stringClasses;
   ctx.loopClasses = new Map();
+  ctx.stringClasses = new Map();
   visitChildren(node, ctx, input);
   ctx.loopClasses = loops;
+  ctx.stringClasses = strings;
+  ctx.callable = callable;
   ctx.closeScope();
 }
 
@@ -804,7 +834,13 @@ function bindAssignment(node: Node, ctx: Context): void {
     ctx.assignTo = { off: right.startIndex, name: left.text };
   }
 
-  const type = newlyCreatedType(right);
+  if (left.type === 'variable_name') {
+    const named = classNameString(right);
+    if (named) ctx.stringClasses.set(left.text, named); else ctx.stringClasses.delete(left.text);
+  }
+  const created = right.type === 'object_creation_expression' && right.namedChildren[0]?.type === 'variable_name'
+    ? ctx.stringClasses.get(right.namedChildren[0]!.text) ?? null : null;
+  const type = newlyCreatedType(right) ?? created;
   // `$GLOBALS['plug'] = ...` counts as a write of `$plug`, but states no type
   // for it: a binding named `$plug` in this scope would merge with the local
   // of that name, which is a different variable. Its element binding below is
@@ -1338,8 +1374,23 @@ function visitMethodCall(node: Node, ctx: Context): void {
   });
 }
 
+/** A string literal written as a class name: `'\\App\\Page'` or `'App\\Page'`. */
+function classNameString(node: Node): string | null {
+  const literal = stringLiteral(node);
+  if (literal === null) return null;
+  const name = literal.replace(/\\\\/g, '\\').replace(/^\\+/, '');
+  return /^[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)+$/.test(name) ? name : null;
+}
+
 function visitObjectCreation(node: Node, ctx: Context): void {
   const variable = node.namedChildren[0];
+  const named = variable?.type === 'variable_name' ? ctx.stringClasses.get(variable.text) : undefined;
+  if (variable && named) {
+    // `new $class()` where `$class` holds one class name.
+    const pos = positionOf(variable);
+    ctx.addRef({ scopeLocalId: ctx.scope, name: named.split('\\').pop()!, receiver: null, role: 'new', line: pos.lineStart, col: pos.colStart, off: pos.offStart, qualified: named, meta: { classString: true } });
+    return;
+  }
   const listed = variable?.type === 'variable_name' ? ctx.loopClasses.get(variable.text) : undefined;
   if (variable && listed) {
     // `new $class_name()` over a list of classes constructs each of them.
@@ -1423,6 +1474,121 @@ function classNames(array: Node): Node[] {
     if (scope?.type === 'name' || scope?.type === 'qualified_name') names.push(scope);
   }
   return names;
+}
+
+/**
+ * The keys of an array literal a method returns, as literals a pass can fold
+ * (`self::PREFIX . 'text' => [...]`). A loop over the method's result binds
+ * these keys, which is how a settings field or option is often named.
+ */
+function recordReturnedKeys(array: Node, ctx: Context): void {
+  if (!ctx.callable) return;
+  const keys = array.namedChildren
+    .filter((element) => element.type === 'array_element_initializer' && element.namedChildren.length === 2)
+    .map((element) => {
+      const key = element.namedChildren[0]!;
+      const literal = stringLiteral(key);
+      if (literal !== null) return { kind: 'string', value: literal };
+      const constant = constantReference(key, ctx);
+      if (constant) return constant;
+      const parts = concatParts(key, ctx);
+      return parts ? { kind: 'expr', value: key.text.slice(0, 120), concat: parts } : null;
+    })
+    .filter((key): key is NonNullable<typeof key> => key !== null)
+    .slice(0, 50);
+  if (!keys.length) return;
+  const meta = ctx.callable.meta ?? (ctx.callable.meta = {});
+  meta.returnsKeys = [...((meta.returnsKeys as unknown[]) ?? []), ...keys].slice(0, 50);
+}
+
+/** Whether a node sits in a call's argument list, stopping at the enclosing statement. */
+function insideArguments(node: Node): boolean {
+  for (let current = node.parent; current; current = current.parent) {
+    if (current.type === 'arguments') return true;
+    if (current.type.endsWith('_statement') || current.type === 'compound_statement' || current.type === 'method_declaration'
+      || current.type === 'function_definition' || current.type === 'program') return false;
+  }
+  return false;
+}
+
+/**
+ * `array( $this, 'method' )`, `[ self::class, 'method' ]` or `[ Other::class, 'method' ]`
+ * written as a value: a callable the enclosing code calls later, recorded as a
+ * call of that method so the method that holds it reaches it.
+ */
+function callableArrayRef(node: Node, ctx: Context): void {
+  if (ctx.scope === null) return;
+  const elements = node.namedChildren.filter((child) => child.type === 'array_element_initializer');
+  if (elements.length !== 2 || elements.some((element) => element.namedChildren.length !== 1)) return;
+  const [first, second] = elements.map((element) => element.namedChildren[0]!) as [Node, Node];
+  const method = stringLiteral(second);
+  if (method === null || !/^[A-Za-z_]\w*$/.test(method)) return;
+  const written = first.text.replace(/^&\s*/, '');
+  let receiver: string | null = null;
+  if (written === '$this' || written.toUpperCase() === '__CLASS__') receiver = '$this';
+  else if (/^(?:self|static)::class$/i.test(written)) receiver = written.split('::')[0]!.toLowerCase();
+  else if (first.type === 'class_constant_access_expression' && /::class$/i.test(written)) receiver = written.slice(0, -7);
+  if (!receiver) return;
+  const pos = positionOf(second);
+  ctx.addRef({ scopeLocalId: ctx.scope, name: method, receiver, role: 'call', line: pos.lineStart, col: pos.colStart, off: pos.offStart, meta: { callable: true } });
+}
+
+/** Every entry an `X::class`; `[ Foo::class, 'method' ]` is a callback, not a list. */
+function onlyClassNames(array: Node): Node[] {
+  const entries = array.namedChildren.filter((entry) => entry.type === 'array_element_initializer');
+  const classes = classNames(array);
+  return classes.length > 0 && classes.length === entries.length ? classes : [];
+}
+
+/**
+ * Classes handed over as a list: `$this->load( self::CLASSES )`,
+ * `boot( [ A::class, B::class ] )`, or `return [ A::class ]` from the method a
+ * loader asks for its classes.
+ *
+ * The loader that receives the list constructs each entry through a variable
+ * (`new $class_name()`), which names no class; the list is the only place the
+ * classes are written. Each entry is recorded as a construction by the method
+ * that hands the list over, so a trace from the bootstrap reaches the modules
+ * it boots and "what loads this class" has an answer.
+ */
+function classListRefs(classes: Node[], ctx: Context, source: string, via?: number): void {
+  if (ctx.scope === null) return;
+  for (const target of classes) {
+    const pos = positionOf(target);
+    const qualified = qualifiedClassName(ctx, target.text)
+      ?? (target.text.includes('\\') ? normaliseQualified(target.text) : null);
+    ctx.addRef({
+      scopeLocalId: ctx.scope,
+      name: target.text.split('\\').pop()!,
+      receiver: null,
+      role: 'new',
+      line: pos.lineStart,
+      col: pos.colStart,
+      off: pos.offStart,
+      ...(qualified ? { qualified } : {}),
+      meta: { classList: source, ...(via !== undefined ? { via } : {}) },
+    });
+  }
+}
+
+function passedClassLists(node: Node, ctx: Context): void {
+  const args = node.namedChildren.find((c) => c.type === 'arguments');
+  // The call that receives the list, by the offset its own reference records.
+  const callee = field(node, 'name') ?? field(node, 'function');
+  const via = callee ? positionOf(callee).offStart : undefined;
+  for (const argument of args?.namedChildren ?? []) {
+    if (argument.type !== 'argument') continue;
+    const inner = argument.namedChildren[0];
+    if (inner?.type === 'class_constant_access_expression') {
+      const [scope, member] = inner.namedChildren;
+      const own = scope?.type === 'relative_scope' && (scope.text === 'self' || scope.text === 'static');
+      const classes = own && member ? ctx.classLists.get(member.text) : undefined;
+      if (classes) classListRefs(classes, ctx, inner.text, via);
+    } else if (inner?.type === 'array_creation_expression') {
+      const classes = onlyClassNames(inner);
+      if (classes.length > 0) classListRefs(classes, ctx, 'array', via);
+    }
+  }
 }
 
 /**
@@ -1639,7 +1805,7 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
     .filter((a) => a.type === 'argument')
     .map((a) => {
       const inner = a.namedChildren[0] ?? a;
-      const literal = stringLiteral(inner);
+      const literal = stringLiteral(inner) ?? magicClass(inner, ctx);
       if (literal !== null) return { kind: 'string', value: literal };
       // `"save_post_{$type}"` is NOT the literal `save_post_`. Treating it as
       // one would invent a hook and attach handlers to it. Emit a pattern with
@@ -1694,6 +1860,18 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
  * that reads the text sees no change. A property is `late` because a subclass
  * may redeclare its default.
  */
+/**
+ * `__CLASS__` as the qualified name of the class it is written in. Not in a
+ * trait, where it names whichever class uses the trait.
+ */
+function magicClass(node: Node, ctx: Context): string | null {
+  const magic = node.text.toUpperCase();
+  // `__NAMESPACE__ . '\\CLI'` names a class the same way a literal would.
+  if (magic === '__NAMESPACE__') return ctx.namespace ?? '';
+  if (magic !== '__CLASS__' || !ctx.container || ctx.containerKind === 'trait') return null;
+  return ctx.container;
+}
+
 function concatParts(node: Node, ctx: Context): Record<string, unknown>[] | null {
   const pieces: Node[] = [];
   const flatten = (n: Node, depth: number): boolean => {
@@ -1710,6 +1888,8 @@ function concatParts(node: Node, ctx: Context): Record<string, unknown>[] | null
   const parts = pieces.map((piece): Record<string, unknown> => {
     const literal = stringLiteral(piece);
     if (literal !== null) return { kind: 'string', value: literal };
+    const magic = magicClass(piece, ctx);
+    if (magic !== null) return { kind: 'string', value: magic };
     const property = thisProperty(piece);
     if (property && ctx.container) {
       return { kind: 'property', target: `${ctx.container}::$${property}`, raw: piece.text.slice(0, 120), late: true, ...(ctx.containerKind === 'trait' ? { trait: true } : {}) };
