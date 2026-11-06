@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { GraphDb, SCHEMA_VERSION, repoId, resolveRoot } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 const USAGE = `saguri ${VERSION} — an offline code graph
 
