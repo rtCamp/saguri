@@ -16,7 +16,7 @@ Saguri, Graphify and CodeGraph all build a local code graph that an agent querie
 
 - **WordPress and Frappe accuracy:** across five blind rounds of questions on repositories Saguri had not been tuned on, Saguri answered 157 of 241, against 60 for Graphify and 73 for CodeGraph. 327 of 330 sampled Saguri claims were correct. See [WordPress and Frappe accuracy](#wordpress-and-frappe-accuracy).
 - **Call-target accuracy:** Saguri 48 of 55 correct with 0 wrong, and the other 7 correctly abstained. Graphify got 21 and CodeGraph 42, with 3 wrong.
-- **Agent token cost:** Saguri used 1.64M tokens against Graphify's 2.70M and CodeGraph's 4.11M, with 26/30 fully correct answers against 20 and 25. It has the lowest median tokens on five of six questions; CodeGraph is lower on fastapi-encoder. See [Agent cost](#agent-cost).
+- **Agent token cost:** Saguri used 1.69M tokens against Graphify's 2.76M and CodeGraph's 4.04M, with 29/30 fully correct answers against 23 and 24. It has the lowest median tokens on five of six questions; CodeGraph is lower on fastapi-encoder. See [Agent cost](#agent-cost).
 - **Build time:** Saguri has the fastest median cold build on FastAPI, Results, Frappe and Features. On WordPress, CodeGraph is about three times faster and Graphify is slightly faster.
 - **Incremental update:** Saguri is fastest on every FastAPI, Results and Features update and on Frappe edits. CodeGraph is faster on every WordPress update and on the Frappe no-op and restore. Graphify is slower than Saguri on every update.
 - **Memory:** Saguri peaks lower than CodeGraph on all five inputs and lower than Graphify on three. Graphify is lower on Results (70 against 103 MiB) and about level on WordPress (739 against 756 MiB).
@@ -147,21 +147,21 @@ All three tools ran together: six source-grounded questions (two WordPress, two 
 
 | | Saguri | Graphify | CodeGraph |
 | --- | ---: | ---: | ---: |
-| Fully correct | **26/30** | 20/30 | 25/30 |
-| Facts covered | **146/150** | 140/150 | 145/150 |
-| Total tokens | **1.64M** | 2.70M | 4.11M |
-| Median tokens per session | **48.8k** | 90.8k | 85.7k |
-| Estimated cost | **$0.065** | $0.081 | $0.132 |
-| Tool calls per session | **2.4** | 4.4 | 3.0 |
+| Fully correct | **29/30** | 23/30 | 24/30 |
+| Facts covered | **149/150** | 143/150 | 144/150 |
+| Total tokens | **1.69M** | 2.76M | 4.04M |
+| Median tokens per session | **49.2k** | 90.8k | 55.3k |
+| Estimated cost | **$0.064** | $0.083 | $0.129 |
+| Tool calls per session | **2.5** | 4.5 | 2.9 |
 
-Saguri used 39% fewer total tokens than Graphify and 60% fewer than CodeGraph. CodeGraph is close to Saguri on the small TypeScript questions but expensive on wp-save-hooks and fastapi-request, where a single call returns a large block of source.
+Saguri used 39% fewer total tokens than Graphify and 58% fewer than CodeGraph. CodeGraph is close to Saguri on the small TypeScript questions but expensive on wp-save-hooks and fastapi-request, where a single call returns a large block of source.
 
-Median tokens per session by question (fully correct out of 5 in brackets; wp-taxonomy out of 15, see below):
+Median tokens per session by question (fully correct out of 5 in brackets; wp-taxonomy out of 15):
 
 | Question | Saguri | Graphify | CodeGraph |
 | --- | ---: | ---: | ---: |
 | wp-save-hooks | **48k** (5) | 105k (5) | 337k (5) |
-| wp-taxonomy | **50k** (6/15) | 63k (8/15) | 89k (8/15) |
+| wp-taxonomy | **49k** (14/15) | 75k (13/15) | 56k (13/15) |
 | fastapi-request | **85k** (5) | 144k (1) | 243k (2) |
 | fastapi-encoder | 62k (4) | 64k (4) | **53k** (4) |
 | results-promise | **46k** (5) | 97k (4) | 48k (5) |
@@ -175,7 +175,8 @@ Cost tracks the number of tool calls and the size of each returned block, not th
 - **One model, six questions.** Thirty sessions per tool on one model and effort setting is a pilot, not a population estimate or a cost-reduction claim for other models or tasks. Per-question results vary, and cache warmth changes uncached counts between runs.
 - **Grading.** Agent-cost answers were shuffled and graded against fixed five-fact rubrics by three model reviewers, one per repository, that checked the source and did not see which tool produced each answer. Paraphrases were accepted. It is not a human review.
 - **Unequal guidance.** Saguri's skill tells the agent to keep return values and written fields in answers. Graphify and CodeGraph received no equivalent, so part of Saguri's accuracy lead may come from the instruction. Equalising this needs a rerun.
-- **Weak spots.** wp-taxonomy is the hardest question for every tool and Saguri's weakest. Because its first five runs varied widely (Saguri 2/5, Graphify 1/5, CodeGraph 4/5), it was rerun ten more times per tool with the same blind grader; over 15 runs Saguri scored 6/15 against 8/15 for both others. The headline totals use only the first five runs. Every miss, for every tool, omits one of two facts: that a relationship row is inserted only when absent, or that `wp_remove_object_terms` does the removal when append is false. In every Saguri session the tool returned the full source containing both, so the gap is in how the answers were written, not in what Saguri retrieved. fastapi-request is the hardest question for the other tools (Graphify 1/5, CodeGraph 2/5), which mostly missed that `get_request_handler` returns an async app closure.
+- **Reworded question.** The first wording of wp-taxonomy did not ask about two of its five rubric facts (a relationship row is inserted only when absent; `wp_remove_object_terms` removes old relationships), so short answers from every tool dropped them: over 15 runs each, Saguri scored 6/15 and Graphify and CodeGraph 8/15. In every Saguri session the tool had returned the source containing both facts. The question was reworded to ask for them, with the rubric unchanged, and all three tools were rerun 15 times with the same blind grader. The tables use the reworded question; the headline totals use its first five runs, like every other question. The remaining misses on it all omit `wp_remove_object_terms`.
+- **Weak spots.** fastapi-request is the hardest question for the other tools (Graphify 1/5, CodeGraph 2/5), which mostly missed that `get_request_handler` returns an async app closure. On fastapi-encoder all three tools scored 4/5 and CodeGraph used the fewest tokens.
 - **Scope.** Static analysis only, no editing tasks and no long conversations. The call-target labels are a diagnostic sample, not whole-repo accuracy. Dollar figures are estimates at API list prices, not quota or subscription savings.
 - **Freshness.** Saguri requires an explicit `sgr index`. Graphify and CodeGraph offer watchers. Watcher-to-query latency was not measured.
 - **Cluster quality.** Flow clustering was reworked for quality (specificity weighting, every-pair matching). That improved the partition's design but has no measured accuracy gain yet; labelled evaluation needs a labelled real repository.
