@@ -1,6 +1,11 @@
 # Saguri vs Graphify vs CodeGraph
 
-How Saguri compares with Graphify 0.9.82 and CodeGraph 1.6.2 on local build cost, accuracy and agent token cost. All numbers are measured, small-sample and local. Read the [limits](#limits-and-what-is-not-claimed) before quoting them.
+How Saguri compares with Graphify and CodeGraph 1.6.2 on accuracy for WordPress and Frappe work, local build cost and agent token cost. All numbers are measured, small-sample and local. Read the [limits](#limits-and-what-is-not-claimed) before quoting them.
+
+The measurements come from two points in time:
+
+- **WordPress and Frappe accuracy:** Saguri 0.2.0 against Graphify 0.9.102, November 2026.
+- **Build speed, framework features, call-target accuracy and agent cost:** Saguri 0.1.0 against Graphify 0.9.82, October 2026. These have not been rerun on 0.2.0. See [what 0.2.0 may change](#what-020-may-change).
 
 Saguri, Graphify and CodeGraph all build a local code graph that an agent queries instead of reading files. They differ in what they extract, how they hand results to a model and how they stay fresh.
 
@@ -14,13 +19,55 @@ Saguri, Graphify and CodeGraph all build a local code graph that an agent querie
 
 ## Summary
 
-- **Build time:** Saguri has the fastest median cold build on FastAPI, Results and Frappe. CodeGraph is faster on WordPress and Features. Graphify is slower than Saguri on all five inputs.
-- **Incremental update:** Saguri is fastest or tied on every no-op and most edits. Graphify is 2–11× slower. CodeGraph is faster than Saguri only on the WordPress one-file edit.
-- **Call-target accuracy:** Saguri 46 of 55 correct with 0 wrong, against Graphify 21 and CodeGraph 42.
-- **Agent token cost:** in a concurrent run of all three tools, Saguri used 1.41M tokens against Graphify's 2.50M and CodeGraph's 3.40M, with 28/30 fully correct answers against 23 and 27. It has the lowest median tokens on all six questions. Its one accuracy gap is fastapi-encoder, 4/5 against 5/5 for the others. See [Agent cost](#agent-cost).
-- **Memory:** Saguri beats Graphify on four of five inputs. On the tiny Results repo Saguri peaks at 110 MiB against Graphify's 69 MiB.
+- **WordPress and Frappe accuracy:** across five blind rounds of questions on repositories Saguri had not been tuned on, Saguri answered 157 of 241, against 60 for Graphify and 73 for CodeGraph. 327 of 330 sampled Saguri claims were correct. See [WordPress and Frappe accuracy](#wordpress-and-frappe-accuracy).
+- **Build time (0.1.0):** Saguri has the fastest median cold build on FastAPI, Results and Frappe. CodeGraph is faster on WordPress and Features. Graphify is slower than Saguri on all five inputs.
+- **Incremental update (0.1.0):** Saguri is fastest or tied on every no-op and most edits. Graphify is 2–11× slower. CodeGraph is faster than Saguri only on the WordPress one-file edit.
+- **Call-target accuracy (0.1.0):** Saguri 46 of 55 correct with 0 wrong, against Graphify 21 and CodeGraph 42.
+- **Agent token cost (0.1.0):** in a concurrent run of all three tools, Saguri used 1.41M tokens against Graphify's 2.50M and CodeGraph's 3.40M, with 28/30 fully correct answers against 23 and 27. It has the lowest median tokens on all six questions. Its one accuracy gap is fastapi-encoder, 4/5 against 5/5 for the others. See [Agent cost](#agent-cost).
+- **Memory (0.1.0):** Saguri beats Graphify on four of five inputs. On the tiny Results repo Saguri peaks at 110 MiB against Graphify's 69 MiB.
+
+## WordPress and Frappe accuracy
+
+Questions about real WordPress plugins, a classic theme, Frappe apps and WordPress plugins. Method and task files are in [`benchmarks/elementary`](../benchmarks/elementary/README.md).
+
+- **Blind questions:** agents wrote each question from the source alone, without seeing any tool's output. Each key lists file:line evidence, required patterns and, where useful, forbidden patterns that catch wrong answers.
+- **Audited keys:** a separate agent re-checked every key against the source before any tool ran.
+- **Frozen snapshot:** Saguri was frozen before grading. Graphify 0.9.102 and CodeGraph 1.6.2 ran the same questions through their nearest commands, graded by the same harness.
+
+### Blind results (before any fix for that round)
+
+| Round | Code | Saguri | Graphify | CodeGraph |
+| --- | --- | ---: | ---: | ---: |
+| 1 | WordPress plugins (two-factor, nginx-helper, plugin-check) | **29**/50 | 7 | 12 |
+| 2 | WordPress plugins (health-check, S3-Uploads, wordpress-importer) | **36**/43 | 9 | 7 |
+| 3 | WordPress plugins (duplicate-post, wp-super-cache, wp-redis) | **38**/44 | 16 | 16 |
+| 4 | Frappe apps and WordPress plugins (helpdesk, gameplan, private-plugin-a, private-plugin-b) | **26**/58 | 14 | 19 |
+| 5 | Frappe apps and a classic theme (crm, insights, Twenty Twenty) | **28**/46 | 14 | 19 |
+| **Total** | | **157/241** (65%) | 60 (25%) | 73 (30%) |
+
+Saguri led every round. Its weakest round was round 4, at 26 of 58 on Frappe apps and migration tooling.
+
+**Precision:** an independent agent checked 330 concrete claims sampled from Saguri's answers against the source, and 327 were correct. The 3 wrong ones were WP-CLI subcommands produced by protected helpers. 0.2.0 fixes them.
+
+### Saguri 0.2.0 on the same sets (tuning numbers, not blind)
+
+After a round was graded, its misses guided fixes, so these scores show what the fixes recovered. They do not show accuracy on new code.
+
+| Set | Score |
+| --- | ---: |
+| Elementary audit | 27/27 |
+| Held-out audit questions | 20/20 |
+| Round 1 | 48/50 |
+| Round 2 | 39/43 |
+| Round 3 | 44/44 |
+| Round 4 | 51/58 |
+| Round 5 | 40/46 |
+
+A new blind round is needed to show whether these fixes generalise.
 
 ## Build and update speed
+
+Measured on Saguri 0.1.0 with Graphify 0.9.82.
 
 Three repetitions, serial runs with rotating tool order, identical source bytes in isolated copies, fresh caches. Saguri's build includes flows, clusters and full-text search; Graphify runs deterministic code-only extraction with communities; CodeGraph uses its default init. The feature sets are not identical.
 
@@ -61,7 +108,7 @@ Saguri's WordPress build runs at 580–602 MiB peak with four parser workers. Ei
 
 ## Framework and cluster features
 
-A small check on the two bundled demos (`demos/wordpress`, `demos/frappe`), run with Graphify 0.9.82 (`graphify update`, code-only) and CodeGraph 1.6.2 (`init`) on the same files. The demos are tiny, so this shows which feature exists, not how well it scales. Each tool also ran through its own query commands (`path`, `explain`, `query`, `node`, `explore`).
+Measured on Saguri 0.1.0. A small check on the two bundled demos (`demos/wordpress`, `demos/frappe`), run with Graphify 0.9.82 (`graphify update`, code-only) and CodeGraph 1.6.2 (`init`) on the same files. The demos are tiny, so this shows which feature exists, not how well it scales. Each tool also ran through its own query commands (`path`, `explain`, `query`, `node`, `explore`).
 
 | Question | Saguri | Graphify | CodeGraph |
 | --- | --- | --- | --- |
@@ -77,9 +124,9 @@ What this means: Graphify and CodeGraph resolve ordinary calls inside a file but
 
 Not checked: Graphify's LLM semantic extraction (it needs an API key and was excluded to keep every tool offline), CodeGraph features beyond its CLI, and behaviour on larger WordPress or Frappe codebases.
 
-## Accuracy
+## Call-target accuracy
 
-55 fixed real-source call sites, including 7 where the correct answer is to abstain. A site fails if it misses the target or adds a wrong one.
+Measured on Saguri 0.1.0 with Graphify 0.9.82. 55 fixed real-source call sites, including 7 where the correct answer is to abstain. A site fails if it misses the target or adds a wrong one.
 
 | Outcome | Saguri | Graphify | CodeGraph |
 | --- | ---: | ---: | ---: |
@@ -93,7 +140,7 @@ On a separate 23-site ambiguity and builtin trap corpus, Saguri gets 23/23, Grap
 
 ## Agent cost
 
-All three tools ran together on the current Saguri build: six source-grounded questions (two WordPress, two FastAPI, two TypeScript Results) on Luna 6 (`gpt-6-luna`) at high reasoning effort, five repetitions each, 30 sessions per tool and 90 in total. Each question has a five-fact rubric, and an answer counts as fully correct only if it covers all five facts without a false claim. Totals are provider-reported across every model and tool cycle, including fallback source reads. Cached input is a subset of input and is not added again. Cost is an estimate at Standard API rates ($0.10/M input, $0.01/M cached input, $0.50/M output).
+All three tools ran together on Saguri 0.1.0 and Graphify 0.9.82: six source-grounded questions (two WordPress, two FastAPI, two TypeScript Results) on Luna 6 (`gpt-6-luna`) at high reasoning effort, five repetitions each, 30 sessions per tool and 90 in total. Each question has a five-fact rubric, and an answer counts as fully correct only if it covers all five facts without a false claim. Totals are provider-reported across every model and tool cycle, including fallback source reads. Cached input is a subset of input and is not added again. Cost is an estimate at Standard API rates ($0.10/M input, $0.01/M cached input, $0.50/M output).
 
 | | Saguri | Graphify | CodeGraph |
 | --- | ---: | ---: | ---: |
@@ -119,8 +166,18 @@ Median tokens per session by question (fully correct out of 5 in brackets):
 
 Cost tracks the number of tool calls and the size of each returned block, not the code a session ends up needing: each extra call re-sends the whole conversation. Saguri batches symbols into one `show` call, returns the full body when it fits and an outline when it does not, and reads bounded `--lines` ranges, so most sessions need two calls.
 
+## What 0.2.0 may change
+
+The 0.1.0 sections above were not rerun. Changes in 0.2.0 that can move them:
+
+- **Vue parsing:** `.vue` single-file components are now parsed. On Frappe crm (381 `.vue` files), a cold index went from about 2.6 s to 3.0 s and the index from about 19 MB to 30 MB. Repos without Vue files are unaffected by this.
+- **Heuristic edges by default:** virtual dispatch (confidence 0.6), override dispatch (0.7) and a labelled 0.3 path fallback. These add call targets, so call-target results can move in either direction.
+- **More calls counted:** stored callables, `frappe.enqueue` and frontend calls to whitelisted server methods now count as calls in `refs` and `impact`. Answers can get longer, which affects agent token cost.
+- **Faster stages:** secret scanning is now linear, test-fact pruning is cheaper, and identity comes from one `git status` process.
+
 ## Limits and what is not claimed
 
+- **WordPress and Frappe rounds.** Grading is pattern-based: an answer passes when the required patterns appear and no forbidden pattern does. Graphify and CodeGraph ran through their nearest commands (`explain`, `query`, `affected`; `callees`, `callers`, `explore`), which do not map one-to-one onto Saguri's commands. Each round was blind only once; later scores on the same set are tuning results. The precision sample covers Saguri only.
 - **One model, six questions.** Thirty sessions per tool on one model and effort setting is a pilot, not a population estimate or a cost-reduction claim for other models or tasks. Per-question results vary, and cache warmth changes uncached counts between runs.
 - **Grading.** Answers were graded against fixed five-fact rubrics by a single model reviewer that did not see which tool produced each answer. The grading is strict on some facts and lenient on others (for example, paraphrases of function names were accepted). It is not a human review.
 - **Unequal guidance.** Saguri's skill tells the agent to keep return values and written fields in answers. Graphify and CodeGraph received no equivalent, so part of Saguri's accuracy lead may come from the instruction. Equalising this needs a rerun.
@@ -138,4 +195,10 @@ python3 scripts/benchmark-three-tools.py --reps 3
 python3 scripts/benchmark-agent-tokens.py --reps 5 --model gpt-6-luna --effort high --arms saguri,graphify,codegraph
 ```
 
-Questions and rubrics are in `benchmarks/token-tasks.json`. The indexes come from `--indexes-from <three-tool-benchmark dir>`. Graphify 0.9.82 and Node 24+ must be installed, and the agent runner needs a signed-in Codex CLI. Raw measurement JSON and the internal reports stay in the gitignored `.docs/` directory.
+For the WordPress and Frappe rounds, `<corpora-root>/<tool>/<repo>` holds an indexed copy of each repository. The repositories and their `results.json` files are not committed.
+
+```sh
+python3 benchmarks/elementary/run.py <corpora-root> out.json --tools saguri,graphify,codegraph --tasks benchmarks/elementary/round5/tasks-round5.json
+```
+
+Questions and rubrics for the agent-cost pilot are in `benchmarks/token-tasks.json`. The indexes come from `--indexes-from <three-tool-benchmark dir>`. Graphify 0.9.82 and Node 24+ must be installed, and the agent runner needs a signed-in Codex CLI. Raw measurement JSON and the internal reports stay in the gitignored `.docs/` directory.
