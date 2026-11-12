@@ -69,6 +69,6 @@ Rename/history mapping and resumable export cursors remain future work. Docs, is
 
 ## Verification status
 
-[Implementation status](docs/implementation-status.md) distinguishes working features from deferred labels, human review and benchmark gates. [PLAN.md](PLAN.md) and [spec.md](spec.md) remain the full requirements. No agent-cost reduction claim has been established.
+[Implementation status](docs/implementation-status.md) distinguishes working features from deferred labels, human review and benchmark gates. [PLAN.md](PLAN.md) and [spec.md](spec.md) remain the full requirements. A small agent-cost pilot is in the [comparison](docs/comparison.md#agent-cost); the formal multi-model benchmark has not been run, so no general cost-reduction claim is made.
 
 Published documentation lives in `docs/`. Internal audits, performance reports, comparison diagrams and raw measurements live locally in the gitignored `.docs/` directory. Benchmark/report scripts write their documentation outputs there.
