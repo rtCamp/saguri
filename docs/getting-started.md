@@ -1,16 +1,31 @@
 # Getting started
 
-This guide installs `sgr`, indexes the bundled WordPress demo, runs the first queries against it, and sets up a coding agent to use it. It takes about fifteen minutes, most of it the first `npm ci`.
+This guide installs `sgr`, indexes the bundled WordPress demo, runs the first queries against it, and sets up a coding agent to use it. It takes about fifteen minutes.
 
 ## Prerequisites
 
 - **Node 24 or newer** and npm. Check with `node -v`.
-- **Git**, with access to the private `rtCamp/saguri` repository over SSH or authenticated HTTPS.
+- A GitHub [personal access token (classic)](https://github.com/settings/tokens) with the `read:packages` scope. Fine-grained tokens do not work with the npm registry.
+- **Git**, with access to the private `rtCamp/saguri` repository, for the demo in step 2 or a checkout install.
 - On a platform without a prebuilt Tree-sitter binding, a C/C++ compiler toolchain, so npm can build the native grammars.
 
 ## 1. Install
 
-An installable `@rtcamp/saguri` package is in preparation. Until it ships, install from a Git checkout:
+`@rtcamp/saguri` is published to rtCamp's private GitHub Packages registry. Point the `@rtcamp` scope at it and store your token once, then install globally:
+
+```sh
+npm config set @rtcamp:registry https://npm.pkg.github.com
+npm config set //npm.pkg.github.com/:_authToken <your-token>
+npm install -g @rtcamp/saguri
+```
+
+Install it globally rather than as a project dependency: the agent skill and instructions from step 4 tell the agent to run `sgr` by name, so it must be on PATH. Third-party packages come from npm during the install; indexing and queries run locally afterwards.
+
+npm may warn that Tree-sitter install scripts are not covered by `allowScripts`. The prebuilt grammars load without them; the `doctor` check below is the real installation test.
+
+### From a Git checkout
+
+To run an unreleased revision, build it from a checkout instead:
 
 ```sh
 git clone https://github.com/rtCamp/saguri.git
@@ -18,11 +33,7 @@ cd saguri
 sh scripts/install.sh
 ```
 
-`scripts/install.sh` runs `npm ci`, compiles the workspace into `dist/`, and installs its production dependencies inside `dist/`. Third-party packages come from npm during this step; indexing and queries run locally afterwards.
-
-npm may warn that Tree-sitter install scripts are not covered by `allowScripts`. The `doctor` check below is the real installation test.
-
-Put `sgr` on your PATH with a user-local link into the checkout:
+`scripts/install.sh` runs `npm ci`, compiles the workspace into `dist/`, and installs its production dependencies inside `dist/`. Put `sgr` on your PATH with a user-local link into the checkout:
 
 ```sh
 chmod +x dist/packages/cli/src/bin.js
@@ -44,10 +55,11 @@ sgr doctor
 
 ## 2. Index a project
 
-Copy the WordPress demo somewhere outside the checkout so the index does not land in the Saguri repository, then index it:
+The demo lives in the Saguri repository. Copy it somewhere outside any checkout so the index does not land in the Saguri repository, then index it:
 
 ```sh
-cp -R demos/wordpress /tmp/saguri-demo
+git clone --depth 1 https://github.com/rtCamp/saguri.git /tmp/saguri-source
+cp -R /tmp/saguri-source/demos/wordpress /tmp/saguri-demo
 sgr index /tmp/saguri-demo
 ```
 
@@ -107,7 +119,7 @@ Add `--json` for full records or `--compact` for structured, de-duplicated rows.
 sgr install /path/to/project
 ```
 
-This writes the Saguri skill to `.claude/skills/saguri/` and `.agents/saguri/`, adds a marked block to `CLAUDE.md` (or `AGENTS.md` when there is no `CLAUDE.md`), and adds a Claude Code prompt hook in `.claude/settings.json` that points structural questions at `sgr`. The agent needs `sgr` on its PATH.
+This writes the Saguri skill to `.claude/skills/saguri/` and `.agents/saguri/`, adds a marked block to `CLAUDE.md` (or `AGENTS.md` when there is no `CLAUDE.md`), and adds a Claude Code prompt hook (`.claude/hooks/saguri.mjs`, registered in `.claude/settings.json` through `$CLAUDE_PROJECT_DIR`) that points structural questions at `sgr`. The hook path is relative to the project, so `.claude/` can be committed. The agent needs `sgr` on its PATH.
 
 - `--no-skill`, `--no-instructions` and `--no-hook` skip a part.
 - `--pre-tool` also nudges broad searches toward `sgr`.
@@ -121,15 +133,12 @@ sgr uninstall /path/to/project
 
 ## 5. Keep it up to date
 
-From the Saguri checkout:
-
 ```sh
-git pull --ff-only
-sh scripts/install.sh
+npm install -g @rtcamp/saguri@latest
 sgr doctor
 ```
 
-Then reindex your projects. For a reproducible service install, check out a reviewed commit or release tag before running the installer and record `git rev-parse HEAD`; older builds refuse a newer database schema.
+Then reindex your projects. For a reproducible install, pin a version (`npm install -g @rtcamp/saguri@0.2.2`); older builds refuse a newer database schema. A checkout install updates with `git pull --ff-only` and `sh scripts/install.sh`.
 
 ## Next steps
 
