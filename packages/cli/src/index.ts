@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { GraphDb, SCHEMA_VERSION, repoId, resolveRoot } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
 
-export const VERSION = '0.2.0';
+/** The root manifest is the one version source: `dist/package.json` and the
+ * published package carry the same file at the same relative path, and the
+ * index identity reads it too. */
+export const VERSION: string = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version;
 
 const USAGE = `saguri ${VERSION} — an offline code graph
 
