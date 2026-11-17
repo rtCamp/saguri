@@ -34,6 +34,8 @@ for (const path of globSync(['dist/packages/**/*.js', 'dist/packs/**/*.js'])) {
   if (source !== rewritten) writeFileSync(path, rewritten);
 }
 for (const path of globSync('packs/*/src/*.json')) { mkdirSync(`dist/${path.slice(0,path.lastIndexOf('/'))}`,{recursive:true}); cpSync(path,`dist/${path}`); }
+// The license and the generated WordPress catalogs' upstream notices ship with the build.
+for (const path of ['LICENSE', ...globSync('packs/*/*-LICENSE')]) cpSync(path, `dist/${path}`);
 for (const directory of ['grammars', 'skills']) cpSync(directory, `dist/${directory}`, { recursive: true });
 cpSync('package-lock.json','dist/package-lock.json');
 // npm excludes package-lock.json from published tarballs; retain its runtime identity.
