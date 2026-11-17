@@ -348,7 +348,7 @@ export interface DoctorReport {
 async function doctor(root: string, local: boolean): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
 
-  checks.push({ name: 'runtime', ok: true, detail: `node ${process.versions.node}` });
+  checks.push({ name: 'runtime', ok: Number(process.versions.node.split('.')[0]) >= 24, detail: `node ${process.versions.node} (24+ required)` });
 
   let db: GraphDb | null = null;
   try {
