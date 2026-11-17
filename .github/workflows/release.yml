@@ -1,0 +1,94 @@
+name: Release Package
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release (e.g. v0.2.1)'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish:
+    name: Build, Publish & Release
+    runs-on: [self-hosted]
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@rtcamp'
+
+      - name: Validate release version
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          if (name !== '@rtcamp/saguri' || process.env.RELEASE_TAG !== `v${version}`) {
+            throw new Error('Release tag must match the @rtcamp/saguri package version.');
+          }
+          NODE
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate code
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build workspace
+        run: npm run build
+
+      - name: Install production dependencies in dist
+        working-directory: dist
+        run: npm ci --omit=dev
+
+      - name: Verify production runtime
+        working-directory: dist
+        run: node packages/cli/src/bin.js doctor --json
+
+      - name: Verify packed installation
+        working-directory: dist
+        run: |
+          PACKAGE_DIR=$(mktemp -d)
+          PACKAGE_FILE=$(npm pack --silent --workspaces=false --pack-destination "$PACKAGE_DIR")
+          npm install --prefix "$PACKAGE_DIR/install" --omit=dev "$PACKAGE_DIR/$PACKAGE_FILE"
+          "$PACKAGE_DIR/install/node_modules/.bin/sgr" doctor --json
+          mkdir "$PACKAGE_DIR/fixture"
+          cp ../demos/wordpress/plugin.php "$PACKAGE_DIR/fixture/plugin.php"
+          "$PACKAGE_DIR/install/node_modules/.bin/sgr" index "$PACKAGE_DIR/fixture" --json
+
+      - name: Create release archive
+        run: tar -czf "saguri-${RELEASE_TAG}.tar.gz" -C dist .
+
+      - name: Publish to GitHub Packages
+        working-directory: dist
+        run: npm publish --workspaces=false
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create GitHub Release
+        run: gh release create "$RELEASE_TAG" "saguri-${RELEASE_TAG}.tar.gz" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
