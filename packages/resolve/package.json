@@ -1,6 +1,6 @@
 {
   "name": "@saguri/resolve",
-  "version": "0.2.2",
+  "version": "0.2.1",
   "license": "GPL-2.0-or-later",
   "private": true,
   "type": "module",
