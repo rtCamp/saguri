@@ -48,6 +48,24 @@ test('PHPDoc, JSDoc, Google, NumPy and reST retain author summaries',()=>{
 test('installer preserves JSONC settings and uninstall retains user additions',()=>{
   const root=mkdtempSync(join(tmpdir(),'saguri-install-'));try{mkdirSync(join(root,'.claude'));const original='{\n // keep this comment\n "permissions": {"allow": ["Read",],},\n}\n';writeFileSync(join(root,'.claude','settings.json'),original);writeFileSync(join(root,'AGENTS.md'),'Original instructions.\n');install({root,preTool:true});const first=readFileSync(join(root,'.claude','settings.json'),'utf8');assert.ok(first.includes('// keep this comment'));install({root,preTool:true});assert.equal(readFileSync(join(root,'.claude','settings.json'),'utf8'),first);writeFileSync(join(root,'AGENTS.md'),readFileSync(join(root,'AGENTS.md'),'utf8')+'User addition.\n');uninstall(root);assert.equal(readFileSync(join(root,'.claude','settings.json'),'utf8'),original);assert.ok(readFileSync(join(root,'AGENTS.md'),'utf8').includes('User addition.'));assert.ok(!readFileSync(join(root,'AGENTS.md'),'utf8').includes('saguri:start'));}finally{rmSync(root,{recursive:true,force:true});}
 });
+test('installed hook command names no machine path and replaces an absolute one', () => {
+  const root = mkdtempSync(join(tmpdir(), 'saguri-install-'));
+  try {
+    const legacy = `node ${JSON.stringify(join(root, '.saguri', 'hook.mjs'))}`;
+    mkdirSync(join(root, '.saguri'));
+    writeFileSync(join(root, '.saguri', 'install.json'), JSON.stringify({ files: [], hookCommand: legacy, hookEvents: ['UserPromptSubmit'] }));
+    mkdirSync(join(root, '.claude'));
+    writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: legacy }] }] } }));
+    install({ root });
+    const text = readFileSync(join(root, '.claude', 'settings.json'), 'utf8');
+    assert.ok(!text.includes(root));
+    const commands = JSON.parse(text).hooks.UserPromptSubmit.flatMap((entry: { hooks: { command: string }[] }) => entry.hooks.map((hook) => hook.command));
+    assert.deepEqual(commands, ['node "$CLAUDE_PROJECT_DIR/.claude/hooks/saguri.mjs"']);
+    assert.ok(readFileSync(join(root, '.claude', 'hooks', 'saguri.mjs'), 'utf8').includes('structural'));
+    uninstall(root);
+    assert.equal(JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8')).hooks?.UserPromptSubmit, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 test('concurrent index lock fails with the distinct lock error',()=>{const root=mkdtempSync(join(tmpdir(),'saguri-lock-'));try{const release=acquireIndexLock(root);assert.throws(()=>acquireIndexLock(root),IndexLocked);release();acquireIndexLock(root)();}finally{rmSync(root,{recursive:true,force:true});}});
 test('pagination emits stable cursors and rejects them after results change',()=>{const items=Array.from({length:30},(_,id)=>({id,path:'app.ts',qname:`function_${id}`,summary:'x'.repeat(80)}));const first=JSON.parse(formatResult(items,{json:true,budget:200}).text);assert.ok(first.truncated);assert.ok(first.cursor);const next=JSON.parse(formatResult(items,{json:true,budget:200,cursor:first.cursor}).text);assert.ok(next.items[0].id>first.items[0].id);assert.throws(()=>formatResult([...items,{id:99}],{json:true,cursor:first.cursor}));});
 test('flow families sharing members have distinct deterministic IDs',()=>{
