@@ -70,6 +70,8 @@ jobs:
         uses: rtCamp/action-docusaurus-build@b671d6800c68a74da8913edb9321422fe8afaedc
         with:
           site-title: Saguri
+          # The self-hosted runners lack libatomic, which Node 26 (the action's lts/* default) needs.
+          node-version: 24
           site-url: ${{ steps.pages.outputs.origin }}
           base-url: ${{ steps.pages.outputs.base_url && format('{0}/', steps.pages.outputs.base_path) || '' }}
           sidebar: >-
