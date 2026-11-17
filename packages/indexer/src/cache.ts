@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, renameSync, globSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, renameSync, globSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileContentHash } from '@saguri/core';
@@ -12,7 +12,10 @@ export function versionStamp(languages: readonly { id: string; grammarPath: stri
   parts.push('web-tree-sitter:0.24.7', 'secret-rules:1');
   // Native modules are version-pinned in the lockfile. Hash those identities
   // without loading unused grammars or allocating base64 copies of WASM files.
-  if(languages.some((language)=>language.nativeGrammar))parts.push(fileContentHash(readFileSync(join(base,'package-lock.json'))));
+  if (languages.some((language) => language.nativeGrammar)) {
+    const lockfile = join(base, existsSync(join(base, 'dependency-lock.json')) ? 'dependency-lock.json' : 'package-lock.json');
+    parts.push(fileContentHash(readFileSync(lockfile)));
+  }
   for (const language of languages) parts.push(`${language.id}:${language.nativeGrammar?JSON.stringify(language.nativeGrammar):fileContentHash(readFileSync(language.grammarPath))}:${fileContentHash(String(language.extract))}`);
   return fileContentHash(parts.join('|'));
 }

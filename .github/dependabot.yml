@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: 'npm'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 10
+    # Update these together by hand, including overrides, cache stamps and catalog.
+    ignore:
+      - dependency-name: 'tree-sitter'
+      - dependency-name: 'tree-sitter-*'
+      - dependency-name: 'web-tree-sitter'
+      - dependency-name: '@wp-hooks/wordpress-core'
+
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 10
