@@ -1,74 +1,120 @@
-# saguri
+<h1 align="center">Saguri</h1>
 
-Internal, offline code graphs for JavaScript/TypeScript, PHP, Python, WordPress and Frappe. Source, config and author doc comments supply every fact. No model calls or embeddings.
+<p align="center">
+  <a href="https://www.repostatus.org/#active"><img src="https://www.repostatus.org/badges/latest/active.svg" alt="Project Status: Active"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg" alt="License: GPL-2.0-or-later"></a>
+  <img src="https://img.shields.io/badge/Node-24%2B-5fa04e.svg" alt="Node 24+">
+</p>
 
-Requires Node 24+ and npm. From this checkout:
+<p align="center">
+  An offline code graph for <b>JavaScript, TypeScript, PHP and Python</b>, with
+  WordPress and Frappe built in. <code>sgr</code> answers structural questions —
+  who calls this, what handles this hook, how does A reach B, what breaks if I
+  change it — so a coding agent or a developer can stop grepping.
+</p>
+
+---
+
+Saguri indexes one repository into a single SQLite file under `<repo>/.saguri/`, then answers queries from it as compact text or JSON. Every fact comes from source code, configuration and author doc comments. It makes no model calls and creates no embeddings, at index time or at query time.
+
+> Saguri is in an **internal rollout**: rtCamp engineers use it first and send feedback. Install it from the private repository as described below.
+
+## Get started
+
+You need Node 24 or newer, npm, Git and access to the private `rtCamp/saguri` repository.
 
 ```sh
-npm ci
-npm run typecheck
-npm test
-npm run build
-npm run sgr -- help
+git clone https://github.com/rtCamp/saguri.git
+cd saguri
+sh scripts/install.sh                     # npm ci, build, production install inside dist/
+chmod +x dist/packages/cli/src/bin.js
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/dist/packages/cli/src/bin.js" "$HOME/.local/bin/sgr"
+sgr doctor --json                         # needs ~/.local/bin on PATH
 ```
 
-The compiled workspace is in `dist/`. Run `npm ci --omit=dev` **from inside `dist/`** before using it independently, then `node packages/cli/src/bin.js help`. `scripts/install.sh` performs those steps.
-
-For private Git-clone installation, PATH setup, project queries and Consumer exports, see the [consumer guide](docs/consumer-guide.md). For package ownership, the engine API, storage, export semantics and deployment contracts, see the [technical guide](docs/technical-guide.md). For measured speed, accuracy and agent-cost results against Graphify and CodeGraph, see the [comparison](docs/comparison.md).
-
-## Demo
-
-See [the walkthrough](docs/demo.md). Two self-contained demos exercise a JavaScript → WordPress REST → PHP → hook-handler path, and a JavaScript → Frappe Python method path.
+Then index a project and ask it something:
 
 ```sh
-npm run sgr -- index demos/wordpress --json
-npm run sgr -- brief invoice --repo demos/wordpress
-npm run sgr -- path submitInvoice notify_accounting --repo demos/wordpress
-npm run sgr -- trace submitInvoice --repo demos/wordpress --json
-npm run sgr -- consumer export --repo demos/wordpress --json
-npm run sgr -- index demos/frappe --json
-npm run sgr -- path syncInvoice sync_invoice --repo demos/frappe
+sgr index /path/to/project
+sgr brief "invoice processing" --repo /path/to/project
+sgr refs save_invoice --callers --repo /path/to/project
 ```
 
-## Commands
+[Getting started](docs/getting-started.md) walks through installation, the first index, the first queries and agent setup in about fifteen minutes. An installable `@rtcamp/saguri` package is in preparation; until it ships, the Git checkout above is the supported install.
 
-- `index <repo> [--no-clusters | --clusters-only] [--canonical] [--json]`: update the repo graph, flows and clusters by default. Consumer's cluster export needs fresh clusters.
-- `brief <task>`: budgeted context, signatures, author summaries and small bodies.
-- `refs <symbol> [--callers | --callees]`: references with coordinates.
-- `trace <symbol> [--up]`: bounded breadth-first execution trace.
-- `path <from> <to>`: shortest path over calls and registered framework hops.
-- `impact <symbol>`: reverse execution reachability.
-- `hook <name>`: firing sites and listeners.
-- `entity [--name value] [--kind value]`: framework and config facts.
-- `flow [--symbol <entry>]`: stored execution flows; with `--symbol` and `--compact` or `--json`, the steps of that entry point's flows.
-- `consumer export --version 2 --consumer <name> [--changed]`: filtered, streamed Consumer snapshots with explicit acknowledgement.
-- `consumer ack <export-file> --consumer <name>`: acknowledge a durably processed snapshot.
-- `consumer grep <literal> [--include-data]`: bounded source literal discovery with enclosing symbols.
-- `show <symbol>`: signature, documentation and details; `--body` includes a small body.
-- `status [--verify]`: cached health and counts; `--verify` hashes disk files and checks the current stamp.
+## What it does
 
-Query commands accept `--repo`, `--json`, `--budget` (estimated tokens) and `--cursor`. Stable ID prefixes of at least six characters are accepted when unique. A cursor is invalid after its result changes. Version 2 Consumer exports stream complete JSON/NDJSON snapshots to stdout or arbitrary `--out` paths; use filters and `--max-members` to bound summary groups. They support consumer checkpoints, deletion manifests and full payload hashes. Legacy `consumer export` and `flow --export` retain emission acknowledgements and fingerprint comparison. See [the adapter contract](packages/consumer/README.md).
+- **Languages:** JavaScript, TypeScript, TSX and Vue `<script>` blocks, PHP and Python, parsed with pinned native Tree-sitter grammars. npm and Composer manifests and lockfiles, GitHub workflow files and PHPUnit configs are recorded as configuration facts.
+- **Framework hops:** WordPress hooks (`add_action`/`do_action` and filters), REST routes and their callbacks, cron events, WP-CLI commands, blocks, options and meta; Frappe `frappe.call` methods, `hooks.py` doc events and scheduler jobs, and DocType wiring. `path` and `trace` follow these hops across languages, for example JavaScript → REST route → PHP → hook listener.
+- **Flows and clusters:** indexing stores execution flows from entry points and groups them into flow families and graph communities.
+- **Offline and deterministic:** no network access at query time, no model calls, no embeddings. Every edge carries a confidence; ambiguity is labelled rather than guessed.
+- **Token budgets:** query output is bounded. `--budget` caps estimated tokens, long results return a cursor, and `show` returns a whole small body or an outline of a large one.
 
-Use checked-in `.saguri.json` provenance rules to distinguish installed plugins/themes from client code. Add `"index": false` to a rule to skip its code while keeping plugin/theme inventory. WordPress inventory records names, versions, authors and directory units; `entity --kind plugin` and `entity --kind theme` expose it. `index --source-sha <sha>` records caller attribution for archives, and status/export distinguish that assertion from verified Git identity. See [ownership and source identity](docs/consumer-guide.md#ownership-and-source-identity).
+In a small, single-model pilot (six questions, 30 sessions per tool), agents using Saguri spent 1.69M tokens against 2.76M for Graphify and 4.04M for CodeGraph — 39% and 58% fewer — and answered 29 of 30 fully correctly against 23 and 24. That is a pilot, not a general cost-reduction claim; read the [comparison](docs/comparison.md) and its [limits](docs/comparison.md#limits-and-what-is-not-claimed) before quoting it.
 
-Indexes and caches default to `<repo>/.saguri/`. Set `SAGURI_CACHE_DIR` to share sanitized parse results. Index locking exits with code 73 if another indexer holds the repo lock. A crashed process may leave `index.lock`; verify that its recorded PID is no longer running before removing it.
+## Choose your next task
 
-Indexing keeps a mutable SQLite working graph by default. Verified unchanged runs skip graph writes; edits refresh affected resolution, flows and search. Use `index <repo> --canonical` when you need a compact, byte-identical database artifact across fresh and incremental histories. Canonical publication adds whole-graph work. `--workers <n>` sets a maximum; the current pool caps at four, and small dirty batches use fewer workers and only their required grammars. Built-in packs use pinned native Tree-sitter bindings on Node; custom packs can still supply a WASM grammar. Recognized TypeDoc renderer assets remain tracked as generated files. See [the architecture guide](docs/how-saguri-works.md) for the pipeline and complexity limits.
+| I want to… | Read |
+| --- | --- |
+| Install Saguri, index a project and run the first queries | [Getting started](docs/getting-started.md) |
+| Look up every command, flag and option | [Usage guide](docs/consumer-guide.md) |
+| Run the WordPress and Frappe demos | [Demo walkthrough](docs/demo.md) |
+| Understand the pipeline, resolution and limits | [How Saguri works](docs/how-saguri-works.md) |
+| Use the engine API, storage or Consumer export contract | [Technical guide](docs/technical-guide.md) |
+| See how it compares with Graphify and CodeGraph | [Comparison](docs/comparison.md) |
+| Know what is verified and what is still open | [Implementation status](docs/implementation-status.md) |
 
-`install <repo>` writes the generated skill, a marked instruction block and a nonblocking prompt hook. `--no-skill`, `--no-instructions`, `--no-hook` skip each part; `--pre-tool` adds the optional broad-search nudge. `uninstall <repo>` removes owned additions and preserves user content. Settings are parsed as JSONC and backed up before edits. Usage stays local.
+The full documentation index is [docs/index.md](docs/index.md).
 
-The old command spellings remain available for compatibility. The UI milestone is outside this implementation scope.
+## AI agent integration
 
-## Code graph and Consumer
+Saguri talks to agents through its CLI, so it works in any harness that can run a shell command. To set up a repository:
 
-Saguri owns parsing, resolution, framework/config facts, queries, stored flows, clustering, tags and fingerprints. `@saguri/engine` exposes the graph pipeline to code consumers, without importing Consumer. `@saguri/consumer` consumes its cluster tables and owns export serialization and receipts. The CLI loads that module for `sgr consumer export`; normal indexing and queries use the graph packages. Historical schema tables and canonical receipt migration remain for upgrade compatibility.
+```sh
+sgr install /path/to/project
+```
 
-Flow families use specificity-weighted symbols, forward control edges and named effects/triggers, with every pair required to match. Exports include cohesion and suspect-family diagnostics. See [flow family quality and reviewed evaluation](docs/flow-family-quality.md) for thresholds, limitations and the labelling workflow.
+This writes the generated Saguri skill to `.claude/skills/` and `.agents/`, adds a marked instruction block to `CLAUDE.md` or `AGENTS.md`, and adds a nonblocking Claude Code prompt hook that nudges structural questions toward `sgr`. `--no-skill`, `--no-instructions` and `--no-hook` skip each part; `--pre-tool` adds an optional broad-search nudge. Settings are parsed as JSONC and backed up before they are edited.
 
-Rename/history mapping and resumable export cursors remain future work. Docs, issues, relevance scoring and AI summaries are outside Saguri. See [the technical guide](docs/technical-guide.md#remaining-consumer-system) for the integration boundary.
+```sh
+sgr uninstall /path/to/project
+```
 
-## Verification status
+removes only what `install` added and keeps your own content. `sgr skill` prints the skill without installing it.
 
-[Implementation status](docs/implementation-status.md) distinguishes working features from deferred labels, human review and benchmark gates. [PLAN.md](PLAN.md) and [spec.md](spec.md) remain the full requirements. A small agent-cost pilot is in the [comparison](docs/comparison.md#agent-cost); the formal multi-model benchmark has not been run, so no general cost-reduction claim is made.
+## Folder structure
 
-Published documentation lives in `docs/`. Internal audits, performance reports, comparison diagrams and raw measurements live locally in the gitignored `.docs/` directory. Benchmark/report scripts write their documentation outputs there.
+```
+packages/       # the engine, one workspace per layer
+├── core/       #   SQLite schema, migrations, stable IDs
+├── parse/      #   Tree-sitter parsing and the worker pool
+├── registry/   #   pack contracts and the built-in pack list
+├── indexer/    #   discovery, provenance, parse cache, incremental writes
+├── resolve/    #   reference resolution and framework hop linking
+├── query/      #   brief, refs, trace, path, impact, search, status
+├── flow/       #   flows, flow families, communities, fingerprints
+├── engine/     #   the indexGraph orchestration API
+├── tools/      #   agent-facing commands and the generated skill
+├── consumer/       #   cluster export for the Consumer knowledge base
+├── viz/        #   visualization support
+└── cli/        #   the sgr command
+packs/          # language and framework knowledge: php, js-ts, python, wordpress, frappe, config
+grammars/       # vendored Tree-sitter WASM grammars (the native bindings come from npm)
+skills/         # the agent skill
+demos/          # self-contained WordPress and Frappe demo projects
+benchmarks/     # accuracy and agent-cost task sets and harnesses
+scripts/        # build, install, checks and benchmark runners
+actions/setup/  # composite action that installs sgr in other repositories' workflows
+docs/           # these guides
+```
+
+## License
+
+Saguri is Copyright (C) 2026 rtCamp and licensed under the [GNU General Public License, version 2 or (at your option) any later version](LICENSE) (GPL-2.0-or-later). The license applies to all prior versions of this repository as well.
+
+`packs/wordpress/src/core-hooks.json` is generated from `@wp-hooks/wordpress-core`, which is GPL-3.0-or-later; its license text is in [`packs/wordpress/HOOK-CATALOG-LICENSE`](packs/wordpress/HOOK-CATALOG-LICENSE).
+
+<p align="center">
+  <a href="https://rtcamp.com"><img src="https://n8e0ka87m9.gdcdn.us/kfnbt046p8/GitHub_Banner.webp" alt="rtCamp — high-performance enterprise WordPress" width="100%"></a>
+</p>

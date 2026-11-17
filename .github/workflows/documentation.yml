@@ -1,0 +1,104 @@
+name: Documentation
+
+# Builds docs/ into a Docusaurus site with the shared rtCamp builder, so broken
+# links and anchors fail the pull request that introduces them.
+#
+# Build only. Saguri is internal-first: a GitHub Pages site is public even when
+# the repository is private, so publishing the docs would expose them outside
+# rtCamp. The Pages upload and deploy stay off until the org decides to publish
+# and sets the repository variable PUBLISH_DOCS to 'true'.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      # Files the docs link to; a missing target fails the build.
+      - 'README.md'
+      - 'PLAN.md'
+      - 'spec.md'
+      - 'packages/consumer/README.md'
+      - 'actions/setup/action.yml'
+      - '.github/workflows/documentation.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'README.md'
+      - 'PLAN.md'
+      - 'spec.md'
+      - 'packages/consumer/README.md'
+      - 'actions/setup/action.yml'
+      - '.github/workflows/documentation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: documentation-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build documentation
+    runs-on: [self-hosted]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read
+    env:
+      PUBLISH: >-
+        ${{ vars.PUBLISH_DOCS == 'true' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+        github.ref_type == 'branch' && github.ref_name == 'main' }}
+    outputs:
+      publish: ${{ env.PUBLISH }}
+    steps:
+      - name: Checkout documentation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Pages configuration
+        id: pages
+        if: env.PUBLISH == 'true'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Build documentation
+        id: docs
+        uses: rtCamp/action-docusaurus-build@b671d6800c68a74da8913edb9321422fe8afaedc
+        with:
+          site-title: Saguri
+          # The self-hosted runners lack libatomic, which Node 26 (the action's lts/* default) needs.
+          node-version: 24
+          site-url: ${{ steps.pages.outputs.origin }}
+          base-url: ${{ steps.pages.outputs.base_url && format('{0}/', steps.pages.outputs.base_path) || '' }}
+          sidebar: >-
+            ["index", "getting-started", "consumer-guide", "demo", "how-saguri-works", "technical-guide", "flow-family-quality", "comparison", "implementation-status"]
+
+      - name: Upload GitHub Pages artifact
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ steps.docs.outputs.build-directory }}
+          include-hidden-files: true
+
+  # Disabled unless PUBLISH_DOCS is 'true'; see the note at the top of this file.
+  deploy:
+    name: Deploy documentation
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: [self-hosted]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
