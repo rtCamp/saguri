@@ -40,6 +40,7 @@ cpSync('package-lock.json','dist/package-lock.json');
 cpSync('package-lock.json', 'dist/dependency-lock.json');
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
 manifest.private = false;
+manifest.files = ['packages', 'packs', 'grammars', 'skills', 'dependency-lock.json', 'build-info.json'];
 manifest.bin = { sgr: './packages/cli/src/bin.js' };
 manifest.scripts = { sgr: 'node packages/cli/src/bin.js' };
 writeFileSync('dist/package.json', JSON.stringify(manifest, null, 2) + '\n');

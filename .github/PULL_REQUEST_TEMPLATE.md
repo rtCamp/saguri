@@ -8,6 +8,7 @@
 
 - [ ] `npm run typecheck`
 - [ ] `npm test`
+- [ ] `node scripts/check-pack-isolation.ts`
 - [ ] `npm run build`
 - [ ] Relevant CLI commands or language/framework fixtures checked, if behavior changed.
 
