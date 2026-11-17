@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { expect } from '../../../scripts/test-assert.ts';
 
@@ -59,7 +60,8 @@ describe('run', () => {
     expect(await run(['doctor', '--json'])).toBe(0);
   });
 
-  test('version is a plain semver', () => {
+  test('version is the root package version', () => {
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(VERSION).toBe(JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version);
   });
 });
