@@ -36,7 +36,7 @@ Questions about real WordPress plugins, a classic theme, Frappe apps and WordPre
 | 1 | WordPress plugins (two-factor, nginx-helper, plugin-check) | **29**/50 | 7 | 12 |
 | 2 | WordPress plugins (health-check, S3-Uploads, wordpress-importer) | **36**/43 | 9 | 7 |
 | 3 | WordPress plugins (duplicate-post, wp-super-cache, wp-redis) | **38**/44 | 16 | 16 |
-| 4 | Frappe apps and WordPress plugins (helpdesk, gameplan, private-plugin-a, private-plugin-b) | **26**/58 | 14 | 19 |
+| 4 | Frappe apps and WordPress plugins (helpdesk, gameplan, two WordPress plugins) | **26**/58 | 14 | 19 |
 | 5 | Frappe apps and a classic theme (crm, insights, Twenty Twenty) | **28**/46 | 14 | 19 |
 | **Total** | | **157/241** (65%) | 60 (25%) | 73 (30%) |
 
@@ -179,7 +179,7 @@ Cost tracks the number of tool calls and the size of each returned block, not th
 - **Weak spots.** fastapi-request is the hardest question for the other tools (Graphify 1/5, CodeGraph 2/5), which mostly missed that `get_request_handler` returns an async app closure. On fastapi-encoder all three tools scored 4/5 and CodeGraph used the fewest tokens.
 - **Scope.** Static analysis only, no editing tasks and no long conversations. The call-target labels are a diagnostic sample, not whole-repo accuracy. Dollar figures are estimates at API list prices, not quota or subscription savings.
 - **Freshness.** Saguri requires an explicit `sgr index`. Graphify and CodeGraph offer watchers. Watcher-to-query latency was not measured.
-- **Cluster quality.** Flow clustering was reworked for quality (specificity weighting, every-pair matching). That improved the partition's design but has no measured accuracy gain yet; labelled evaluation needs a labelled real repository.
+- **Cluster quality.** Flow clustering was reworked for quality (specificity weighting, every-pair matching). That improved the partition's design but has no measured accuracy gain yet; labelled evaluation needs a reviewed sample from a real repository.
 
 ## Reproduce
 
@@ -190,7 +190,7 @@ mkdir -p benchmarks/output/three-tool-benchmark/tools
 npm install --prefix benchmarks/output/three-tool-benchmark/tools --no-audit --no-fund @colbymchenry/codegraph@1.6.2
 python3 scripts/benchmark-three-tools.py --reps 3 \
   --source wordpress=<wordpress-develop>/src --source fastapi=<fastapi> --source results=<results> \
-  --source frappe=<frappe> --source features=<private-plugin-c>
+  --source frappe=<frappe> --source features=<features-plugin>
 python3 scripts/benchmark-agent-tokens.py --reps 5 --model gpt-6-luna --effort high --arms saguri,graphify,codegraph \
   --indexes-from benchmarks/output/three-tool-benchmark
 ```
