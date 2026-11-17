@@ -37,10 +37,19 @@ export function install(options:InstallOptions):{written:string[]} {
   if(options.skill!==false)for(const base of ['.claude/skills','.agents'])add(join(root,base,'saguri','SKILL.md'),SKILL);
   if(options.instructions!==false){const path=join(root,existsSync(join(root,'CLAUDE.md'))?'CLAUDE.md':'AGENTS.md');const before=existsSync(path)?readFileSync(path,'utf8'):'';const marked=/<!-- saguri:start -->[\s\S]*?<!-- saguri:end -->/;const installed=marked.test(before)?before.replace(marked,BLOCK):before+(before.endsWith('\n')||!before?'':'\n')+'\n'+BLOCK+'\n';add(path,installed,'marked');}
   if(options.hook!==false){
-    const script=join(directory,'hook.mjs');add(script,hookSource);const command=`node ${JSON.stringify(script)}`;state.hookCommand=command;
+    // The hook lives beside the settings that run it, and Claude Code expands
+    // $CLAUDE_PROJECT_DIR, so committed settings work in every clone.
+    add(join(root,'.claude','hooks','saguri.mjs'),hookSource);const command='node "$CLAUDE_PROJECT_DIR/.claude/hooks/saguri.mjs"';
+    // Older installs ran an absolute path into .saguri/; drop those entries.
+    const previous=state.hookCommand!==command?state.hookCommand:null;state.hookCommand=command;
     const path=join(root,'.claude','settings.json');let source=existsSync(path)?readFileSync(path,'utf8'):'{}\n';const parsed=settings(source);
     const events=['UserPromptSubmit',...(options.preTool?['PreToolUse']:[])];
-    for(const event of events){const list=parsed.hooks?.[event]??[];if(!Array.isArray(list))throw new Error(`hooks.${event} must be an array`);const already=list.some((entry:any)=>entry.hooks?.some((hook:any)=>hook.command===command));if(!already){state.hookEvents=[...new Set([...(state.hookEvents??[]),event])];source=edit(source,['hooks',event],[...list,{...(event==='PreToolUse'?{matcher:'Grep|Glob'}:{}),hooks:[{type:'command',command}]}]);}}
+    for(const event of new Set([...events,...(previous?state.hookEvents??[]:[])])){
+      const original=parsed.hooks?.[event]??[];if(!Array.isArray(original))throw new Error(`hooks.${event} must be an array`);
+      let list=previous?original.map((entry:any)=>({...entry,hooks:(entry.hooks??[]).filter((hook:any)=>hook.command!==previous)})).filter((entry:any)=>entry.hooks.length):original;
+      if(events.includes(event)&&!list.some((entry:any)=>entry.hooks?.some((hook:any)=>hook.command===command))){state.hookEvents=[...new Set([...(state.hookEvents??[]),event])];list=[...list,{...(event==='PreToolUse'?{matcher:'Grep|Glob'}:{}),hooks:[{type:'command',command}]}];}
+      if(JSON.stringify(list)!==JSON.stringify(original))source=edit(source,['hooks',event],list.length?list:undefined);
+    }
     settings(source);add(path,source,'settings');
   }
   // Validate every change before writing any file.

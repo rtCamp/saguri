@@ -1,1 +1,1 @@
-{"name":"@saguri/flow","version": "0.2.0","license":"GPL-2.0-or-later","private":true,"type":"module","exports":{".":"./src/index.ts"},"dependencies":{"@saguri/core":"*","@saguri/query":"*","graphology":"0.26.0","graphology-communities-louvain":"2.0.2"}}
+{"name":"@saguri/flow","version": "0.2.1","license":"GPL-2.0-or-later","private":true,"type":"module","exports":{".":"./src/index.ts"},"dependencies":{"@saguri/core":"*","@saguri/query":"*","graphology":"0.26.0","graphology-communities-louvain":"2.0.2"}}

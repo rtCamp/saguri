@@ -81,15 +81,7 @@ jobs:
           NODE
 
       - name: Verify packed installation
-        working-directory: dist
-        run: |
-          PACKAGE_DIR=$(mktemp -d)
-          PACKAGE_FILE=$(npm pack --silent --workspaces=false --pack-destination "$PACKAGE_DIR")
-          npm install --prefix "$PACKAGE_DIR/install" --omit=dev "$PACKAGE_DIR/$PACKAGE_FILE"
-          "$PACKAGE_DIR/install/node_modules/.bin/sgr" doctor --json
-          mkdir "$PACKAGE_DIR/fixture"
-          cp ../demos/wordpress/plugin.php "$PACKAGE_DIR/fixture/plugin.php"
-          "$PACKAGE_DIR/install/node_modules/.bin/sgr" index "$PACKAGE_DIR/fixture" --json
+        run: sh scripts/check-package.sh
 
       - name: Create release archive
         run: |

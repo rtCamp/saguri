@@ -17,20 +17,17 @@
 
 Saguri indexes one repository into a single SQLite file under `<repo>/.saguri/`, then answers queries from it as compact text or JSON. Every fact comes from source code, configuration and author doc comments. It makes no model calls and creates no embeddings, at index time or at query time.
 
-> Saguri is in an **internal rollout**: rtCamp engineers use it first and send feedback. Install it from the private repository as described below.
+> Saguri is in an **internal rollout**: rtCamp engineers use it first and send feedback. It is published to rtCamp's private GitHub Packages registry.
 
 ## Get started
 
-You need Node 24 or newer, npm, Git and access to the private `rtCamp/saguri` repository.
+You need Node 24 or newer, npm, and a GitHub [personal access token (classic)](https://github.com/settings/tokens) with the `read:packages` scope. Point the `@rtcamp` scope at GitHub Packages once, then install `sgr` globally so it is on PATH for you and your coding agent:
 
 ```sh
-git clone https://github.com/rtCamp/saguri.git
-cd saguri
-sh scripts/install.sh                     # npm ci, build, production install inside dist/
-chmod +x dist/packages/cli/src/bin.js
-mkdir -p "$HOME/.local/bin"
-ln -s "$PWD/dist/packages/cli/src/bin.js" "$HOME/.local/bin/sgr"
-sgr doctor --json                         # needs ~/.local/bin on PATH
+npm config set @rtcamp:registry https://npm.pkg.github.com
+npm config set //npm.pkg.github.com/:_authToken <your-token>
+npm install -g @rtcamp/saguri
+sgr doctor
 ```
 
 Then index a project and ask it something:
@@ -41,7 +38,7 @@ sgr brief "invoice processing" --repo /path/to/project
 sgr refs save_invoice --callers --repo /path/to/project
 ```
 
-[Getting started](docs/getting-started.md) walks through installation, the first index, the first queries and agent setup in about fifteen minutes. An installable `@rtcamp/saguri` package is in preparation; until it ships, the Git checkout above is the supported install.
+[Getting started](docs/getting-started.md) walks through installation, the first index, the first queries and agent setup in about fifteen minutes. It also covers installing from a Git checkout.
 
 ## What it does
 
