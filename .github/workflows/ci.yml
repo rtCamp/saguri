@@ -44,6 +44,9 @@ jobs:
         if: steps.project.outputs.available == 'true'
       - run: node dist/packages/cli/src/bin.js doctor --json
         if: steps.project.outputs.available == 'true'
+      - name: Verify packed installation
+        if: steps.project.outputs.available == 'true'
+        run: sh scripts/check-package.sh
   php-oracle:
     needs: check
     if: needs.check.outputs.project-available == 'true'

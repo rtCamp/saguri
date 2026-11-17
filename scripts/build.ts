@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { cpSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { globSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
+// Start from an empty dist so files removed from the source never ship.
+rmSync('dist', { recursive: true, force: true });
 const catalog = spawnSync(process.execPath, ['scripts/gen-hook-catalog.ts'], {stdio:'inherit'});
 if (catalog.status !== 0) process.exit(catalog.status ?? 1);
 const result = spawnSync('node_modules/.bin/tsc', ['-p', 'tsconfig.build.json'], { stdio: 'inherit' });
@@ -34,8 +36,8 @@ for (const path of globSync(['dist/packages/**/*.js', 'dist/packs/**/*.js'])) {
   if (source !== rewritten) writeFileSync(path, rewritten);
 }
 for (const path of globSync('packs/*/src/*.json')) { mkdirSync(`dist/${path.slice(0,path.lastIndexOf('/'))}`,{recursive:true}); cpSync(path,`dist/${path}`); }
-// The license and the generated WordPress catalogs' upstream notices ship with the build.
-for (const path of ['LICENSE', ...globSync('packs/*/*-LICENSE')]) cpSync(path, `dist/${path}`);
+// The README, the license and the generated WordPress catalogs' upstream notices ship with the build.
+for (const path of ['LICENSE', 'README.md', ...globSync('packs/*/*-LICENSE')]) cpSync(path, `dist/${path}`);
 for (const directory of ['grammars', 'skills']) cpSync(directory, `dist/${directory}`, { recursive: true });
 cpSync('package-lock.json','dist/package-lock.json');
 // npm excludes package-lock.json from published tarballs; retain its runtime identity.
