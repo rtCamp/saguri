@@ -301,7 +301,9 @@ export async function run(argv: readonly string[]): Promise<number> {
         const { formatResult } = await import('./output.ts');
         const formatted = formatResult(result,{json,compact:flags.get('compact')===true,...(flags.has('budget')?{budget:Number(flags.get('budget'))}:{}),...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
         process.stdout.write(formatted.text);
-        const { logCommand } = await import('./fast-status.ts');
+        const { logCommand, staleNotice } = await import('./fast-status.ts');
+        const notice = staleNotice(queryRoot);
+        if (notice) process.stderr.write(notice);
         logCommand(queryRoot,command);
         return 0;
       } finally {

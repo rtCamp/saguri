@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { ingest } from './pipeline.ts';
 import { commitsSince } from '../../indexer/src/git.ts';
+import { staleNotice } from './fast-status.ts';
 
 test('index records HEAD and clusters-only cannot hide subsequent commits', async () => {
   const root=mkdtempSync(join(tmpdir(),'saguri-git-'));
@@ -24,5 +25,21 @@ test('index records HEAD and clusters-only cannot hide subsequent commits', asyn
     assert.equal(result.status,0,result.stderr);const status=JSON.parse(result.stdout);
     assert.equal(status.commits_since_index,1);assert.equal(status.stale,true);
     await ingest(root,new Map([['no-parallel',true]]));assert.equal(commitsSince(root,snapshot().indexed_head).commits_since_index,0);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('queries warn on stderr when the index lags HEAD', async () => {
+  const root=mkdtempSync(join(tmpdir(),'saguri-stale-'));
+  const git=(...args:string[])=>{const result=spawnSync('git',['-C',root,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);};
+  const query=()=>spawnSync(process.execPath,[new URL('./bin.ts',import.meta.url).pathname,'search','f','--repo',root],{encoding:'utf8'});
+  try {
+    git('init');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+    writeFileSync(join(root,'app.js'),'export function f() { return 1; }');git('add','app.js');git('commit','-m','Initial fixture');
+    await ingest(root,new Map([['no-parallel',true]]));
+    assert.equal(staleNotice(root),null);
+    const fresh=query();assert.equal(fresh.status,0,fresh.stderr);assert.doesNotMatch(fresh.stderr,/stale/);
+    git('commit','--allow-empty','-m','Next fixture');
+    assert.match(staleNotice(root)??'',/1 commit behind HEAD/);
+    const stale=query();assert.equal(stale.status,0,stale.stderr);assert.match(stale.stderr,/index is stale \(1 commit behind HEAD\)/);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
