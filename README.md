@@ -102,7 +102,7 @@ skills/         # the agent skill
 demos/          # self-contained WordPress and Frappe demo projects
 benchmarks/     # accuracy and agent-cost task sets and harnesses
 scripts/        # build, install, checks and benchmark runners
-actions/        # composite actions for other repositories' workflows: setup (install sgr) and pr-risk
+actions/setup/  # composite action that installs sgr in other repositories' workflows
 docs/           # these guides
 ```
 
