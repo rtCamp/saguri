@@ -42,3 +42,14 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
 export function logCommand(root:string,command:string):void {
   const directory=join(root,'.saguri');if(existsSync(directory)){const path=join(directory,'usage.json');const usage=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};usage.tool_calls++;if(usage.current_prompt_used===false){usage.tasks_with_tool++;usage.current_prompt_used=true;}writeFileSync(path,JSON.stringify(usage));appendFileSync(join(directory,'usage.ndjson'),JSON.stringify({kind:'command',command,at:Date.now()})+'\n');}
 }
+/** A one-line stderr warning when the index lags git HEAD, or null when it is current or there is no snapshot. */
+export function staleNotice(root:string):string|null {
+  const path=join(root,'.saguri','status.json');
+  if(!existsSync(path))return null;
+  const {indexed_head:indexed=null}=JSON.parse(readFileSync(path,'utf8'));
+  const {commits_since_index:behind,history_diverged:diverged}=commitsSince(root,indexed);
+  if(behind===0&&!diverged)return null;
+  // No recorded HEAD means an older snapshot or one indexed while git changed, not a rewrite.
+  const why=indexed===null?'no git HEAD recorded at last index':diverged?'git history changed':`${behind} commit${behind===1?'':'s'} behind HEAD`;
+  return `warning: index is stale (${why}); results may be out of date. Run: sgr index "${root}"\n`;
+}
