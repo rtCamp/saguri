@@ -49,6 +49,7 @@ export function staleNotice(root:string):string|null {
   const {indexed_head:indexed=null}=JSON.parse(readFileSync(path,'utf8'));
   const {commits_since_index:behind,history_diverged:diverged}=commitsSince(root,indexed);
   if(behind===0&&!diverged)return null;
-  const why=diverged?'git history changed':`${behind} commit${behind===1?'':'s'} behind HEAD`;
-  return `warning: index is stale (${why}); results may be out of date. Run "sgr index ${root}".\n`;
+  // No recorded HEAD means an older snapshot or one indexed while git changed, not a rewrite.
+  const why=indexed===null?'no git HEAD recorded at last index':diverged?'git history changed':`${behind} commit${behind===1?'':'s'} behind HEAD`;
+  return `warning: index is stale (${why}); results may be out of date. Run: sgr index "${root}"\n`;
 }
