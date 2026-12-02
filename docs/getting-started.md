@@ -139,7 +139,7 @@ npm install -g @rtcamp/saguri@latest
 sgr doctor
 ```
 
-Then reindex your projects. For a reproducible install, pin a version (`npm install -g @rtcamp/saguri@0.2.1`); older builds refuse a newer database schema. A checkout install updates with `git pull --ff-only` and `sh scripts/install.sh`.
+Then reindex your projects. For a reproducible install, pin a version (`npm install -g @rtcamp/saguri@0.2.2`); older builds refuse a newer database schema. A checkout install updates with `git pull --ff-only` and `sh scripts/install.sh`.
 
 ## Next steps
 
