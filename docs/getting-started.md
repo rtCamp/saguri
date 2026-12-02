@@ -123,6 +123,7 @@ This writes the Saguri skill to `.claude/skills/saguri/` and `.agents/saguri/`, 
 
 - `--no-skill`, `--no-instructions` and `--no-hook` skip a part.
 - `--pre-tool` also nudges broad searches toward `sgr`.
+- `--local` keeps the setup out of git for a repository that doesn't ignore Saguri's files. It skips the instruction block, registers the hook in `.claude/settings.local.json`, and lists every path Saguri writes, `.saguri/` included, in `.git/info/exclude`. `sgr uninstall` removes that list again.
 - Edited files are backed up next to themselves as `*.saguri.bak`.
 
 To remove only what `install` added:

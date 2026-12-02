@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { GraphDb } from '@saguri/core';
 import { shortestPath, lookup, trace } from '@saguri/query';
 import { clusterGraph } from '@saguri/flow';
@@ -47,6 +48,23 @@ test('PHPDoc, JSDoc, Google, NumPy and reST retain author summaries',()=>{
 });
 test('installer preserves JSONC settings and uninstall retains user additions',()=>{
   const root=mkdtempSync(join(tmpdir(),'saguri-install-'));try{mkdirSync(join(root,'.claude'));const original='{\n // keep this comment\n "permissions": {"allow": ["Read",],},\n}\n';writeFileSync(join(root,'.claude','settings.json'),original);writeFileSync(join(root,'AGENTS.md'),'Original instructions.\n');install({root,preTool:true});const first=readFileSync(join(root,'.claude','settings.json'),'utf8');assert.ok(first.includes('// keep this comment'));install({root,preTool:true});assert.equal(readFileSync(join(root,'.claude','settings.json'),'utf8'),first);writeFileSync(join(root,'AGENTS.md'),readFileSync(join(root,'AGENTS.md'),'utf8')+'User addition.\n');uninstall(root);assert.equal(readFileSync(join(root,'.claude','settings.json'),'utf8'),original);assert.ok(readFileSync(join(root,'AGENTS.md'),'utf8').includes('User addition.'));assert.ok(!readFileSync(join(root,'AGENTS.md'),'utf8').includes('saguri:start'));}finally{rmSync(root,{recursive:true,force:true});}
+});
+test('local install leaves git status clean and uninstall restores the exclude file',()=>{
+  const root=mkdtempSync(join(tmpdir(),'saguri-install-'));
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8'});
+  try{
+    git('init','-q');writeFileSync(join(root,'AGENTS.md'),'Shared.\n');git('add','AGENTS.md');git('-c','user.name=t','-c','user.email=t@t','commit','-qm','init');
+    const exclude=join(root,'.git','info','exclude'),original=readFileSync(exclude,'utf8');
+    install({root,local:true});
+    assert.equal(git('status','--porcelain'),'');
+    assert.equal(readFileSync(join(root,'AGENTS.md'),'utf8'),'Shared.\n');
+    assert.ok(readFileSync(join(root,'.claude','settings.local.json'),'utf8').includes('saguri.mjs'));
+    install({root,local:true});
+    assert.equal(readFileSync(exclude,'utf8').split('# saguri:start').length,2);
+    uninstall(root);
+    assert.equal(readFileSync(exclude,'utf8'),original);
+    assert.equal(git('status','--porcelain','--ignored'),'');
+  }finally{rmSync(root,{recursive:true,force:true});}
 });
 test('installed hook command names no machine path and replaces an absolute one', () => {
   const root = mkdtempSync(join(tmpdir(), 'saguri-install-'));
