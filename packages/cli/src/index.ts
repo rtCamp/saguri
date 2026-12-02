@@ -26,7 +26,7 @@ usage: sgr <command> [options]
 Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel --canonical --source-sha <sha>
 Query options: --repo <path> --json | --compact --budget <tokens> --cursor <value> --body
 Status: --verify checks files on disk; default reads the last-index snapshot.
-Install: --no-skill --no-instructions --no-hook --pre-tool
+Install: --no-skill --no-instructions --no-hook --pre-tool --local (untracked: git info/exclude, settings.local.json, no instruction block)
 `;
 
 interface Args {
@@ -223,7 +223,7 @@ export async function run(argv: readonly string[]): Promise<number> {
 
     case 'install': {
       const { install } = await import('./installer.ts');
-      const result = install({root,skill:!flags.get('no-skill'),instructions:!flags.get('no-instructions'),hook:!flags.get('no-hook'),preTool:flags.get('pre-tool')===true});
+      const result = install({root,skill:!flags.get('no-skill'),instructions:!flags.get('no-instructions'),hook:!flags.get('no-hook'),preTool:flags.get('pre-tool')===true,local:flags.get('local')===true});
       process.stdout.write(JSON.stringify(result) + '\n'); return 0;
     }
     case 'uninstall': {
