@@ -9,9 +9,8 @@ import { PAGE } from './client.ts';
  * The visualizer.
  *
  * Edge colours and traversal weights come from the registry, so a kind
- * contributed by a pack renders correctly without touching this file. In prototype
- * the colour table is hardcoded in the client, so any new edge type is
- * invisible.
+ * contributed by a pack renders correctly without touching this file. A colour
+ * table hardcoded in the client would leave any new edge type invisible.
  */
 
 export interface VizOptions {
@@ -120,9 +119,7 @@ export function buildApi(db: GraphDb, registry: Registry) {
 
     /**
      * Where the packs are still blind: the most common unresolved names, split
-     * by whether a definition could exist in the repository at all. Prototype has no
-     * equivalent -- it drops unresolved references entirely, so there is
-     * nothing to inspect.
+     * by whether a definition could exist in the repository at all.
      */
     blindSpots: (limit: number, category?: q.RefClass) => ({
       breakdown: q.unresolvedBreakdown(db, vocabulary),

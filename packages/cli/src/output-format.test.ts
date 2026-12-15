@@ -24,7 +24,6 @@ test('compact graph tables retain exact confidence, parent IDs, provenance and c
   assert.ok(compact.text.length<plain.text.length);
   const result=JSON.parse(compact.text);
   assert.deepEqual(decode(result.items),items);assert.equal(result.total,12);assert.equal(result.truncated,false);
-  assert.deepEqual(compact.emitted,items);
   const args=parseArgs(['refs','node_0','--compact']);assert.equal(args.flags.get('compact'),true);assert.deepEqual(args.positional,['node_0']);
   assert.deepEqual(toolArgs({name:'refs',description:'',inputSchema:{properties:{symbol:{type:'string'}},required:['symbol']},run:()=>null},args.positional,args.flags),{symbol:'node_0'});
   assert.throws(()=>formatResult(value,{json:true,compact:true}),/either/);
@@ -53,19 +52,6 @@ test('mixed records, JSON nulls and prototype-named columns retain JSON semantic
     const value=JSON.parse(formatResult({items},{json:false,compact:true,budget:8000}).text);
     assert.deepEqual(decode(value.items),JSON.parse(JSON.stringify(items)));
   }
-});
-
-test('compact cluster pages acknowledge only fully delivered structured members',()=>{
-  const cluster={id:'cluster',kind:'community',members:Array.from({length:60},(_,id)=>({id:String(id),summary:'Member.'})),fingerprint:'fingerprint'};
-  const seen:any[]=[];let cursor:string|undefined;let pages=0;
-  do {
-    const page=formatResult([cluster],{json:false,compact:true,budget:300,...(cursor?{cursor}:{})});
-    const result=JSON.parse(page.text);const item=decode(result.items)[0];seen.push(...item.members);
-    if(page.truncated){assert.deepEqual(page.emitted,[]);cursor=result.cursor;assert.ok(cursor);}
-    else {assert.deepEqual(page.emitted,[cluster]);cursor=undefined;}
-    assert.ok(++pages<100);
-  }while(cursor);
-  assert.deepEqual(seen,cluster.members);
 });
 
 test('text marks a caller that only reaches the symbol through override dispatch',()=>{

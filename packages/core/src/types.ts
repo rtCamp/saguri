@@ -134,9 +134,8 @@ export interface CallSite {
   off: number;
 }
 
-/** Every bounded result says whether it was cut short. Prototype truncates silently
- *  in three places and reports it in one; an agent that does not know it got a
- *  partial answer re-queries or reasons wrongly. */
+/** Every bounded result says whether it was cut short: an agent that does not
+ *  know it got a partial answer re-queries or reasons wrongly. */
 export interface Bounded<T> {
   items: T[];
   truncated: boolean;

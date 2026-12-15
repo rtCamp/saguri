@@ -1,6 +1,6 @@
 # How saguri works
 
-As of 2026-10-10. Describes saguri as designed; [PLAN.md](../PLAN.md) says how we get there.
+Describes saguri as designed, as of 2026-10-10.
 
 ## Overview
 
@@ -227,7 +227,7 @@ A symbol's summary is the doc comment its author wrote. If there is no doc comme
 - **Summary** is the comment's first sentence (up to about 140 characters), with tags and markup stripped.
 - **Drift flag.** When a comment's `@param` names don't match the signature, the symbol is flagged `doc_drift` so an agent knows the comment may be stale.
 - **Types feed resolution.** `@param`, `@var`, `@return` and `@type` give the resolver stated types.
-- **Searchable.** Summaries are in the FTS5 index, so `sgr brief "import images from the DAM"` matches the author's own words as well as identifiers.
+- **Searchable.** Summaries are in the FTS5 index, so `sgr brief "notify accounting when an invoice is saved"` matches the author's own words as well as identifiers.
 
 ## Execution clusters
 
@@ -238,10 +238,10 @@ saguri groups code in two ways. **Flow families** gather code paths that do the 
 3. **Execution signature.** Each flow becomes a weighted set of tokens: the first-party symbols it reaches (weight 1), directed control edges between successive trace depths (2), its concrete effects such as `writes:meta:_acme_asset_id`, `fires:acme_asset_imported` or `calls_api:<host>` (4), and the named hook, route or command that triggers its entry (4). Each weight is then scaled by inverse document frequency among flows of the same entry kind, so common evidence counts for little. Entry kind is a gate, not a token: only flows of the same kind are compared.
 4. **Flow families.** Candidate families come from an inverted index over a weighted prefix of each family's first member's tokens. The prefix is long enough that no qualifying match can be missed. Exact weighted Jaccard then decides: at least 0.65 by default, or 0.8 when either signature has three or fewer tokens, with at least two shared tokens of which one is a symbol. Fully owned flows in different plugin or theme units never match. Families use deterministic greedy complete linkage: a flow joins the qualifying family with the highest minimum pairwise score, every pair in a family must qualify, and a family is capped at 100 flows. See [flow family quality](flow-family-quality.md) for the details and limits.
 5. **Communities.** Louvain (`graphology-communities-louvain`) over the symbol graph, with edges weighted by kind and confidence. A seeded random generator and fixed insertion order make it deterministic. A post-pass splits any community that is internally disconnected. A second post-pass folds singleton communities into the nearest community, because symbols nothing calls (unused methods, constants, module-level variables) are isolated in the edge graph and would otherwise each form a community of one. A singleton with edges joins the neighbouring community with the largest summed edge weight; an isolated symbol joins the community of its nearest enclosing symbol in the scope tree (a method follows its class, a local follows its function); an isolated top-level symbol joins the community holding most symbols of its file, or else groups with the file's other isolated top-level symbols. Every choice is made against the pre-fold communities, with ties broken by the smallest member ID, so the result does not depend on visit order. Only a file with a single isolated symbol and no other community keeps a singleton.
-6. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `media import · dam asset · attachment meta`. They are tags, not summaries.
+6. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `invoice save · invoice status · accounting api`. They are tags, not summaries.
 7. **Canonical IDs.** Hash sorted membership, kind and flow identity. Body-only edits retain IDs; membership changes may change IDs. IDs do not depend on prior indexes.
 
-`sgr flow` lists stored flows, and `sgr flow --symbol <entry> --compact` (or `--json`) shows the steps of the flows starting at one entry point, with depth and confidence; the plain-text output prints only the flow IDs. There is no `--families` option. `sgr consumer export --version 2 --consumer <name> --kind family` (or `--kind community`) exports families or communities with their members and quality diagnostics. `sgr flow --export` is an alias for the legacy cluster export, which acknowledges on emission; prefer version 2.
+`sgr flow` lists stored flows, and `sgr flow --symbol <entry> --compact` (or `--json`) shows the steps of the flows starting at one entry point, with depth and confidence; the plain-text output prints only the flow IDs. There is no `--families` option; families and communities are stored in the graph's `clusters`, `cluster_members` and `cluster_quality` tables.
 
 ## Language and framework packs
 
@@ -272,7 +272,7 @@ Agents use saguri through the CLI: every command answers compact text, or JSON w
 | `impact <symbol>` | Blast radius of a change, ranked by distance and confidence |
 | `hook <name>` | Every handler and fire site of a WordPress hook or Frappe doc_event, in priority order. With no match it prints `no hook named "<name>"` and how many registrations (`add_*` calls, not fire or removal sites) use a name that is not statically known, with up to three sites; the exit code stays 0 |
 | `entity <name>` | Post type, DocType, REST route, block, shortcode or whitelisted method, with its defining code and consumers |
-| `flow [--symbol <entry>]` | Stored execution flows, or the steps of one entry point's flows (steps need `--compact` or `--json`). Families and communities are exported with `consumer export --version 2 --kind family\|community` |
+| `flow [--symbol <entry>]` | Stored execution flows, or the steps of one entry point's flows (steps need `--compact` or `--json`) |
 | `show <id>` | One symbol: signature, doc, body slice and line range |
 | `status` | Freshness, parse errors, blind-spot tiers, tool-use rate |
 
@@ -352,7 +352,7 @@ Notation: **N** source bytes, **F** files, **S** symbols, **R** references, **E*
 | `brief` | Search, details, one-hop relations and per-term hook/entity lookup | Sum of those operations; per-term entity scans can add O(t · entity count) |
 | `trace`, `impact` | BFS with visited/depth/fanout/node caps and confidence products | At most k visited nodes, but each adjacency query can examine/sort the node's full matching degree; depends on examined edges, not only k |
 | `path` | Bidirectional BFS with visited sets and depth cap | Examined nodes/edges and indexed adjacency costs; no k cap, and b^(d/2) is only a balanced-search heuristic |
-| `flow` | Ordered list or entry filter | Limited ordered list is bounded; entry filter scans flows without an entry_id index. Cluster export (`consumer export`) grows with clusters, memberships and matching effects |
+| `flow` | Ordered list or entry filter | Limited ordered list is bounded; entry filter scans flows without an entry_id index |
 | `status` | CLI snapshot plus git HEAD/history check | Constant graph work for ordinary CLI snapshot; `--verify` reads/hashes files. Query API `status(db)` counts graph rows and unresolved refs |
 
 ## Limits and blind spots
@@ -375,6 +375,6 @@ saguri states what it can't see; it never hides it. `sgr status` and the visuali
 
 The default index updates its working SQLite database in place. A read-only preflight verifies source hashes, discovery, schema, pipeline stamps, previous completion and requested cluster state before skipping unchanged work. Declaration fingerprints exclude body hashes and coordinates, allowing body-only edits to avoid relinking unrelated callers. Changed names revisit successful, ambiguous and negative lookups; module/global binding changes conservatively relink the whole graph.
 
-`index --canonical` additionally builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. Export acknowledgements stay in `.saguri/exports.json`, including migrated legacy receipts. Neither sidecar participates in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work when requested. Mutable and canonical history tests compare the final canonical artifacts; [implementation status](implementation-status.md) records the remaining validation limits.
+`index --canonical` additionally builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. The sidecar does not participate in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work when requested. Mutable and canonical history tests compare the final canonical artifacts; [implementation status](implementation-status.md) records the remaining validation limits.
 
-The reference-scale table above preserves the old source and resolver-only denominators. Current measurements count auxiliary manifests separately and split generic resolver edges from new pack edges; see PLAN.md for checkout commits and differences.
+The reference-scale table above preserves the old source and resolver-only denominators. Current measurements count auxiliary manifests separately and split generic resolver edges from new pack edges.

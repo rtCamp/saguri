@@ -45,21 +45,21 @@ test('compact symbol responses preserve source coordinates and report absent bod
   assert.equal(shown.truncated,false);
   const pack=formatResult({symbols:[detail],hooks:[],entities:[],truncated:false},{json:false,budget:500});
   assert.match(pack.text,/id=abcdef12/);
-  assert.equal(pack.emitted.length,1);
   assert.ok(pack.text.length<=1500);
 });
 
 test('text pages budget actual numbered bodies and preserve every item', () => {
   const symbols=Array.from({length:8},(_,i)=>({id:`symbol${i}`,path:'app.ts',qname:`f${i}`,lineStart:i*10,lineEnd:i*10+4,inlineSource:'function f() {\n'+('  work();\n'.repeat(20))+'}',docFields:'duplicate'.repeat(500)}));
-  const value={symbols,truncated:false};let cursor:string|undefined;const emitted:any[]=[];
+  const value={symbols,truncated:false};let cursor:string|undefined;const shown:string[]=[];
   do {
     const page=formatResult(value,{json:false,budget:350,...(cursor?{cursor}:{})});
     assert.ok(page.text.length<=1051);
-    assert.ok(page.emitted.length>0);
-    emitted.push(...page.emitted);
+    const ids=[...page.text.matchAll(/id=(\w+)/g)].map((match)=>match[1]!);
+    assert.ok(ids.length>0);
+    shown.push(...ids);
     cursor=page.text.match(/cursor=([\w-]+)/)?.[1];
   }while(cursor);
-  assert.deepEqual(emitted.map((s)=>s.id),symbols.map((s)=>s.id));
+  assert.deepEqual(shown,symbols.map((s)=>s.id));
 });
 
 test('readonly queries wait for a transient SQLite lock instead of failing immediately', async () => {

@@ -14,7 +14,6 @@ import type { GraphDb } from '@saguri/core';
  * Shaped around what an agent is actually trying to do, not around graph
  * primitives. Every result is bounded and says so when it was cut short: an
  * agent that does not know its answer is partial re-queries or reasons wrongly.
- * Prototype truncates in three places and reports it in one.
  *
  * Call sites and small function bodies are returned inline wherever they are
  * known, because the dominant token cost is round trips, not response size.
@@ -118,8 +117,8 @@ export interface SearchHit {
 /**
  * Lexical search over names, qualified names, paths, docs and signatures.
  *
- * Terms are ANDed, unlike prototype's pure OR, whose precision degrades as a query
- * gets longer -- exactly backwards for agent queries, which are wordy. Falls
+ * Terms are ANDed rather than ORed: OR's precision degrades as a query gets
+ * longer -- exactly backwards for agent queries, which are wordy. Falls
  * back to OR only when AND finds nothing, so a long query still returns
  * something rather than an empty list.
  */

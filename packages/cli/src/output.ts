@@ -151,7 +151,7 @@ function textResult(result:any, body:boolean):string {
   return text;
 }
 
-export function formatResult(value:any,options:{json:boolean;compact?:boolean;budget?:number;cursor?:string;body?:boolean}):{text:string;emitted:any[];truncated:boolean} {
+export function formatResult(value:any,options:{json:boolean;compact?:boolean;budget?:number;cursor?:string;body?:boolean}):{text:string;truncated:boolean} {
   if(options.json&&options.compact)throw new Error('use either --json or --compact');
   if(options.budget!==undefined&&(!Number.isFinite(options.budget)||options.budget<=0))throw new Error('--budget must be a positive number');
   const cap=Math.min(24_000,Math.max(512,Math.floor(options.budget??3000)*3));
@@ -160,8 +160,8 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
   const list=Array.isArray(value)?value:key?value[key]:null;
   const stamp=digest(value);let offset=0;let parts:Record<string,number>={};
   if(options.cursor){try{const cursor=JSON.parse(Buffer.from(options.cursor,'base64url').toString());if(cursor.stamp!==stamp)throw new Error();offset=cursor.offset;parts=cursor.parts??{};if(!Number.isInteger(offset)||offset<0||!parts||typeof parts!=='object'||Object.values(parts).some((position)=>!Number.isInteger(position)||Number(position)<0))throw new Error();}catch{throw new Error('invalid or stale cursor; repeat the query without --cursor');}}
-  const emitted:any[]=[];let result:any=value;
-  const measure=(next:any,item:any)=>Array.isArray(item?.members)||options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
+  let result:any=value;
+  const measure=(next:any,item:any)=>options.json?JSON.stringify(next).length:isHook(item)?Math.max(JSON.stringify(options.compact?compactResult(next):next).length,textResult(next,options.body===true).length):options.compact?JSON.stringify(compactResult(next)).length:textResult(next,options.body===true).length;
   if(list&&!Array.isArray(value)&&Array.isArray(value?.registrations)){
     // The first relation must still fit beside the registrations, or the
     // cursor would hand back the same empty page forever.
@@ -173,17 +173,15 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
     const response:any[]=[];let nextOffset=offset;let nextParts:Record<string,number>={};
     for(let index=offset;index<list.length;index++){
       const item=list[index];const next=Array.isArray(value)?{items:[...response,item],total:list.length}:{...value,[key!]:[...response,item]};
-      // Export receipts cover the structured cluster, even when its text
-      // summary is small. Preserve member paging before acknowledging it.
       const size=measure(next,item);
       if(Object.keys(parts).length||size>cap-256){
-        if(!response.length&&item&&(Array.isArray(item.members)||isHook(item))){
+        if(!response.length&&item&&isHook(item)){
           const page=nestedPage(item,parts,cap-320);
-          if(page){response.push(page.page);if(page.complete){emitted.push(item);nextOffset=index+1;}else{nextOffset=index;nextParts=page.next;}}
+          if(page){response.push(page.page);if(page.complete)nextOffset=index+1;else{nextOffset=index;nextParts=page.next;}}
         }
         break;
       }
-      response.push(item);emitted.push(item);nextOffset=index+1;
+      response.push(item);nextOffset=index+1;
     }
     const truncated=nextOffset<list.length||value?.truncated===true;
     result={...(Array.isArray(value)?{}:value),[key??'items']:response,total:value?.total??list.length,truncated,cursor:nextOffset<list.length?Buffer.from(JSON.stringify({stamp,offset:nextOffset,parts:nextParts})).toString('base64url'):null};
@@ -191,7 +189,7 @@ export function formatResult(value:any,options:{json:boolean;compact?:boolean;bu
   }
   let text=options.json?JSON.stringify(result):options.compact?JSON.stringify(compactResult(result)):textResult(result,options.body===true);
   if(text.length>cap){result={truncated:true,error:'Result exceeds the response budget; narrow the query.',preview:text.slice(0,Math.max(100,Math.floor(cap/2)))};text=JSON.stringify(result);}
-  return {text:text+'\n',emitted,truncated:result?.truncated===true};
+  return {text:text+'\n',truncated:result?.truncated===true};
 }
 
 /**

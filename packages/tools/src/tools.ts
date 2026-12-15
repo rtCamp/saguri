@@ -10,10 +10,10 @@ import type { PackVocabulary, Registry } from '@saguri/registry';
  * are framework knowledge and cannot live here -- the pack-isolation check
  * caught exactly that drift once already.
  *
- * Deliberately small and task-shaped. Prototype exposes 17 graph primitives
- * (`get_callers`, `get_callees`, `bfs_subgraph`, `get_dependency_tree`, ...),
- * which invites an agent to make eight calls to assemble what one should
- * return -- and every round trip re-pays context. Here the primitives exist,
+ * Deliberately small and task-shaped. Exposing many graph primitives
+ * (`get_callers`, `get_callees`, `bfs_subgraph`, `get_dependency_tree`, ...)
+ * invites an agent to make eight calls to assemble what one should return --
+ * and every round trip re-pays context. Here the primitives exist,
  * but `context_pack` and `resolve_hook` answer the common questions outright.
  */
 

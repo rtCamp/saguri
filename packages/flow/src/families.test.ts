@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GraphDb } from '@saguri/core';
+import { GraphDb, type FamilyQuality } from '@saguri/core';
 import { buildFamilies } from './families.ts';
 import { clusterGraph } from './index.ts';
-import { exportClusters, exportSnapshot } from '@saguri/consumer';
+
+const clusters=(db:GraphDb)=>(db.db.prepare('SELECT c.id,c.kind,c.fingerprint,q.quality FROM clusters c LEFT JOIN cluster_quality q ON q.cluster_id=c.id ORDER BY c.id').all() as {id:string;kind:string;fingerprint:string;quality:string|null}[])
+  .map(cluster=>({...cluster,quality:cluster.quality?JSON.parse(cluster.quality) as FamilyQuality:null}));
 
 function fixture(check: (db:GraphDb, flow:(id:string, symbols:string[], kind?:string)=>void)=>void) {
   const db = GraphDb.open({path:':memory:'});
@@ -93,19 +95,17 @@ test('shared graph facts preserve forward depth, Unicode effects and provenance 
   assert.equal(family.quality.shared_token_count,5);
 }));
 
-test('families are capped and quality survives both export formats and rebuilds',()=>fixture((db,flow)=>{
+test('families are capped and quality survives rebuilds',()=>fixture((db,flow)=>{
   for(let n=0;n<6;n++) flow(`flow${n}`,['one','two']);
   clusterGraph(db,{maxFlows:3,suspectFlows:3});
-  const first=exportClusters(db), families=first.filter(cluster=>cluster.kind==='family');
+  const first=clusters(db), families=first.filter(cluster=>cluster.kind==='family');
   assert.equal(families.length,2);
   assert.ok(families.every(cluster=>cluster.quality?.flow_count===3 && cluster.quality.suspect));
   assert.ok(families.some(cluster=>cluster.quality?.reasons.includes('family_size_cap')));
   assert.ok(families.every(cluster=>cluster.quality?.average_pairwise_jaccard===1));
-  const snapshot=exportSnapshot(db,{consumer:'test',kind:'family',maxMembers:1});
-  const exported=snapshot.filter(record=>record.type==='cluster');
-  assert.ok(exported.every(record=>record.cluster.quality?.scope==='canonical_family'));
+  assert.ok(families.every(cluster=>cluster.quality?.scope==='canonical_family'));
   clusterGraph(db,{maxFlows:3,suspectFlows:3});
-  assert.deepEqual(exportClusters(db),first);
+  assert.deepEqual(clusters(db),first);
 }));
 
 test('interleaved duplicates retain flow order, cap counts and singleton quality',()=>fixture((db,flow)=>{

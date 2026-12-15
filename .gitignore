@@ -4,7 +4,7 @@ dist/
 __pycache__/
 *.py[cod]
 
-# local exploration clones (prototype reference checkout) — never commit
+# local exploration clones — never commit
 .explore/
 
 # local index artifacts (.codegraph is the pre-rename name)

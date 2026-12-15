@@ -45,7 +45,7 @@ CREATE TABLE files (
 -- scopes ----------------------------------------------------------------------
 -- The lexical scope tree. This is what makes resolution correct rather than
 -- name-guessed: every reference records the scope it was written in, and
--- resolution walks parent_id upward. Prototype has no equivalent.
+-- resolution walks parent_id upward.
 --------------------------------------------------------------------------------
 CREATE TABLE scopes (
   id         INTEGER PRIMARY KEY,
@@ -139,7 +139,7 @@ CREATE TABLE edges (
 -- entities --------------------------------------------------------------------
 -- Framework-level objects: WP post types / taxonomies / REST routes / hooks,
 -- Frappe DocTypes / whitelisted methods / scheduled jobs. Keyed by framework so
--- a WP action and a JS event of the same name cannot collide (prototype's do).
+-- a WP action and a JS event of the same name cannot collide.
 --------------------------------------------------------------------------------
 CREATE TABLE entities (
   id         TEXT PRIMARY KEY,
@@ -203,9 +203,9 @@ CREATE VIRTUAL TABLE symbol_fts USING fts5(
     sql: `
 -- Which symbol opens this scope, so a reference can be attributed to the
 -- function or method it was written in by walking the scope chain upward.
--- Prototype attributes by line number instead, picking the smallest declaration
--- whose span covers the line, which mis-attributes anything sharing a line and
--- silently drops references outside any declaration.
+-- Attributing by line number instead, picking the smallest declaration whose
+-- span covers the line, would mis-attribute anything sharing a line and
+-- silently drop references outside any declaration.
 ALTER TABLE scopes ADD COLUMN symbol_id TEXT REFERENCES symbols(id) ON DELETE SET NULL;
 CREATE INDEX idx_scopes_symbol ON scopes(symbol_id);
 `,

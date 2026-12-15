@@ -18,10 +18,9 @@ const grammarPath = fileURLToPath(new URL('../../../grammars/tree-sitter-python.
  *   <doctype>.json      the schema, with its module and fields
  *   <doctype>.py        the controller class, found by directory convention
  *
- * None of that is expressible as "argument N of function X is the event name",
- * which is the entire configuration surface prototype offers. It is why the pack
- * seam carries scripted passes and a file-reader capability rather than a
- * declarative table.
+ * None of that is expressible as "argument N of function X is the event name".
+ * It is why the pack seam carries scripted passes and a file-reader capability
+ * rather than a declarative table.
  */
 
 const FRAMEWORK = 'frappe';

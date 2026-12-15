@@ -52,8 +52,8 @@ const ref = (db: GraphDb, name: string) =>
 
 describe('scope-aware resolution', () => {
   test('a use statement resolves a bare name to the imported class', async () => {
-    // The case prototype cannot do at all: it has no PSR-4 and no scope, so
-    // `use App\Models\User;` never resolves.
+    // Needs PSR-4 and scope: without them `use App\Models\User;` never
+    // resolves.
     const { db } = await build({
       'src/User.php': `<?php namespace App\\Models; class User { public function save() {} }`,
       'src/Repo.php': `<?php

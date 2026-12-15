@@ -143,6 +143,6 @@ Then reindex your projects. For a reproducible install, pin a version (`npm inst
 
 ## Next steps
 
-- [Usage guide](consumer-guide.md): every command and option, ownership rules, Consumer export and troubleshooting.
+- [Usage guide](consumer-guide.md): every command and option, ownership rules and troubleshooting.
 - [Demo walkthrough](demo.md): the full WordPress and Frappe demos.
 - [How Saguri works](how-saguri-works.md): the pipeline, resolution, flows and known blind spots.

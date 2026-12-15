@@ -150,7 +150,7 @@ describe('ids', () => {
   });
 
   test('entity ids are namespaced by framework, so same-named events cannot collide', () => {
-    // The exact bug in prototype: event nodes keyed on bare name.
+    // Keying event nodes on a bare name would make these collide.
     expect(entityId('wordpress', 'action', 'init')).not.toBe(entityId('js', 'event', 'init'));
   });
 

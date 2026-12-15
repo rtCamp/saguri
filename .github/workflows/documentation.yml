@@ -15,9 +15,7 @@ on:
       - 'docs/**'
       # Files the docs link to; a missing target fails the build.
       - 'README.md'
-      - 'PLAN.md'
       - 'spec.md'
-      - 'packages/consumer/README.md'
       - 'actions/setup/action.yml'
       - '.github/workflows/documentation.yml'
   pull_request:
@@ -25,9 +23,7 @@ on:
     paths:
       - 'docs/**'
       - 'README.md'
-      - 'PLAN.md'
       - 'spec.md'
-      - 'packages/consumer/README.md'
       - 'actions/setup/action.yml'
       - '.github/workflows/documentation.yml'
   workflow_dispatch:

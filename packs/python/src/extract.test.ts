@@ -33,8 +33,7 @@ def top():
   });
 
   test('a docstring becomes documentation', () => {
-    // Python documents with a docstring, not a preceding comment. Prototype keeps a
-    // .py-specific reader inside its supposedly language-neutral indexer.
+    // Python documents with a docstring, not a preceding comment.
     const r = run(`
 def go():
     """Does the thing."""

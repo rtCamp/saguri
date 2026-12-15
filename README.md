@@ -58,7 +58,7 @@ In a small, single-model pilot (six questions, 30 sessions per tool), agents usi
 | Look up every command, flag and option | [Usage guide](docs/consumer-guide.md) |
 | Run the WordPress and Frappe demos | [Demo walkthrough](docs/demo.md) |
 | Understand the pipeline, resolution and limits | [How Saguri works](docs/how-saguri-works.md) |
-| Use the engine API, storage or Consumer export contract | [Technical guide](docs/technical-guide.md) |
+| Use the engine API or storage layout | [Technical guide](docs/technical-guide.md) |
 | See how it compares with Graphify and CodeGraph | [Comparison](docs/comparison.md) |
 | Know what is verified and what is still open | [Implementation status](docs/implementation-status.md) |
 
@@ -93,7 +93,6 @@ packages/       # the engine, one workspace per layer
 ├── flow/       #   flows, flow families, communities, fingerprints
 ├── engine/     #   the indexGraph orchestration API
 ├── tools/      #   agent-facing commands and the generated skill
-├── consumer/       #   cluster export for the Consumer knowledge base
 ├── viz/        #   visualization support
 └── cli/        #   the sgr command
 packs/          # language and framework knowledge: php, js-ts, python, wordpress, frappe, config

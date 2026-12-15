@@ -62,7 +62,7 @@ const entity = (db: GraphDb, kind: string, name: string) =>
 
 describe('hook graph', () => {
   test('a fire site and a handler in different files are connected', async () => {
-    // The capability the project exists for, and the one prototype cannot express.
+    // The capability the project exists for.
     const { db } = await build({
       'core.php': `<?php function core_run() { do_action('my_hook'); }`,
       'plugin.php': `<?php
@@ -75,7 +75,7 @@ function my_handler() {}`,
 
   test('a top-level registration in a bootstrap file is not lost', async () => {
     // 1131 of 1636 registrations in WordPress core are written at top level,
-    // outside any declaration. Prototype drops every one of them.
+    // outside any declaration.
     const { db } = await build({
       'plugin.php': `<?php
 add_action('init', 'boot');
@@ -117,7 +117,7 @@ function b() { apply_filters('shared', 1); }`,
 
 describe('callback shapes', () => {
   test('[$this, method] resolves against the enclosing class', async () => {
-    // Prototype ignores the receiver entirely and matches the bare method name.
+    // The receiver matters: matching the bare method name is not enough.
     const { db } = await build({
       'p.php': `<?php
 class Plugin {
@@ -138,7 +138,7 @@ add_action('init', 'Plugin::handle');`,
   });
 
   test('closure callbacks resolve to the closure symbol', async () => {
-    // Prototype emits no edge at all for a closure callback.
+    // A closure callback still gets an edge.
     const { db } = await build({ 'p.php': `<?php add_action('init', function() { return 1; });` });
     const found = handlers(db, 'action', 'init');
     expect(found).toHaveLength(1);

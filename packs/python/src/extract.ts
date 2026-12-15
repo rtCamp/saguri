@@ -19,8 +19,7 @@ import type { ScopeKind } from '@saguri/core';
  * Documentation comes from docstrings rather than preceding comments, so this
  * pack reads the first statement of a body instead of using the shared
  * comment-above helper -- the sort of per-language difference that has to live
- * in a pack rather than a shared base class. Prototype puts a `.py`-specific
- * docstring reader inside its supposedly language-neutral indexer.
+ * in a pack rather than a shared base class or the language-neutral indexer.
  */
 
 class Context {

@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync } from '
 import { join, matchesGlob } from 'node:path';
 import type { GraphIndexOptions } from './types.ts';
 import { updateFlows, clusterGraph } from '@saguri/flow';
-import { GraphDb, publishCanonical, migrateExportReceipts } from '@saguri/core';
+import { GraphDb, publishCanonical } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
 import { index, discoverIndexInputs, effectiveProvenanceRules, provenanceSignature } from '@saguri/indexer';
 import { acquireIndexLock } from '../../indexer/src/lock.ts';
@@ -37,7 +37,7 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
     const pipelineChanged=db.getMeta('ingest_complete')!==stamp.pipeline;
     for(const kind of registry.edgeKinds()){if(kind.control)db.db.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)',[kind.id,kind.weight]);if(kind.role)db.db.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)',[kind.id,kind.role]);}
     if(options.clustersOnly){
-      const clusters=clusterGraph(db);const stamp=db.getMeta('stamp');phase('clusters');writeStatus(db,root,registry);migrateExportReceipts(db);
+      const clusters=clusterGraph(db);const stamp=db.getMeta('stamp');phase('clusters');writeStatus(db,root,registry);
       if(options.canonical){db.setMeta('storage_format','canonical');publishCanonical(db);}else{db.setMeta('storage_format','mutable');db.close();}db=null;
       return {status:'ok',mode:'clusters-only',stamp,clusters,timings,seconds:(performance.now()-started)/1000};
     }
@@ -84,7 +84,6 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
     const diagnostics=[...retainedDiagnostics,...passes.flatMap((pass)=>Array.isArray(pass.notes)&&pass.notes.length?[{pass_id:pass.id,notes:pass.notes,...(Array.isArray(pass.diagnostics)?{details:pass.diagnostics}:{})}]:[])].sort((a,b)=>a.pass_id.localeCompare(b.pass_id));
     const snapshot=writeStatus(db,root,registry,identity,{changed_during_index:verifiedFiles.changed,discovery_changed:!sameInputs,provenance_changed_during_index:!ownershipStable,inventory_changed_during_index:!inventoryStable,diagnostics});
     if(!options.skipResolve&&!options.skipPasses&&!report.failed.length&&!report.truncated&&identity.snapshot_verified)db.setMeta('ingest_complete',stamp.pipeline);
-    migrateExportReceipts(db);
     if(options.canonical){db.setMeta('storage_format','canonical');publishCanonical(db);phase('canonical');}else{db.close();phase('publish');}db=null;
     const {resolutionChanges:_changes,removedSymbols:_removed,...publicReport}=report;
     const publicResolution=resolution?(({paths:_paths,...summary})=>summary)(resolution):null;

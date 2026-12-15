@@ -52,8 +52,8 @@ describe('api', () => {
   });
 
   test('kinds includes pack-contributed edge types with their colours', async () => {
-    // Prototype hardcodes the colour table in its client, so a new edge type from an
-    // extension renders as nothing. Here the client reads the registry.
+    // A colour table hardcoded in the client would render a new edge type from
+    // an extension as nothing. Here the client reads the registry.
     const { api } = await build();
     const { body } = await get(api, '/api/kinds');
     const edges = (body as { edges: { id: string; color: string }[] }).edges;
@@ -109,7 +109,7 @@ describe('api', () => {
   });
 
   test('blind spots expose what no pack could resolve', async () => {
-    // Prototype drops unresolved references entirely, so it has nothing to show.
+    // Unresolved references are kept, so there is something to show.
     const { api } = await build();
     const { body } = await get(api, '/api/blind-spots?limit=10');
     const res = body as { items: { name: string }[]; breakdown: { total: number } };

@@ -14,9 +14,6 @@ const USAGE = `saguri ${VERSION} — an offline code graph
 usage: sgr <command> [options]
 
   index <repo>          update graph, flows and clusters
-  consumer export          export clusters for Consumer (--version 2, --changed, --out)
-  consumer ack             acknowledge a persisted version-2 export
-  consumer grep            find literal text for Consumer with source coordinates
   install <repo>        install skill, marked instructions and prompt hook
   uninstall <repo>      remove owned installation additions
   skill                 print the generated agent skill
@@ -49,17 +46,7 @@ interface Args {
 export const VALUE_FLAGS = new Set([
   'workers',
   'cursor',
-  'out',
-  'version',
-  'consumer',
-  'scope',
-  'min-members',
-  'unit',
-  'max-members',
-  'source-bytes',
-  'format',
   'source-sha',
-  'repo-id',
   'fanout',
   'budget',
   'port',
@@ -169,11 +156,6 @@ export async function run(argv: readonly string[]): Promise<number> {
       return report.ok ? 0 : 1;
     }
 
-    case 'consumer': {
-      const {runConsumer}=await import('./consumer.ts');
-      return runConsumer(positional,flags);
-    }
-
     case 'index': {
       const { ingest } = await import('./pipeline.ts');
       const report = await ingest(root, flags);
@@ -274,10 +256,6 @@ export async function run(argv: readonly string[]): Promise<number> {
     // same definitions the skill documents. Reached here rather than in a
     // case of its own because the tool list is data, not syntax.
     default: {
-      if(command==='flow'&&flags.get('export')){
-        const {runConsumer}=await import('./consumer.ts');
-        return runConsumer(['export'],flags);
-      }
       const { buildTools, toolsByName } = await import('@saguri/tools');
       const { buildCommands } = await import('@saguri/tools');
       const registry = buildRegistry();

@@ -182,9 +182,8 @@ class C extends Base implements Runner, Countable {}
   });
 
   test('a top-level call outside any declaration is still recorded', () => {
-    // Prototype attributes references to symbols by line number and drops anything
-    // with no enclosing declaration -- which is exactly the WordPress plugin
-    // bootstrap case. Here the file scope carries it.
+    // A reference with no enclosing declaration is exactly the WordPress plugin
+    // bootstrap case. The file scope carries it.
     const r = run(`<?php add_action('init', 'boot');`);
     const ref = r.refs.find((x) => x.name === 'add_action');
     expect(ref).toBeDefined();

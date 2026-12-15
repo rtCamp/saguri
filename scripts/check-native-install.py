@@ -29,22 +29,5 @@ with tempfile.TemporaryDirectory(prefix='saguri-native-install-') as scratch:
   assert not db.execute('PRAGMA foreign_key_check').fetchall()
   languages=dict(db.execute('SELECT lang,count(*) FROM files WHERE lang IS NOT NULL GROUP BY lang'));assert len(languages)==5
   clusters=db.execute('SELECT count(*) FROM clusters').fetchone()[0];assert clusters>0
- export=command('consumer','export','--repo',str(source),'--out','clusters.json')
- contents=json.loads((source/'.saguri/clusters.json').read_text());assert len(contents)==clusters and all(c['members'] and c['fingerprint'] for c in contents)
- command('flow','--repo',str(source),'--export','--out','legacy-clusters.json')
- assert json.loads((source/'.saguri/legacy-clusters.json').read_text())==contents
- assert command('consumer','export','--repo',str(source),'--changed')['items']==[]
- graph_bytes=(source/'.saguri/graph.sqlite').read_bytes()
- selection=('consumer','export','--repo',str(source),'--version','2','--consumer','production-check','--min-members','1','--max-members','120')
- destination=directory/'consumer-data/clusters.ndjson'
- receipt=command(*selection,'--format','ndjson','--out',str(destination));assert receipt['acknowledged'] is False
- records=[json.loads(line) for line in destination.read_text().splitlines()]
- assert records[0]['source_sha']=='d4545fb0bf13' and records[0]['source_sha_verified'] is False
- assert records[0]['saguri_ref']==json.loads((engine/'build-info.json').read_text())['ref']
- assert records[-1]['type']=='complete' and any(r['type']=='cluster' for r in records)
- assert any(r['type']=='cluster' for r in command(*selection,'--changed'))
- command('consumer','ack',str(destination),'--repo',str(source),'--consumer','production-check')
- assert not any(r['type']=='cluster' for r in command(*selection,'--changed'))
- assert graph_bytes==(source/'.saguri/graph.sqlite').read_bytes()
- result={'production_only_install':True,'isolated_compiled_cli':True,'doctor':True,'parseWorkers':report['parseWorkers'],'languages':languages,'parsed':report['parsed'],'clusters':clusters,'consumer_export_verified':True,'consumer_v2_delivery_verified':True}
+ result={'production_only_install':True,'isolated_compiled_cli':True,'doctor':True,'parseWorkers':report['parseWorkers'],'languages':languages,'parsed':report['parsed'],'clusters':clusters}
  (OUT/'production-install.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))

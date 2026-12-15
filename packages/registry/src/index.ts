@@ -46,8 +46,8 @@ export class Registry {
       for (const ext of language.extensions) {
         const claimed = this.#byExtension.get(ext);
         if (claimed) {
-          // Prototype lets a later extension silently override a built-in language
-          // by reusing its id. Fail loudly instead.
+          // A later pack must not silently take over an extension that a
+          // language already claimed. Fail loudly instead.
           throw new Error(
             `pack "${pack.id}" claims "${ext}", already claimed by language "${claimed.id}"`,
           );

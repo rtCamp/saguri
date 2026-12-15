@@ -4,7 +4,6 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, cpSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GraphDb } from '@saguri/core';
-import { acknowledgeExport, exportClusters } from '@saguri/consumer';
 import { ingest } from './pipeline.ts';
 
 test('fresh, edit-and-revert and deletion histories publish identical graph bytes', async()=>{
@@ -16,7 +15,6 @@ test('fresh, edit-and-revert and deletion histories publish identical graph byte
   try {
     for(const path of [root,fresh]){writeFileSync(join(path,'a.js'),source);writeFileSync(join(path,'b.js'),'export function second() { return 1; }');}
     await ingest(root,flags);const original=bytes(root);
-    const db=GraphDb.open({root});acknowledgeExport(db,exportClusters(db));db.close();assert.ok(original.equals(bytes(root)));
     writeFileSync(join(root,'a.js'),source+'\n// edit');await ingest(root,flags);
     writeFileSync(join(root,'a.js'),source);await ingest(root,flags);assert.ok(original.equals(bytes(root)));
     await ingest(fresh,flags);assert.ok(original.equals(bytes(fresh)));
@@ -59,13 +57,14 @@ test('pooled multi-batch edits, reverts and deletions converge to fresh graph by
   }finally{for(const path of [root,fresh])rmSync(path,{recursive:true,force:true});}
 });
 
-test('canonical upgrade retains legacy export receipts outside the graph', async()=>{
-  const root=mkdtempSync(join(tmpdir(),'saguri-receipt-'));
+test('rows left in the legacy export table never reach canonical graph bytes', async()=>{
+  const root=mkdtempSync(join(tmpdir(),'saguri-legacy-export-'));
   try {
     writeFileSync(join(root,'a.js'),'export function f(){ return 1; }');
-    const flags=new Map<string,string|true>([['no-parallel',true]]);await ingest(root,flags);
-    let db=GraphDb.open({root});const clusters=exportClusters(db);
-    for(const cluster of clusters)db.db.run('INSERT INTO export_fingerprints VALUES(?,?)',[cluster.id,cluster.fingerprint]);db.close();
-    await ingest(root,flags);db=GraphDb.open({root});try{assert.deepEqual(exportClusters(db,true),[]);assert.deepEqual(db.db.prepare('SELECT * FROM export_fingerprints').all(),[]);}finally{db.close();}
+    const flags=new Map<string,string|true>([['no-parallel',true],['canonical',true]]);
+    const bytes=()=>readFileSync(join(root,'.saguri','graph.sqlite'));
+    await ingest(root,flags);const original=bytes();
+    const db=GraphDb.open({root});db.db.run("INSERT INTO export_fingerprints VALUES('cluster','fingerprint')");db.close();
+    await ingest(root,new Map([...flags,['full',true]]));assert.ok(original.equals(bytes()));
   }finally{rmSync(root,{recursive:true,force:true});}
 });

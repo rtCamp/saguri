@@ -9,11 +9,11 @@ import { classesOf, lateBoundStrings, loopKeysOf, nearestMethod, thisCallbackUnd
  *
  * This is the capability the whole project exists for: following an action or
  * filter from where it fires to every handler, across plugin and theme
- * boundaries. Prototype cannot express it -- its pub/sub configuration is positional
- * argument indices, it only fires on string literals, it keys event nodes on a
- * bare name (so a WordPress action and a JavaScript event of the same name
- * collide), and it drops any registration written outside a declaration, which
- * is exactly the plugin-bootstrap case.
+ * boundaries. A positional pub/sub configuration cannot express it: hook names
+ * are not always string literals, event nodes keyed on a bare name would let a
+ * WordPress action and a JavaScript event of the same name collide, and
+ * registrations written outside a declaration -- exactly the plugin-bootstrap
+ * case -- must still be kept.
  *
  * The pass runs entirely against the database. Literal call arguments were
  * stored on each reference during extraction, so nothing here re-parses source.
@@ -37,7 +37,7 @@ export interface HookCall {
  * Everything below is data rather than code because the shapes are regular.
  * The moment a framework needs something this cannot express -- Frappe's
  * `hooks.py` dict, for instance -- the pass is ordinary TypeScript and can just
- * do it, which is the point of scripted passes over prototype's config-only surface.
+ * do it, which is the point of scripted passes over a config-only surface.
  */
 export const HOOK_CALLS: readonly HookCall[] = [
   { fn: 'do_action', nameArg: 0, kind: 'action', role: 'fires' },
@@ -474,9 +474,9 @@ export interface CallbackSite {
 /**
  * Resolve a hook callback to a symbol.
  *
- * WordPress callbacks come in four shapes and prototype handles one of them: it
- * looks at the callback's bare name only, ignores `[$this, 'method']`
- * receivers entirely, and emits nothing at all for closures.
+ * WordPress callbacks come in four shapes, so looking at the callback's bare
+ * name is not enough: `[$this, 'method']` receivers and closures need their own
+ * handling.
  */
 export function resolveCallback(arg: Arg, row: CallbackSite, raw: GraphDb['db']): CallbackTarget | null {
   const bySameFile = raw.prepare(

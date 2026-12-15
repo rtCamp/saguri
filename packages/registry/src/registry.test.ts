@@ -23,8 +23,8 @@ describe('Registry', () => {
         edgeKinds: [{ id: 'demo:fires', label: 'fires', weight: 5, control: true, color: '#fff', description: '' }],
       }),
     ]);
-    // The prototype failure mode: a new edge type getting no colour, no weight, no
-    // traversal because those tables were hardcoded elsewhere.
+    // The failure mode this guards against: a new edge type getting no colour,
+    // no weight, no traversal because those tables were hardcoded elsewhere.
     const kind = r.edgeKind('demo:fires');
     expect(kind?.weight).toBe(5);
     expect(kind?.color).toBe('#fff');

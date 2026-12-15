@@ -13,7 +13,7 @@ import type { EdgeKind, SymbolKind } from './kinds.ts';
  * The seam exists for exactly one reason: adding the next language or framework
  * should be writing one self-contained module, not editing eleven files across
  * core. CI enforces that (see `scripts/check-pack-isolation.ts`); without the
- * check this drifts back into prototype within two frameworks.
+ * check, framework knowledge leaks back into core within two frameworks.
  *
  * Capability shapes marked M1/M2 are declared here so the contract is visible,
  * and are implemented in those milestones.
@@ -70,9 +70,8 @@ export interface ModuleMapping {
 /**
  * Contributes binding sources: PSR-4 from composer.json, tsconfig paths.
  *
- * Prototype hardcodes resolution per file extension inside the parser, so an
- * extension can never supply one -- and PHP `use Foo\Bar` therefore never
- * resolves there at all.
+ * Hardcoding resolution per file extension inside the parser would mean an
+ * extension can never supply one -- and PHP `use Foo\Bar` would never resolve.
  *
  * The capability is deliberately *data*, not a resolver function: a pack reads
  * the repository's configuration and says which prefixes name first-party
@@ -86,7 +85,7 @@ export interface ResolverPack {
 }
 
 /** Non-source inputs: Frappe `hooks.py` and DocType JSON, composer.json,
- *  templates. Prototype's positional pub/sub config structurally cannot express a
+ *  templates. A positional pub/sub config structurally cannot express a
  *  Python dict, which is the whole reason this capability exists. */
 export interface FileReaderPack {
   readonly id: string;

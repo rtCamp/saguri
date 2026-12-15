@@ -56,8 +56,7 @@ export function positionOf(node: Node): Position {
 }
 
 /** Bodies at or below this many characters are stored inline, so an agent can
- *  read a small function straight out of a query result. Prototype's README
- *  advertises this; its indexer never implemented it. */
+ *  read a small function straight out of a query result. */
 export const INLINE_SOURCE_LIMIT = 1500;
 
 export function inlineSourceOf(node: Node, source: string): string | undefined {

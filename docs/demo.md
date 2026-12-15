@@ -16,12 +16,11 @@ node packages/cli/src/bin.ts trace submitInvoice --repo demos/wordpress --json
 node packages/cli/src/bin.ts impact notify_accounting --repo demos/wordpress
 node packages/cli/src/bin.ts hook invoice_saved --repo demos/wordpress --json
 node packages/cli/src/bin.ts entity --kind meta --repo demos/wordpress --json
-node packages/cli/src/bin.ts consumer export --repo demos/wordpress --json
-node packages/cli/src/bin.ts consumer export --changed --repo demos/wordpress --json
+node packages/cli/src/bin.ts flow --symbol submitInvoice --repo demos/wordpress --compact
 node packages/cli/src/bin.ts status --repo demos/wordpress --verify --json
 ```
 
-The path crosses `submitInvoice`, `invoice_endpoint`, `save_invoice`, the `invoice_saved` action, and `notify_accounting`. The graph records `invoice_status` writes, the accounting API host, script dependencies, the block, WP-CLI entry and scheduled hook. Summaries come from the comments above the functions. The second export is empty until a cluster fingerprint changes.
+The path crosses `submitInvoice`, `invoice_endpoint`, `save_invoice`, the `invoice_saved` action, and `notify_accounting`. The graph records `invoice_status` writes, the accounting API host, script dependencies, the block, WP-CLI entry and scheduled hook. Summaries come from the comments above the functions. `flow` shows the stored execution flow from `submitInvoice`, step by step with depth and confidence.
 
 ## Frappe: client to Python and DocType wiring
 
@@ -31,7 +30,6 @@ node packages/cli/src/bin.ts path syncInvoice sync_invoice --repo demos/frappe
 node packages/cli/src/bin.ts trace syncInvoice --repo demos/frappe --json
 node packages/cli/src/bin.ts entity --kind doctype --repo demos/frappe --json
 node packages/cli/src/bin.ts hook Invoice:on_submit --repo demos/frappe --json
-node packages/cli/src/bin.ts consumer export --repo demos/frappe --json
 ```
 
 The graph follows the client method string to `app.api.sync_invoice`, and records Invoice document events, scheduler handlers, controller extensions and Link/Table relationships.
@@ -56,4 +54,4 @@ Install adds the skill, marked instructions and prompt hook, with JSONC-aware se
 
 ## Claims to use
 
-This is a working structural graph demonstration with source-backed framework hops and cluster exports. The local fixtures and existing unit suite pass. Large-repo accuracy labels, human cluster review, broad platform/performance gates and measured agent-cost results remain separate validation work. Do not present those as completed.
+This is a working structural graph demonstration with source-backed framework hops, execution flows and clusters. The local fixtures and existing unit suite pass. Large-repo accuracy labels, human cluster review, broad platform/performance gates and measured agent-cost results remain separate validation work. Do not present those as completed.

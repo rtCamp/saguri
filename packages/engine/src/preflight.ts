@@ -27,7 +27,6 @@ export function unchangedIndex(db: GraphDb, registry: Registry, stamp: ReturnTyp
       db.getMeta('stamp') !== stamp.extraction || db.getMeta('resolved_at') === null ||
       clusters && db.getMeta('clusters_stale') !== 'false') return null;
   if (canonical && db.getMeta('storage_format') !== 'canonical') return null;
-  if (db.db.prepare('SELECT 1 FROM export_fingerprints LIMIT 1').get()) return null;
   const verification = JSON.parse(db.getMeta('verification') ?? '{}');
   if (!Array.isArray(verification.failed) || verification.failed.length) return null;
   const found = discoverIndexInputs(db.info.root, registry, effectiveProvenanceRules(db.info.root, registry, provenanceRules));

@@ -5,12 +5,11 @@ import { FileParser } from '@saguri/parse';
 /**
  * PSR-4 autoload prefixes, from the repository's own composer.json.
  *
- * Prototype has no PSR-4 support at all, which is the stated reason `use Foo\Bar;`
- * never resolves there. Here it answers a narrower question: whether a namespace
- * prefix names first-party code. `use App\Models\User` in a repository whose
- * composer.json maps `App\` to `src/` is not a call into a dependency, however
- * unlike a directory the prefix looks -- and every rung below the import test
- * matches on a bare name, so getting that wrong is expensive.
+ * This answers a narrow question: whether a namespace prefix names first-party
+ * code. `use App\Models\User` in a repository whose composer.json maps `App\`
+ * to `src/` is not a call into a dependency, however unlike a directory the
+ * prefix looks -- and every rung below the import test matches on a bare name,
+ * so getting that wrong is expensive.
  *
  * Every composer.json in the tree is read, because a monorepo declares its
  * autoload map per package. `vendor/` is not walked: a dependency's own autoload

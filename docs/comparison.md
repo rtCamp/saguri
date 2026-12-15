@@ -14,7 +14,7 @@ Saguri, Graphify and CodeGraph all build a local code graph that an agent querie
 
 ## Summary
 
-- **WordPress and Frappe accuracy:** across five blind rounds of questions on repositories Saguri had not been tuned on, Saguri answered 157 of 241, against 60 for Graphify and 73 for CodeGraph. 327 of 330 sampled Saguri claims were correct. See [WordPress and Frappe accuracy](#wordpress-and-frappe-accuracy).
+- **WordPress and Frappe accuracy:** across four blind rounds of questions on repositories Saguri had not been tuned on, Saguri answered 131 of 183, against 46 for Graphify and 54 for CodeGraph. All 260 sampled Saguri claims were correct. See [WordPress and Frappe accuracy](#wordpress-and-frappe-accuracy).
 - **Call-target accuracy:** Saguri 48 of 55 correct with 0 wrong, and the other 7 correctly abstained. Graphify got 21 and CodeGraph 42, with 3 wrong.
 - **Agent token cost:** Saguri used 1.69M tokens against Graphify's 2.76M and CodeGraph's 4.04M, with 29/30 fully correct answers against 23 and 24. It has the lowest median tokens on five of six questions; CodeGraph is lower on fastapi-encoder. See [Agent cost](#agent-cost).
 - **Build time:** Saguri has the fastest median cold build on FastAPI, Results, Frappe and Features. On WordPress, CodeGraph is about three times faster and Graphify is slightly faster.
@@ -23,7 +23,7 @@ Saguri, Graphify and CodeGraph all build a local code graph that an agent querie
 
 ## WordPress and Frappe accuracy
 
-Questions about real WordPress plugins, a classic theme, Frappe apps and WordPress plugins. Method and task files are in [`benchmarks/elementary`](../benchmarks/elementary/README.md).
+Questions about real WordPress plugins, a classic theme and Frappe apps. Method and task files are in [`benchmarks/elementary`](../benchmarks/elementary/README.md).
 
 - **Blind questions:** agents wrote each question from the source alone, without seeing any tool's output. Each key lists file:line evidence, required patterns and, where useful, forbidden patterns that catch wrong answers.
 - **Audited keys:** a separate agent re-checked every key against the source before any tool ran.
@@ -36,13 +36,12 @@ Questions about real WordPress plugins, a classic theme, Frappe apps and WordPre
 | 1 | WordPress plugins (two-factor, nginx-helper, plugin-check) | **29**/50 | 7 | 12 |
 | 2 | WordPress plugins (health-check, S3-Uploads, wordpress-importer) | **36**/43 | 9 | 7 |
 | 3 | WordPress plugins (duplicate-post, wp-super-cache, wp-redis) | **38**/44 | 16 | 16 |
-| 4 | Frappe apps and WordPress plugins (helpdesk, gameplan, private-plugin-a, private-plugin-b) | **26**/58 | 14 | 19 |
 | 5 | Frappe apps and a classic theme (crm, insights, Twenty Twenty) | **28**/46 | 14 | 19 |
-| **Total** | | **157/241** (65%) | 60 (25%) | 73 (30%) |
+| **Total** | | **131/183** (72%) | 46 (25%) | 54 (30%) |
 
-Saguri led every round. Its weakest round was round 4, at 26 of 58 on Frappe apps and migration tooling.
+Saguri led every round. Its weakest round was round 1, at 29 of 50 on WordPress plugins.
 
-**Precision:** an independent agent checked 330 concrete claims sampled from Saguri's answers against the source, and 327 were correct. The 3 wrong ones were WP-CLI subcommands produced by protected helpers. 0.2.0 fixes them.
+**Precision:** an independent agent checked 260 concrete claims sampled from Saguri's answers against the source, and all 260 were correct.
 
 ### Saguri 0.2.0 on the same sets (tuning numbers, not blind)
 
@@ -55,7 +54,6 @@ After a round was graded, its misses guided fixes, so these scores show what the
 | Round 1 | 48/50 |
 | Round 2 | 39/43 |
 | Round 3 | 44/44 |
-| Round 4 | 51/58 |
 | Round 5 | 40/46 |
 
 A new blind round is needed to show whether these fixes generalise.
@@ -179,7 +177,7 @@ Cost tracks the number of tool calls and the size of each returned block, not th
 - **Weak spots.** fastapi-request is the hardest question for the other tools (Graphify 1/5, CodeGraph 2/5), which mostly missed that `get_request_handler` returns an async app closure. On fastapi-encoder all three tools scored 4/5 and CodeGraph used the fewest tokens.
 - **Scope.** Static analysis only, no editing tasks and no long conversations. The call-target labels are a diagnostic sample, not whole-repo accuracy. Dollar figures are estimates at API list prices, not quota or subscription savings.
 - **Freshness.** Saguri requires an explicit `sgr index`. Graphify and CodeGraph offer watchers. Watcher-to-query latency was not measured.
-- **Cluster quality.** Flow clustering was reworked for quality (specificity weighting, every-pair matching). That improved the partition's design but has no measured accuracy gain yet; labelled evaluation needs a labelled real repository.
+- **Cluster quality.** Flow clustering was reworked for quality (specificity weighting, every-pair matching). That improved the partition's design but has no measured accuracy gain yet; it still needs a labelled evaluation on a real repository.
 
 ## Reproduce
 
@@ -190,7 +188,7 @@ mkdir -p benchmarks/output/three-tool-benchmark/tools
 npm install --prefix benchmarks/output/three-tool-benchmark/tools --no-audit --no-fund @colbymchenry/codegraph@1.6.2
 python3 scripts/benchmark-three-tools.py --reps 3 \
   --source wordpress=<wordpress-develop>/src --source fastapi=<fastapi> --source results=<results> \
-  --source frappe=<frappe> --source features=<private-plugin-c>
+  --source frappe=<frappe> --source features=<features-plugin>
 python3 scripts/benchmark-agent-tokens.py --reps 5 --model gpt-6-luna --effort high --arms saguri,graphify,codegraph \
   --indexes-from benchmarks/output/three-tool-benchmark
 ```

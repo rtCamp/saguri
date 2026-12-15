@@ -7,7 +7,6 @@ import { execFileSync } from 'node:child_process';
 import { GraphDb } from '@saguri/core';
 import { shortestPath, lookup, trace } from '@saguri/query';
 import { clusterGraph } from '@saguri/flow';
-import { exportClusters, acknowledgeExport } from '@saguri/consumer';
 import { ingest } from './pipeline.ts';
 import { install, uninstall } from './installer.ts';
 import { parseDoc, docDrift } from '../../parse/src/docs.ts';
@@ -16,6 +15,7 @@ import { index } from '@saguri/indexer';
 import { buildRegistry } from '@saguri/registry/packs';
 import { formatResult } from './output.ts';
 
+const clusters=(db:GraphDb)=>db.db.prepare('SELECT c.id,c.kind,c.fingerprint,(SELECT group_concat(symbol_id) FROM cluster_members WHERE cluster_id=c.id) members FROM clusters c ORDER BY c.id').all() as {id:string;kind:string;fingerprint:string;members:string}[];
 const fixture=(name:string)=>{const root=mkdtempSync(join(tmpdir(),'saguri-v2-'));cpSync(new URL(`../../../demos/${name}/`,import.meta.url),root,{recursive:true,filter:(source)=>!source.includes('.saguri')});return root;};
 test('WordPress route and hook hops, flow exports, incremental fingerprints and deleted facts',async()=>{
   const root=fixture('wordpress');let db:GraphDb|undefined;
@@ -24,11 +24,11 @@ test('WordPress route and hook hops, flow exports, incremental fingerprints and 
     db=GraphDb.open({root});const from=lookup(db,'submitInvoice')!,to=lookup(db,'notify_accounting')!;
     const path=shortestPath(db,from,to)!;assert.deepEqual(path.map((step)=>step.qname),['submitInvoice','invoice_endpoint','save_invoice','invoice_saved','notify_accounting']);assert.ok(path.at(-1)!.confidence>0.5);
     assert.ok(trace(db,from).items.some((step)=>step.id===to));
-    const original=exportClusters(db);clusterGraph(db);assert.deepEqual(exportClusters(db),original);
-    acknowledgeExport(db,original);assert.deepEqual(exportClusters(db,true),[]);db.close();db=undefined;
+    const original=clusters(db);clusterGraph(db);assert.deepEqual(clusters(db),original);
+    const fingerprints=new Map(original.map((cluster)=>[cluster.id,cluster.fingerprint]));db.close();db=undefined;
     const file=join(root,'invoice.js');writeFileSync(file,readFileSync(file,'utf8').replace("method: 'POST'","method: 'PUT'"));
     const next=await ingest(root,new Map([['no-parallel',true],['no-clusters',true]]));assert.ok('parsed' in next);assert.equal(next.parsed,1);
-    db=GraphDb.open({root});assert.equal(db.getMeta('clusters_stale'),'true');clusterGraph(db);const changed=exportClusters(db,true);assert.ok(changed.length>0);assert.ok(changed.length<original.length);db.close();db=undefined;
+    db=GraphDb.open({root});assert.equal(db.getMeta('clusters_stale'),'true');clusterGraph(db);const changed=clusters(db).filter((cluster)=>fingerprints.get(cluster.id)!==cluster.fingerprint);assert.ok(changed.length>0);assert.ok(changed.length<original.length);db.close();db=undefined;
     rmSync(join(root,'plugin.php'));await ingest(root,new Map([['no-parallel',true]]));db=GraphDb.open({root});assert.equal(lookup(db,'save_invoice'),null);assert.equal(db.db.prepare("SELECT name FROM entities WHERE name='invoice_status'").get(),null);
   }finally{db?.close();rmSync(root,{recursive:true,force:true});}
 });
@@ -87,7 +87,7 @@ test('installed hook command names no machine path and replaces an absolute one'
 test('concurrent index lock fails with the distinct lock error',()=>{const root=mkdtempSync(join(tmpdir(),'saguri-lock-'));try{const release=acquireIndexLock(root);assert.throws(()=>acquireIndexLock(root),IndexLocked);release();acquireIndexLock(root)();}finally{rmSync(root,{recursive:true,force:true});}});
 test('pagination emits stable cursors and rejects them after results change',()=>{const items=Array.from({length:30},(_,id)=>({id,path:'app.ts',qname:`function_${id}`,summary:'x'.repeat(80)}));const first=JSON.parse(formatResult(items,{json:true,budget:200}).text);assert.ok(first.truncated);assert.ok(first.cursor);const next=JSON.parse(formatResult(items,{json:true,budget:200,cursor:first.cursor}).text);assert.ok(next.items[0].id>first.items[0].id);assert.throws(()=>formatResult([...items,{id:99}],{json:true,cursor:first.cursor}));});
 test('flow families sharing members have distinct deterministic IDs',()=>{
-  const db=GraphDb.open({path:':memory:'});try{db.db.run("INSERT INTO files(id,path,lang,content_hash,size,indexed_at) VALUES(1,'app.ts','synthetic','h',0,0)");db.db.run("INSERT INTO symbols(id,file_id,kind,name,qname,lang,line_start,line_end,col_start,col_end,off_start,off_end) VALUES('s1',1,'function','f','f','synthetic',1,1,0,0,0,0)");for(const [id,kind] of [['flow1','rest'],['flow2','cron']]){db.db.run('INSERT INTO flows VALUES(?,?,?,?)',[id!,'s1',kind!,'h']);db.db.run('INSERT INTO flow_steps VALUES(?,?,?,?)',[id!,'s1',0,1]);}clusterGraph(db);const first=exportClusters(db);assert.equal(first.filter((cluster)=>cluster.kind==='family').length,2);clusterGraph(db);assert.deepEqual(exportClusters(db),first);}finally{db.close();}
+  const db=GraphDb.open({path:':memory:'});try{db.db.run("INSERT INTO files(id,path,lang,content_hash,size,indexed_at) VALUES(1,'app.ts','synthetic','h',0,0)");db.db.run("INSERT INTO symbols(id,file_id,kind,name,qname,lang,line_start,line_end,col_start,col_end,off_start,off_end) VALUES('s1',1,'function','f','f','synthetic',1,1,0,0,0,0)");for(const [id,kind] of [['flow1','rest'],['flow2','cron']]){db.db.run('INSERT INTO flows VALUES(?,?,?,?)',[id!,'s1',kind!,'h']);db.db.run('INSERT INTO flow_steps VALUES(?,?,?,?)',[id!,'s1',0,1]);}clusterGraph(db);const first=clusters(db);assert.equal(first.filter((cluster)=>cluster.kind==='family').length,2);clusterGraph(db);assert.deepEqual(clusters(db),first);}finally{db.close();}
 });
 test('benchmark refuses claims on incomplete data and grades lexical controls separately',async()=>{
   const {evaluate}=await import('../../../scripts/agent-benchmark.ts');
@@ -101,7 +101,7 @@ test('families ignore flows without first-party steps and never match on entry k
     for(const [id,file] of [['a',1],['b',1],['v1',2],['v2',2]] as const)db.db.run("INSERT INTO symbols(id,file_id,kind,name,qname,lang,line_start,line_end,col_start,col_end,off_start,off_end) VALUES(?,?,'function',?,?,'synthetic',1,1,0,0,0,0)",[id,file,id,id]);
     for(const [flow,symbol] of [['fa','a'],['fb','b'],['fv1','v1'],['fv2','v2']] as const){db.db.run('INSERT INTO flows VALUES(?,?,?,?)',[flow,symbol,'rest','h']);db.db.run('INSERT INTO flow_steps VALUES(?,?,?,?)',[flow,symbol,0,1]);}
     clusterGraph(db);
-    const families=exportClusters(db).filter((cluster)=>cluster.kind==='family');
+    const families=clusters(db).filter((cluster)=>cluster.kind==='family');
     assert.equal(families.length,2);
   }finally{db.close();}
 });

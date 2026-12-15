@@ -2,10 +2,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 /**
  * Enforce the pack seam.
  *
- * Prototype's core is genuinely free of framework name strings -- and WordPress
- * vocabulary still reached its shared DTO package (`hook_type: 'filter'|'action'`),
- * its call-graph traversal, its analysis weights, and its visualizer's colour
- * table. Good intentions did not hold the line. This check does.
+ * A core can be free of framework name strings and still let WordPress
+ * vocabulary reach its shared DTOs (`hook_type: 'filter'|'action'`), its
+ * call-graph traversal, its analysis weights and its visualizer's colour
+ * table. Good intentions do not hold the line. This check does.
  *
  * Two rules:
  *   1. No framework or language vocabulary in core packages.
@@ -88,10 +88,6 @@ for await (const file of glob(CORE_GLOB, { cwd: '.' })) {
     }
     if (/from\s+['"](\.\.\/)*packs\//.test(raw) || /require\(['"].*\/packs\//.test(raw)) {
       violations.push({ file: normalized, line: i + 1, text: raw.trim(), rule: 'core imports a pack directly' });
-    }
-    if (/^packages\/(core|parse|indexer|resolve|query|engine|flow|tools)\//.test(normalized) &&
-        /(?:@saguri\/consumer\b|(?:\.\.\/)+consumer\/)/.test(raw)) {
-      violations.push({ file: normalized, line: i + 1, text: raw.trim(), rule: 'code graph depends on Consumer integration' });
     }
   }
 }

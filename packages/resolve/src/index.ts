@@ -6,8 +6,7 @@ import type { GraphDb } from '@saguri/core';
  * Everything runs in SQL, batched over a set of files. The working set is one
  * batch of references plus indexed lookups, never the whole graph -- which is
  * what makes multi-million-LOC repositories viable without moving the resolver
- * to a native language. Prototype loads every node in the repository into memory and
- * rebuilds six maps on *every* incremental index.
+ * to a native language.
  *
  * The ladder, highest confidence first. Each step only touches rows still
  * unresolved, so earlier steps win:
@@ -376,9 +375,8 @@ export function resolve(options: ResolveOptions): ResolveReport {
  * Decide which files to resolve, and clear their prior results.
  *
  * A changed file invalidates its own references and those of every file that
- * depended on it -- not the whole repository. This is the incrementality prototype
- * never had: its "incremental" index deletes and rebuilds every non-containment
- * edge on every run.
+ * depended on it -- not the whole repository, so an incremental index never
+ * deletes and rebuilds every non-containment edge.
  */
 function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: ResolveOptions['changes']): void {
   raw.exec(`DROP TABLE IF EXISTS _target_files`);
@@ -1081,8 +1079,8 @@ function resolveQualified(raw: Raw): void {
 
 /**
  * A binding in the enclosing scope chain: `use Foo\Bar;` makes the bare name
- * `Bar` mean `Foo\Bar` here and nowhere else. Prototype has no equivalent step,
- * which is why `use` statements never resolve there.
+ * `Bar` mean `Foo\Bar` here and nowhere else. Without this step `use`
+ * statements would never resolve.
  */
 function resolveViaBindings(raw: Raw): void {
   // The binding's own target first. It was resolved against the file the import
@@ -2301,8 +2299,8 @@ function buildPlatformEdges(raw: Raw): void {
 /**
  * Ambiguous names.
  *
- * Prototype drops these outright -- it resolves only when a name is globally unique.
- * Here the best candidate of the right kind is recorded at low confidence and
+ * Rather than dropping these and resolving only names that are globally unique,
+ * the best candidate of the right kind is recorded at low confidence and
  * the full candidate list kept in meta, so the information survives without
  * inflating the graph with one edge per candidate, which would cost an agent
  * far more tokens than the extra recall is worth.

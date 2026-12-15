@@ -1,11 +1,11 @@
 /**
  * Node and edge vocabulary.
  *
- * Prototype hardcodes `fires_hook` / `listens_hook` in the indexer, the call graph,
- * the analysis weights, and the visualizer's colour table -- so an edge type
- * introduced anywhere else gets no colour, no traversal weight, and no
- * traversal. Here the registry is the only source of truth, and the resolver,
- * the traversal code, and the visualizer all read from it.
+ * Hardcoding edge kinds such as `fires_hook` / `listens_hook` in the indexer,
+ * the call graph, the analysis weights, and the visualizer's colour table means
+ * an edge type introduced anywhere else gets no colour, no traversal weight,
+ * and no traversal. Here the registry is the only source of truth, and the
+ * resolver, the traversal code, and the visualizer all read from it.
  */
 
 export interface EdgeKind {

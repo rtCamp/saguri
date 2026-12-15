@@ -136,7 +136,7 @@ function extractorSignature(
  * Incremental by content hash: unchanged files are skipped entirely, deleted
  * files are dropped by cascade. Note this is incremental *parsing* only --
  * resolution is a separate phase (M2) with its own dependency-driven
- * incrementality, which is the part prototype never had.
+ * incrementality.
  */
 export async function index(options: IndexOptions): Promise<IndexReport> {
   const started = performance.now();

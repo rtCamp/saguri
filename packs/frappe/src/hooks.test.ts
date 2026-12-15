@@ -113,7 +113,7 @@ class SalesInvoice(Document):
 
 describe('doc_events', () => {
   test('a lifecycle event resolves to its handler function', async () => {
-    // hooks.py is a nested Python dict, which prototype's positional-argument
+    // hooks.py is a nested Python dict, which a positional-argument
     // configuration structurally cannot express.
     const { db } = await build(APP);
     expect(handlers(db, 'doc_event', 'Sales Invoice:on_submit')).toEqual([
