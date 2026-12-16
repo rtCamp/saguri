@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to release (e.g. v0.2.1)'
+        description: 'Existing tag to release (e.g. v1.0.0)'
         required: true
         type: string
 
@@ -17,12 +17,13 @@ concurrency:
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   publish:
     name: Build, Publish & Release
-    runs-on: [self-hosted]
+    # Self-hosted while the repository is private; GitHub-hosted runners once it is
+    # public, so pull requests from forks never run on a self-hosted machine.
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -38,7 +39,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          registry-url: 'https://npm.pkg.github.com'
+          registry-url: 'https://registry.npmjs.org'
           scope: '@rtcamp'
 
       - name: Validate release version
@@ -101,14 +102,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish to GitHub Packages
+      - name: Publish to npm
         working-directory: dist
         run: |
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs';
           import { spawnSync } from 'node:child_process';
           const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'));
-          const registry = 'https://npm.pkg.github.com';
+          const registry = 'https://registry.npmjs.org';
           const result = spawnSync('npm', ['view', `${name}@${version}`, 'version', '--json', '--registry', registry], { encoding: 'utf8' });
           if (result.error) throw result.error;
           if (result.status === 0) {
@@ -118,13 +119,13 @@ jobs:
             // Auth, network and other registry errors must not be treated as absence.
             const response = JSON.parse(result.stdout);
             if (response.error?.code !== 'E404') throw new Error(`Registry lookup failed: ${result.stderr}`);
-            const publish = spawnSync('npm', ['publish', '--workspaces=false', '--registry', registry], { stdio: 'inherit' });
+            const publish = spawnSync('npm', ['publish', '--workspaces=false', '--access', 'public', '--registry', registry], { stdio: 'inherit' });
             if (publish.error) throw publish.error;
             if (publish.status !== 0) process.exit(publish.status ?? 1);
           }
           NODE
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish GitHub Release
         run: gh release edit "$RELEASE_TAG" --draft=false

@@ -36,7 +36,9 @@ concurrency:
 jobs:
   build:
     name: Build documentation
-    runs-on: [self-hosted]
+    # Self-hosted while the repository is private; GitHub-hosted runners once it is
+    # public, so pull requests from forks never run on a self-hosted machine.
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -64,7 +66,7 @@ jobs:
         uses: rtCamp/action-docusaurus-build@b671d6800c68a74da8913edb9321422fe8afaedc
         with:
           site-title: Saguri
-          # The self-hosted runners lack libatomic, which Node 26 (the action's lts/* default) needs.
+          # Self-hosted runners lack libatomic, which Node 26 (the action's lts/* default) needs.
           node-version: 24
           site-url: ${{ steps.pages.outputs.origin }}
           base-url: ${{ steps.pages.outputs.base_url && format('{0}/', steps.pages.outputs.base_path) || '' }}
@@ -83,7 +85,9 @@ jobs:
     name: Deploy documentation
     needs: build
     if: needs.build.outputs.publish == 'true'
-    runs-on: [self-hosted]
+    # Self-hosted while the repository is private; GitHub-hosted runners once it is
+    # public, so pull requests from forks never run on a self-hosted machine.
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
