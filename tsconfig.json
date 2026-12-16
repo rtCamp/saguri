@@ -21,49 +21,48 @@
     "types": [
       "node"
     ],
-    "baseUrl": ".",
     "paths": {
       "@saguri/core": [
-        "packages/core/src/index.ts"
+        "./packages/core/src/index.ts"
       ],
       "@saguri/registry": [
-        "packages/registry/src/index.ts"
+        "./packages/registry/src/index.ts"
       ],
       "@saguri/registry/packs": [
-        "packages/registry/src/packs.ts"
+        "./packages/registry/src/packs.ts"
       ],
       "@saguri/parse": [
-        "packages/parse/src/index.ts"
+        "./packages/parse/src/index.ts"
       ],
       "@saguri/indexer": [
-        "packages/indexer/src/index.ts"
+        "./packages/indexer/src/index.ts"
       ],
       "@saguri/resolve": [
-        "packages/resolve/src/index.ts"
+        "./packages/resolve/src/index.ts"
       ],
       "@saguri/query": [
-        "packages/query/src/index.ts"
+        "./packages/query/src/index.ts"
       ],
       "@saguri/tools": [
-        "packages/tools/src/index.ts"
+        "./packages/tools/src/index.ts"
       ],
       "@saguri/viz": [
-        "packages/viz/src/index.ts"
+        "./packages/viz/src/index.ts"
       ],
       "@saguri/pack-php": [
-        "packs/php/src/index.ts"
+        "./packs/php/src/index.ts"
       ],
       "@saguri/pack-wordpress": [
-        "packs/wordpress/src/index.ts"
+        "./packs/wordpress/src/index.ts"
       ],
       "@saguri/pack-js-ts": [
-        "packs/js-ts/src/index.ts"
+        "./packs/js-ts/src/index.ts"
       ],
       "@saguri/pack-python": [
-        "packs/python/src/index.ts"
+        "./packs/python/src/index.ts"
       ],
       "@saguri/pack-frappe": [
-        "packs/frappe/src/index.ts"
+        "./packs/frappe/src/index.ts"
       ]
     }
   },
