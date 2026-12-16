@@ -1,0 +1,126 @@
+{
+  "method": "Hand-written call sites: imported aliases, typed and untyped receivers, return annotations, missing imports, builtins, runtime and language boundaries. One labelled call per line; target path disambiguates same-named methods. Deliberately targeted fixtures, not a representative accuracy estimate.",
+  "cases": {
+    "js_typed": {
+      "name": "read",
+      "expect": {
+        "path": "js/reader.js",
+        "name": "read"
+      }
+    },
+    "js_new": {
+      "name": "JsReader",
+      "expect": {
+        "path": "js/reader.js",
+        "name": "JsReader"
+      }
+    },
+    "js_alias": {
+      "name": "alias",
+      "expect": {
+        "path": "js/helpers.js",
+        "name": "slug"
+      }
+    },
+    "js_barrel": {
+      "name": "renamed",
+      "expect": {
+        "path": "js/helpers.js",
+        "name": "slug"
+      }
+    },
+    "js_unknown": {
+      "name": "read",
+      "expect": null
+    },
+    "js_runtime": {
+      "name": "log",
+      "expect": null
+    },
+    "js_missing_import": {
+      "name": "library_only",
+      "expect": null
+    },
+    "php_typed": {
+      "name": "read",
+      "expect": {
+        "path": "php/reader.php",
+        "name": "read"
+      }
+    },
+    "php_returns": {
+      "name": "read",
+      "outer_call": true,
+      "expect": {
+        "path": "php/reader.php",
+        "name": "read"
+      }
+    },
+    "php_unknown": {
+      "name": "read",
+      "expect": null
+    },
+    "php_builtin": {
+      "name": "strlen",
+      "expect": null
+    },
+    "php_cross_language": {
+      "name": "python_only",
+      "expect": null
+    },
+    "py_alias": {
+      "name": "alias",
+      "expect": {
+        "path": "py/helpers.py",
+        "name": "slug"
+      }
+    },
+    "py_typed": {
+      "name": "read",
+      "expect": {
+        "path": "py/reader.py",
+        "name": "read"
+      }
+    },
+    "py_returns": {
+      "name": "read",
+      "outer_call": true,
+      "expect": {
+        "path": "py/reader.py",
+        "name": "read"
+      }
+    },
+    "py_unknown": {
+      "name": "read",
+      "expect": null
+    },
+    "py_builtin": {
+      "name": "len",
+      "expect": null
+    },
+    "py_runtime": {
+      "name": "floor",
+      "expect": null
+    },
+    "py_missing_import": {
+      "name": "library_only",
+      "expect": null
+    },
+    "js_missing_type": {
+      "name": "JsHidden",
+      "expect": null
+    },
+    "js_missing_static": {
+      "name": "ping",
+      "expect": null
+    },
+    "py_missing_type": {
+      "name": "PyHidden",
+      "expect": null
+    },
+    "py_missing_static": {
+      "name": "ping",
+      "expect": null
+    }
+  }
+}

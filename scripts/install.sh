@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the internal Node distribution from a local checkout.
+# Build the Node distribution from a local checkout.
 set -eu
 command -v node >/dev/null 2>&1 || { printf 'Node 24+ is required\n' >&2; exit 1; }
 node -e 'if(Number(process.versions.node.split(".")[0])<24)process.exit(1)'

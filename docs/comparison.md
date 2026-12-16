@@ -23,7 +23,7 @@ Saguri, Graphify and CodeGraph all build a local code graph that an agent querie
 
 ## WordPress and Frappe accuracy
 
-Questions about real WordPress plugins, a classic theme and Frappe apps. Method and task files are in [`benchmarks/elementary`](../benchmarks/elementary/README.md).
+Questions about real WordPress plugins, a classic theme and Frappe apps.
 
 - **Blind questions:** agents wrote each question from the source alone, without seeing any tool's output. Each key lists file:line evidence, required patterns and, where useful, forbidden patterns that catch wrong answers.
 - **Audited keys:** a separate agent re-checked every key against the source before any tool ran.
@@ -179,24 +179,3 @@ Cost tracks the number of tool calls and the size of each returned block, not th
 - **Freshness.** Saguri requires an explicit `sgr index`. Graphify and CodeGraph offer watchers. Watcher-to-query latency was not measured.
 - **Cluster quality.** Flow clustering was reworked for quality (specificity weighting, every-pair matching). That improved the partition's design but has no measured accuracy gain yet; it still needs a labelled evaluation on a real repository.
 
-## Reproduce
-
-Each `--source` is a clean checkout of the input at its fixed commit. Graphify 0.9.102 must be first on `PATH`.
-
-```sh
-mkdir -p benchmarks/output/three-tool-benchmark/tools
-npm install --prefix benchmarks/output/three-tool-benchmark/tools --no-audit --no-fund @colbymchenry/codegraph@1.6.2
-python3 scripts/benchmark-three-tools.py --reps 3 \
-  --source wordpress=<wordpress-develop>/src --source fastapi=<fastapi> --source results=<results> \
-  --source frappe=<frappe> --source features=<features-plugin>
-python3 scripts/benchmark-agent-tokens.py --reps 5 --model gpt-6-luna --effort high --arms saguri,graphify,codegraph \
-  --indexes-from benchmarks/output/three-tool-benchmark
-```
-
-For the WordPress and Frappe rounds, `<corpora-root>/<tool>/<repo>` holds an indexed copy of each repository. The repositories and their `results.json` files are not committed.
-
-```sh
-python3 benchmarks/elementary/run.py <corpora-root> out.json --tools saguri,graphify,codegraph --tasks benchmarks/elementary/round5/tasks-round5.json
-```
-
-Questions and rubrics for the agent-cost pilot are in `benchmarks/token-tasks.json`. Node 24+ must be installed, and the agent runner needs a signed-in Codex CLI. Raw measurement JSON and the internal reports stay in the gitignored `.docs/` directory.

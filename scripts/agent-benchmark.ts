@@ -33,7 +33,7 @@ export function evaluate(tasks:Task[],runs:Run[],iterations=2000) {
   return report;
 }
 if(import.meta.main){
-  const args=process.argv.slice(2);const tasksPath=args[0],runsPath=args[1],output=args[2]??'benchmarks/results.json';
+  const args=process.argv.slice(2);const tasksPath=args[0],runsPath=args[1],output=args[2]??'results.json';
   if(!tasksPath||!runsPath)throw new Error('usage: node scripts/agent-benchmark.ts tasks.json runs.ndjson [results.json] [--runner executable]');
   const tasks:Task[]=JSON.parse(readFileSync(tasksPath,'utf8'));const runnerAt=args.indexOf('--runner');
   if(runnerAt>=0){const runner=args[runnerAt+1];if(!runner)throw new Error('--runner requires an executable');const lines=[];for(const task of tasks)for(const arm of ARMS)for(let repeat=1;repeat<=5;repeat++){const result=spawnSync(runner,[],{input:JSON.stringify({task,arm,repeat}),encoding:'utf8'});if(result.status!==0)throw new Error(`runner failed: ${result.stderr}`);const run=JSON.parse(result.stdout);validate(run);lines.push(JSON.stringify(run));writeFileSync(runsPath,lines.join('\n')+'\n');}}

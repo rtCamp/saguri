@@ -52,7 +52,27 @@ flowchart TB
 | `ui` | Optional local visualizer over the same query functions |
 | `packs/` | php, js-ts, python, wordpress, frappe, config |
 
-**Stack:** Node.js 24, TypeScript (ESM), pinned native Tree-sitter bindings for the built-in packs, and SQLite (WAL, FTS5, recursive CTEs) as the only store. Vendored `web-tree-sitter` grammars remain available for custom packs. The parse pool currently caps at four workers; small dirty batches use the main thread. See [the technical guide](technical-guide.md) for installation and platform requirements.
+**Stack:** Node.js 24, TypeScript (ESM), pinned native Tree-sitter bindings for the built-in packs, and SQLite (WAL, FTS5, recursive CTEs) as the only store. Vendored `web-tree-sitter` grammars remain available for custom packs. The parse pool currently caps at four workers; small dirty batches use the main thread. [Getting started](getting-started.md#prerequisites) lists installation and platform requirements.
+
+## Package ownership
+
+The layers above map onto npm workspaces. The CLI translates arguments into typed engine options; the engine coordinates indexing, including flow and cluster computation.
+
+| Package | Owns |
+| --- | --- |
+| `@saguri/core` | SQLite access, append-only schema migrations, IDs, hashing, canonical publication |
+| `@saguri/parse` | Reusable parsers, extraction types and the parser worker pool |
+| `@saguri/registry` | Pack contracts and the built-in pack list |
+| `@saguri/indexer` | Discovery, provenance, sanitized parse cache, ordered writes, change tracking and the index lock |
+| `@saguri/resolve` | Conservative language resolution and incremental invalidation |
+| `@saguri/query` | Lookup, search, context, refs, paths, traces, impact and status |
+| `@saguri/flow` | Stored flows, flow families, graph communities, tags and cluster fingerprints |
+| `@saguri/engine` | The `indexGraph` orchestration API |
+| `@saguri/tools` | Agent-facing command definitions and the generated skill text |
+| `@saguri/cli` | Command parsing, output budgets and agent installation |
+| `@saguri/viz` | Visualization support |
+
+Language and framework knowledge lives in `packs/`: `php`, `js-ts`, `python`, `wordpress`, `frappe` and `config`.
 
 ## Indexing pipeline
 
@@ -96,7 +116,7 @@ Nodes are **symbols** and named framework entities, never files. A file is only 
 
 **Every node carries** its path, line range and the file's content hash.
 
-**Stable IDs.** A symbol ID is `hash(lang + qname + ordinal)`, so it survives edits above the symbol, reformatting and moves within a file.
+**Stable IDs.** A symbol ID is `hash(lang + path + qname + ordinal)`, so it survives body edits, edits above the symbol, reformatting and moves within a file. Moving a declaration to another file changes its ID; there is no rename map.
 
 ## The graph, visually
 
@@ -104,8 +124,8 @@ Nodes are **symbols** and named framework entities, never files. A file is only 
 
 ```mermaid
 flowchart LR
-  S["<b>Node: a code symbol</b><br/><i>Importer::import_asset</i><br/>id = hash(lang + qname + n)<br/>kind, name, qname, lang<br/>path + line range<br/>signature<br/>doc summary + @params<br/>small body, inlined<br/>provenance<br/>file content hash"]
-  H["<b>Node: another code symbol</b><br/><i>Http::fetch</i><br/>id = hash(lang + qname + n)<br/>kind: method, lang: php<br/>path + line range<br/>signature, doc summary<br/>provenance, content hash"]
+  S["<b>Node: a code symbol</b><br/><i>Importer::import_asset</i><br/>id = hash(lang + path + qname + n)<br/>kind, name, qname, lang<br/>path + line range<br/>signature<br/>doc summary + @params<br/>small body, inlined<br/>provenance<br/>file content hash"]
+  H["<b>Node: another code symbol</b><br/><i>Http::fetch</i><br/>id = hash(lang + path + qname + n)<br/>kind: method, lang: php<br/>path + line range<br/>signature, doc summary<br/>provenance, content hash"]
   S -- "calls" --> H
   E["<b>Edge: a connection</b><br/>type: calls<br/>confidence: 0.90<br/>evidence: receiver type stated<br/>sites: importer.php:131, :144<br/>weight: 2 (called twice)<br/>source: static<br/>condition: none<br/>meta: none (not ambiguous)"]
   S ~~~ E ~~~ H
@@ -236,10 +256,12 @@ saguri groups code in two ways. **Flow families** gather code paths that do the 
 1. **Entry points** come from packs: hook listeners, REST callbacks, WP-CLI commands, cron events, shortcodes, block render callbacks, `wp_ajax_*` handlers, whitelisted methods, doc_events, scheduled jobs, patches, JS event handlers and exported entry functions.
 2. **Flows.** From each entry point, a forward trace over edges with confidence of at least 0.5, to depth 8. The trace is stored as `flow_steps`.
 3. **Execution signature.** Each flow becomes a weighted set of tokens: the first-party symbols it reaches (weight 1), directed control edges between successive trace depths (2), its concrete effects such as `writes:meta:_acme_asset_id`, `fires:acme_asset_imported` or `calls_api:<host>` (4), and the named hook, route or command that triggers its entry (4). Each weight is then scaled by inverse document frequency among flows of the same entry kind, so common evidence counts for little. Entry kind is a gate, not a token: only flows of the same kind are compared.
-4. **Flow families.** Candidate families come from an inverted index over a weighted prefix of each family's first member's tokens. The prefix is long enough that no qualifying match can be missed. Exact weighted Jaccard then decides: at least 0.65 by default, or 0.8 when either signature has three or fewer tokens, with at least two shared tokens of which one is a symbol. Fully owned flows in different plugin or theme units never match. Families use deterministic greedy complete linkage: a flow joins the qualifying family with the highest minimum pairwise score, every pair in a family must qualify, and a family is capped at 100 flows. See [flow family quality](flow-family-quality.md) for the details and limits.
+4. **Flow families.** Candidate families come from an inverted index over a weighted prefix of each family's first member's tokens. The prefix is long enough that no qualifying match can be missed. Exact weighted Jaccard then decides: at least 0.65 by default, or 0.8 when either signature has three or fewer tokens, with at least two shared tokens of which one is a symbol. Fully owned flows in different plugin or theme units never match. Families use deterministic greedy complete linkage: a flow joins the qualifying family with the highest minimum pairwise score, every pair in a family must qualify, and a family is capped at 100 flows.
 5. **Communities.** Louvain (`graphology-communities-louvain`) over the symbol graph, with edges weighted by kind and confidence. A seeded random generator and fixed insertion order make it deterministic. A post-pass splits any community that is internally disconnected. A second post-pass folds singleton communities into the nearest community, because symbols nothing calls (unused methods, constants, module-level variables) are isolated in the edge graph and would otherwise each form a community of one. A singleton with edges joins the neighbouring community with the largest summed edge weight; an isolated symbol joins the community of its nearest enclosing symbol in the scope tree (a method follows its class, a local follows its function); an isolated top-level symbol joins the community holding most symbols of its file, or else groups with the file's other isolated top-level symbols. Every choice is made against the pre-fold communities, with ties broken by the smallest member ID, so the result does not depend on visit order. Only a file with a single isolated symbol and no other community keeps a singleton.
 6. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `invoice save · invoice status · accounting api`. They are tags, not summaries.
 7. **Canonical IDs.** Hash sorted membership, kind and flow identity. Body-only edits retain IDs; membership changes may change IDs. IDs do not depend on prior indexes.
+
+**Truncation and fingerprints.** Each stored flow keeps diagnostics for the depth, fan-out and node caps it hit. `status` aggregates them with the affected entries and flows and the omitted expansions. Cycles, missing endpoints and rejected low-confidence candidates do not count as truncated expansions. Bounded steps affect family signatures, membership and fingerprints; communities use direct graph edges and are unaffected. A cluster fingerprint hashes member IDs and their source-span hashes, so it changes with code and membership but not with documentation-only edits, effects, tags or source coordinates.
 
 `sgr flow` lists stored flows, and `sgr flow --symbol <entry> --compact` (or `--json`) shows the steps of the flows starting at one entry point, with depth and confidence; the plain-text output prints only the flow IDs. There is no `--families` option; families and communities are stored in the graph's `clusters`, `cluster_members` and `cluster_quality` tables.
 
@@ -258,7 +280,9 @@ All language and framework knowledge lives in `packs/`. Core, parse and resolve 
 
 Core WordPress hooks come from a bundled catalog generated from `johnbillion/wp-hooks`, so edges into core are typed without indexing WordPress itself.
 
-To extract literals (option names, meta keys, cron events, tables), the WordPress pack uses the same vocabularies as `php-scan`, implemented as AST matchers. The `php-scan` output runs in CI as a cross-check.
+The config pack keeps declared dependency ranges apart from resolved versions in dependency-edge metadata. It reads npm lockfile v1 nested dependencies, v2/v3 package maps, scoped packages, aliases and workspace links, and Composer runtime and development packages. An invalid manifest produces a structured, redacted diagnostic that stays until the pass runs again.
+
+To extract literals (option names, meta keys, cron events, tables), the WordPress pack matches known WordPress API calls in the syntax tree and reads their literal arguments.
 
 ## Agent interface
 
@@ -284,7 +308,7 @@ Agents use saguri through the CLI: every command answers compact text, or JSON w
 
 ## Quality and accuracy gates
 
-The 200-site WordPress numbers below are historical measurements (118 positive sites and 82 abstentions). They are not verified for the current checkout: 90 labelled locations are absent. Current CI scores 54 corrected trap labels; additional small diagnostic samples do not establish repository-wide accuracy. Labels are read off source and intended semantics, never inferred from resolver output.
+The 200-site WordPress numbers below are historical measurements (118 positive sites and 82 abstentions). They are not verified for the current checkout: 90 labelled locations are absent, so that gate is not run. Current CI scores 54 corrected trap labels; additional small diagnostic samples do not establish repository-wide accuracy. Labels are read off source and intended semantics, never inferred from resolver output.
 
 | Confidence floor | Precision | Recall | False edges |
 | --- | --- | --- | --- |
@@ -375,6 +399,106 @@ saguri states what it can't see; it never hides it. `sgr status` and the visuali
 
 The default index updates its working SQLite database in place. A read-only preflight verifies source hashes, discovery, schema, pipeline stamps, previous completion and requested cluster state before skipping unchanged work. Declaration fingerprints exclude body hashes and coordinates, allowing body-only edits to avoid relinking unrelated callers. Changed names revisit successful, ambiguous and negative lookups; module/global binding changes conservatively relink the whole graph.
 
-`index --canonical` additionally builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. The sidecar does not participate in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work when requested. Mutable and canonical history tests compare the final canonical artifacts; [implementation status](implementation-status.md) records the remaining validation limits.
+`index --canonical` additionally builds a new SQLite database with sorted rows and remaps integer IDs and their foreign keys, then publishes a compact canonical file. File modification times and graph freshness timestamps are normalized; actual freshness and indexed HEAD stay in `.saguri/status.json`. The sidecar does not participate in graph byte comparisons. The regression suite compares fresh, edit-and-revert and deletion histories, including a framework fixture. Canonical publication adds whole-graph work when requested. Mutable and canonical history tests compare the final canonical artifacts.
 
 The reference-scale table above preserves the old source and resolver-only denominators. Current measurements count auxiliary manifests separately and split generic resolver edges from new pack edges.
+
+## Engine API
+
+`@saguri/engine` exports the function the CLI's `index` command calls:
+
+```ts
+indexGraph(root: string, options?: GraphIndexOptions)
+
+interface GraphIndexOptions {
+  full?: boolean;
+  parallel?: boolean | number;
+  canonical?: boolean;
+  skipResolve?: boolean;
+  skipPasses?: boolean;
+  clusters?: boolean;
+  clustersOnly?: boolean;
+  sourceSha?: string;
+  provenanceRules?: readonly ProvenanceRule[];
+}
+```
+
+Pass an absolute repository root. Parsing runs in parallel by default, capped at four workers, and small batches skip the pool. Flows and clusters are computed when needed. `clusters: false` skips clustering but still updates flows. `clustersOnly: true` recomputes clusters from the stored graph without discovering or ingesting changed files. `skipResolve` and `skipPasses` are diagnostic controls; normal callers run the whole pipeline.
+
+`provenanceRules` take the same shape as `.saguri.json` rules, `index?: boolean` included. Pack defaults, config rules and caller rules apply in that order, and the last matching rule decides both ownership and indexing. An omitted `index` means `true`.
+
+```ts
+await indexGraph(root, {
+  provenanceRules: [
+    { pattern: 'plugins/woocommerce/**', provenance: 'third_party', index: false },
+    { pattern: 'plugins/woocommerce/my-extension/**', provenance: 'first_party', index: true },
+  ],
+});
+```
+
+Skipped inputs have no rows in `files` or the extraction and analysis tables. A lightweight path and provenance manifest backs installed-unit inventory and the `skipped_by_rule` counts. A file-reader pack can declare `inventoryMatch` patterns for skipped header candidates; only their first 8 KiB are read and hashed, outside indexed-source identity. The `index` flag is part of `provenance_signature`, so disabling indexing removes old facts and enabling it extracts only the newly included source. Caller rules are stored, so `status --verify` uses the same selection as the API call.
+
+The returned report lists failures, truncation, retained framework and manifest diagnostics, snapshot identity, timings, and resolution, flow and cluster work. An unchanged run reports zero parsing and can return `flows: null` and `clusters: null`: nothing needed recomputing, not that those tables are empty. A clusters-only run has its own report shape. Read the report rather than assuming every run does every phase. Pipeline stamps hash the production sources of core, indexer, resolve, query, engine, flow and registry, plus the extraction stamp.
+
+### Calling the compiled modules
+
+Saguri ships as one compiled workspace; the `@saguri/*` packages are not published on their own. `scripts/build.ts` compiles TypeScript to JavaScript in `dist/`, rewrites package exports, copies grammars and skills, and creates the root CLI entry point. Run `npm ci --omit=dev` inside `dist/` before using it on its own; `scripts/install.sh` does this.
+
+A script placed inside that installed `dist/` directory can import the workspace packages:
+
+```js
+import { indexGraph } from '@saguri/engine';
+import { GraphDb } from '@saguri/core';
+
+const root = process.argv[2]; // absolute indexed repository path
+if (!root) throw new Error('Pass a repository root');
+const report = await indexGraph(root, { parallel: false });
+if (report.status !== 'ok' || ('truncated' in report && report.truncated)) {
+  throw new Error('Indexing did not complete successfully');
+}
+
+const db = GraphDb.open({ root, readonly: true });
+try {
+  if (db.getMeta('clusters_stale') !== 'false') {
+    throw new Error('Clusters are stale or missing');
+  }
+  const clusters = db.db.prepare('SELECT id, kind, tags, fingerprint FROM clusters ORDER BY id').all();
+  process.stdout.write(JSON.stringify(clusters) + '\n');
+} finally {
+  db.close();
+}
+```
+
+Save it as `dist/consume.mjs` and run `node dist/consume.mjs /absolute/path/to/project` from the checkout. Close database handles in `finally`. The module API does not check freshness itself; that policy belongs to the caller.
+
+A service in another repository should deploy the installed Saguri workspace alongside it and run the CLI or load the compiled modules explicitly. Adding the source repository as a Git dependency does not turn each workspace into a separately consumable package.
+
+## Persistent state and compatibility
+
+State lives in `<project>/.saguri/`:
+
+- `graph.sqlite` and its SQLite sidecars: the graph, framework facts, flows and clusters.
+- `status.json`: cached status, indexed source and build identity, completeness and the verification snapshot.
+- `index.lock`: per-repository indexing ownership.
+- Agent-install state and local usage files.
+
+`status.json.snapshot_identity` records the indexed input digest, ownership signature, schema, pipeline and extraction stamps, the Saguri build ref and version, and the index time. Git HEAD and cleanliness are observed before and after ingestion, and files and the discovered input set are checked before the snapshot is marked verified. `source_sha_verified` also requires indexed source bytes to match the committed Git blobs. Dirty worktrees and a caller-provided `sourceSha` are recorded as unverified attribution.
+
+The parse cache location comes from the indexer's cache configuration; `SAGURI_CACHE_DIR` lets several indexes share sanitized results. Schemas use append-only migrations, so a table from an early migration that is no longer used (`export_fingerprints`) remains and existing indexes keep opening. Canonical publication leaves that table out of the graph bytes. An older build refuses a database with a newer schema.
+
+## Verification
+
+Run from a checkout:
+
+```sh
+npm ci
+npm run typecheck
+npm test
+node scripts/check-pack-isolation.ts
+node scripts/score-labels.ts packages/resolve/ground-truth/fixtures packages/resolve/ground-truth/labels.json
+npm run build
+node scripts/demo-smoke.ts
+python3 scripts/check-native-install.py
+```
+
+`check-pack-isolation.ts` fails if framework vocabulary reaches `packages/` or a core package imports a pack outside the registry. `score-labels.ts` scores the hand-labelled trap fixtures. `check-native-install.py` installs the compiled workspace in isolation with production dependencies only, parses all five built-in language IDs with four workers, checks foreign keys and confirms that clusters were computed.

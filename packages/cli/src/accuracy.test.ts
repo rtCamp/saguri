@@ -8,7 +8,7 @@ import { ingest } from './pipeline.ts';
 
 test('hand-labelled module, interop and return-chain sites have no wrong trusted targets or misses',async()=>{
   const root=mkdtempSync(join(tmpdir(),'saguri-labelled-'));
-  const corpus=new URL('../../../benchmarks/accuracy/',import.meta.url);
+  const corpus=new URL('../../resolve/ground-truth/accuracy/',import.meta.url);
   const expected=JSON.parse(readFileSync(new URL('expected.json',corpus),'utf8')).cases as Record<string,{name:string;expect:{path:string;name:string}|null}>;
   let db:GraphDb|undefined;
   try{

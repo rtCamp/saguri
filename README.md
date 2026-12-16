@@ -55,12 +55,11 @@ In a small, single-model pilot (six questions, 30 sessions per tool), agents usi
 | I want to… | Read |
 | --- | --- |
 | Install Saguri, index a project and run the first queries | [Getting started](docs/getting-started.md) |
-| Look up every command, flag and option | [Usage guide](docs/consumer-guide.md) |
+| Look up query commands, `.saguri.json` ownership rules and troubleshooting | [Getting started: Explore code](docs/getting-started.md#explore-code) |
 | Run the WordPress and Frappe demos | [Demo walkthrough](docs/demo.md) |
 | Understand the pipeline, resolution and limits | [How Saguri works](docs/how-saguri-works.md) |
-| Use the engine API or storage layout | [Technical guide](docs/technical-guide.md) |
+| Use the engine API or storage layout | [How Saguri works: Engine API](docs/how-saguri-works.md#engine-api) |
 | See how it compares with Graphify and CodeGraph | [Comparison](docs/comparison.md) |
-| Know what is verified and what is still open | [Implementation status](docs/implementation-status.md) |
 
 The full documentation index is [docs/index.md](docs/index.md).
 
@@ -99,8 +98,7 @@ packs/          # language and framework knowledge: php, js-ts, python, wordpres
 grammars/       # vendored Tree-sitter WASM grammars (the native bindings come from npm)
 skills/         # the agent skill
 demos/          # self-contained WordPress and Frappe demo projects
-benchmarks/     # accuracy and agent-cost task sets and harnesses
-scripts/        # build, install, checks and benchmark runners
+scripts/        # build, install, check and evaluation scripts
 actions/setup/  # composite action that installs sgr in other repositories' workflows
 docs/           # these guides
 ```

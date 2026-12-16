@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Install the compiled workspace in isolation and parse all built-in grammars."""
-import json,os,shutil,sqlite3,subprocess,tempfile
+import json,os,shutil,sqlite3,subprocess,sys,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
-OUT=ROOT/'benchmarks/output/final-optimization';OUT.mkdir(parents=True,exist_ok=True)
 env={k:v for k,v in os.environ.items() if not k.startswith(('SAGURI_','PROFILE_','PROBE_'))}
 with tempfile.TemporaryDirectory(prefix='saguri-native-install-') as scratch:
  directory=Path(scratch);engine=directory/'engine'
  shutil.copytree(ROOT/'dist',engine,ignore=shutil.ignore_patterns('node_modules','.saguri'))
- with (OUT/'production-install.log').open('w') as log:
-  subprocess.run(['npm','ci','--omit=dev','--no-audit','--no-fund'],cwd=engine,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+ install=subprocess.run(['npm','ci','--omit=dev','--no-audit','--no-fund'],cwd=engine,env=env,capture_output=True,text=True)
+ if install.returncode:sys.exit(install.stdout+install.stderr)
  source=directory/'input';source.mkdir()
  templates={'js':'export function f{n}() {{return {n};}} f{n}();',
             'ts':'export function f{n}():number {{return {n};}} f{n}();',
@@ -30,4 +29,4 @@ with tempfile.TemporaryDirectory(prefix='saguri-native-install-') as scratch:
   languages=dict(db.execute('SELECT lang,count(*) FROM files WHERE lang IS NOT NULL GROUP BY lang'));assert len(languages)==5
   clusters=db.execute('SELECT count(*) FROM clusters').fetchone()[0];assert clusters>0
  result={'production_only_install':True,'isolated_compiled_cli':True,'doctor':True,'parseWorkers':report['parseWorkers'],'languages':languages,'parsed':report['parsed'],'clusters':clusters}
- (OUT/'production-install.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))
+ print(json.dumps(result))

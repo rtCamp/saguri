@@ -3,10 +3,10 @@ name: Documentation
 # Builds docs/ into a Docusaurus site with the shared rtCamp builder, so broken
 # links and anchors fail the pull request that introduces them.
 #
-# Build only. Saguri is internal-first: a GitHub Pages site is public even when
-# the repository is private, so publishing the docs would expose them outside
-# rtCamp. The Pages upload and deploy stay off until the org decides to publish
-# and sets the repository variable PUBLISH_DOCS to 'true'.
+# Every run builds the site. Publishing to GitHub Pages is controlled by the
+# repository variable PUBLISH_DOCS: when it is 'true', a push to main or a manual
+# run also uploads the built site and deploys it. Otherwise the upload and deploy
+# steps are skipped.
 
 on:
   push:
@@ -15,7 +15,6 @@ on:
       - 'docs/**'
       # Files the docs link to; a missing target fails the build.
       - 'README.md'
-      - 'spec.md'
       - 'actions/setup/action.yml'
       - '.github/workflows/documentation.yml'
   pull_request:
@@ -23,7 +22,6 @@ on:
     paths:
       - 'docs/**'
       - 'README.md'
-      - 'spec.md'
       - 'actions/setup/action.yml'
       - '.github/workflows/documentation.yml'
   workflow_dispatch:
@@ -71,7 +69,7 @@ jobs:
           site-url: ${{ steps.pages.outputs.origin }}
           base-url: ${{ steps.pages.outputs.base_url && format('{0}/', steps.pages.outputs.base_path) || '' }}
           sidebar: >-
-            ["index", "getting-started", "consumer-guide", "demo", "how-saguri-works", "technical-guide", "flow-family-quality", "comparison", "implementation-status"]
+            ["index", "getting-started", "demo", "how-saguri-works", "comparison"]
 
       - name: Upload GitHub Pages artifact
         if: env.PUBLISH == 'true'
@@ -80,7 +78,7 @@ jobs:
           path: ${{ steps.docs.outputs.build-directory }}
           include-hidden-files: true
 
-  # Disabled unless PUBLISH_DOCS is 'true'; see the note at the top of this file.
+  # Runs only when PUBLISH_DOCS is 'true'; see the note at the top of this file.
   deploy:
     name: Deploy documentation
     needs: build

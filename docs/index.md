@@ -8,17 +8,17 @@ Saguri is a stack of npm workspaces whose dependencies point one way. Language a
 
 | Piece | What it provides | Where it is documented |
 | --- | --- | --- |
-| `packages/core` | SQLite access, append-only migrations, stable IDs, hashing, canonical publication | [Technical guide](technical-guide.md#package-ownership) |
+| `packages/core` | SQLite access, append-only migrations, stable IDs, hashing, canonical publication | [How Saguri works](how-saguri-works.md#package-ownership) |
 | `packages/parse` | Native Tree-sitter parsing, extraction types, the parser worker pool | [How Saguri works](how-saguri-works.md#architecture) |
-| `packages/registry` | Pack contracts and the built-in pack list | [Technical guide](technical-guide.md#package-ownership) |
+| `packages/registry` | Pack contracts and the built-in pack list | [How Saguri works](how-saguri-works.md#package-ownership) |
 | `packages/indexer` | Discovery, provenance, sanitized parse cache, incremental writes, index lock | [How Saguri works](how-saguri-works.md#indexing-pipeline) |
 | `packages/resolve` | Conservative reference resolution with confidence; framework hop linking | [How Saguri works](how-saguri-works.md#resolution) |
-| `packages/query` | `brief`, `refs`, `trace`, `path`, `impact`, search and status | [Usage guide](consumer-guide.md#explore-code) |
-| `packages/flow` | Stored flows, flow families, graph communities, tags, fingerprints | [Flow family evidence](flow-family-quality.md) |
-| `packages/engine` | The `indexGraph` orchestration API | [Technical guide](technical-guide.md#indexing-pipeline) |
+| `packages/query` | `brief`, `refs`, `trace`, `path`, `impact`, search and status | [Getting started](getting-started.md#explore-code) |
+| `packages/flow` | Stored flows, flow families, graph communities, tags, fingerprints | [How Saguri works](how-saguri-works.md#execution-clusters) |
+| `packages/engine` | The `indexGraph` orchestration API | [How Saguri works](how-saguri-works.md#engine-api) |
 | `packages/tools` | Agent-facing command definitions and the generated skill | [How Saguri works](how-saguri-works.md#agent-interface) |
-| `packages/viz` | Visualization support | [Implementation status](implementation-status.md) |
-| `packages/cli` | The `sgr` command, output budgets, agent installation | [Usage guide](consumer-guide.md) |
+| `packages/viz` | Visualization support | [How Saguri works](how-saguri-works.md#agent-interface) |
+| `packages/cli` | The `sgr` command, output budgets, agent installation | [Getting started](getting-started.md#4-set-up-a-coding-agent) |
 | `packs/*` | `php`, `js-ts`, `python`, `wordpress`, `frappe`, `config` | [How Saguri works](how-saguri-works.md#language-and-framework-packs) |
 
 ## Command reference
@@ -46,14 +46,8 @@ Query commands accept `--repo <path>`, `--json` or `--compact`, `--budget <token
 | I want to… | Read |
 | --- | --- |
 | Install Saguri and run the first queries | [Getting started](getting-started.md) |
-| Look up command options, ownership rules and troubleshooting | [Usage guide](consumer-guide.md) |
+| Look up command options, ownership rules and troubleshooting | [Getting started](getting-started.md#explore-code) |
 | Run the WordPress and Frappe demos | [Demo walkthrough](demo.md) |
 | Understand indexing, resolution, flows and limits | [How Saguri works](how-saguri-works.md) |
-| Call the engine from code, or read the storage layout | [Technical guide](technical-guide.md) |
-| Understand flow-family matching and its evaluation | [Flow family evidence](flow-family-quality.md) |
+| Call the engine from code, or read the storage layout | [How Saguri works: Engine API](how-saguri-works.md#engine-api) |
 | Compare Saguri with Graphify and CodeGraph | [Comparison](comparison.md) |
-| Check what is verified and what is still open | [Implementation status](implementation-status.md) |
-
-## Further reading
-
-- [spec.md](../spec.md) holds the full requirements.
