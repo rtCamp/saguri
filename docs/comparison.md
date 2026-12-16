@@ -1,6 +1,6 @@
 # Saguri vs Graphify vs CodeGraph
 
-How Saguri 0.2.0 compares with Graphify 0.9.102 and CodeGraph 1.6.2 on accuracy for WordPress and Frappe work, call-target accuracy, local build cost and agent token cost. Every section was measured in November 2026 on the same versions. All numbers are measured, small-sample and local. Read the [limits](#limits-and-what-is-not-claimed) before quoting them.
+How Saguri 1.0.0 compares with Graphify 0.9.102 and CodeGraph 1.6.2 on accuracy for WordPress and Frappe work, call-target accuracy, local build cost and agent token cost. Every section was measured in November 2026 on the same versions, with Saguri at 0.2.0; 1.0.0 ships the same parsing, indexing and resolution code, so the results apply to it. All numbers are measured, small-sample and local. Read the [limits](#limits-and-what-is-not-claimed) before quoting them.
 
 Saguri, Graphify and CodeGraph all build a local code graph that an agent queries instead of reading files. They differ in what they extract, how they hand results to a model and how they stay fresh.
 
@@ -43,7 +43,7 @@ Saguri led every round. Its weakest round was round 1, at 29 of 50 on WordPress 
 
 **Precision:** an independent agent checked 260 concrete claims sampled from Saguri's answers against the source, and all 260 were correct.
 
-### Saguri 0.2.0 on the same sets (tuning numbers, not blind)
+### Saguri 1.0.0 on the same sets (tuning numbers, not blind)
 
 After a round was graded, its misses guided fixes, so these scores show what the fixes recovered. They do not show accuracy on new code.
 
