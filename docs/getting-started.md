@@ -279,7 +279,7 @@ sgr doctor
 
 A checkout install updates with `git pull --ff-only` followed by `sh scripts/install.sh`. Reindex each project after an update; production code changes invalidate the relevant ingestion stamps automatically.
 
-For a reproducible install, pin a package version (`npm install -g @rtcamp/saguri@1.0.0`), or check out a reviewed commit SHA or release tag before running the installer. `sgr version` reports the package version, and the index records the build's commit as `saguri_ref`. Check database schema compatibility before rolling back; older builds refuse a newer schema.
+For a reproducible install, pin a package version (`npm install -g @rtcamp/saguri@<version>`), or check out a reviewed commit SHA or release tag before running the installer. `sgr version` reports the package version, and the index records the build's commit as `saguri_ref`. Check database schema compatibility before rolling back; older builds refuse a newer schema.
 
 ## Storage and troubleshooting
 
