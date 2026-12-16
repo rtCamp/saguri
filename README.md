@@ -17,15 +17,11 @@
 
 Saguri indexes one repository into a single SQLite file under `<repo>/.saguri/`, then answers queries from it as compact text or JSON. Every fact comes from source code, configuration and author doc comments. It makes no model calls and creates no embeddings, at index time or at query time.
 
-> Saguri is in an **internal rollout**: rtCamp engineers use it first and send feedback. It is published to rtCamp's private GitHub Packages registry.
-
 ## Get started
 
-You need Node 24 or newer, npm, and a GitHub [personal access token (classic)](https://github.com/settings/tokens) with the `read:packages` scope. Point the `@rtcamp` scope at GitHub Packages once, then install `sgr` globally so it is on PATH for you and your coding agent:
+You need Node 24 or newer and npm. Install `sgr` globally so it is on PATH for you and your coding agent:
 
 ```sh
-npm config set @rtcamp:registry https://npm.pkg.github.com
-npm config set //npm.pkg.github.com/:_authToken <your-token>
 npm install -g @rtcamp/saguri
 sgr doctor
 ```
