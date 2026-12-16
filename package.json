@@ -27,7 +27,7 @@
     "sgr": "node packages/cli/src/bin.ts"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
+    "@types/node": "^24.19.5",
     "@wp-hooks/wordpress-core": "1.13.0",
     "typescript": "^7.0.2"
   },
