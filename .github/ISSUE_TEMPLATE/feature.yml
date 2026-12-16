@@ -1,0 +1,68 @@
+name: Feature request
+description: Suggest a new capability, language, framework or query for Saguri, or an improvement to an existing one.
+type: Feature
+labels:
+  - "Type: Feature"
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thanks for the suggestion. Please search
+        [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
+        first.
+        [CONTRIBUTING.md](https://github.com/rtCamp/saguri/blob/main/CONTRIBUTING.md)
+        explains how to build it yourself; framework knowledge belongs in a pack
+        under `packs/`.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of request
+      options:
+        - Something new Saguri does not do yet
+        - An improvement to something it already does
+        - Support for another language or framework
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - "Indexing and parsing"
+        - "Resolution and framework hops"
+        - "Queries and output"
+        - "Flows and clusters"
+        - "Agent setup (sgr install, the skill, the hook)"
+        - "GitHub Action (actions/setup)"
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: The question you or your agent could not answer, or the step that is harder than it should be.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Describe the solution you'd like
+      description: The command, output or graph fact you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Describe alternatives you've considered
+      description: Workarounds you use now, or other designs you ruled out.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
