@@ -1,0 +1,47 @@
+name: ci
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+jobs:
+  check:
+    runs-on: [self-hosted]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for application source
+        id: project
+        run: |
+          if [ -f package.json ]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::notice::Skipping application checks: package.json is absent from this scaffold checkout.'
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.project.outputs.available == 'true'
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        if: steps.project.outputs.available == 'true'
+      - run: npm run typecheck
+        if: steps.project.outputs.available == 'true'
+      - run: npm test
+        if: steps.project.outputs.available == 'true'
+      - run: node scripts/check-pack-isolation.ts
+        if: steps.project.outputs.available == 'true'
+      - name: Score source-labelled trap fixtures
+        if: steps.project.outputs.available == 'true'
+        run: node scripts/score-labels.ts packages/resolve/ground-truth/fixtures packages/resolve/ground-truth/labels.json
+      - name: Record deferred WordPress label gate
+        if: steps.project.outputs.available == 'true'
+        run: echo '::notice::WordPress 200-site gate is not run; 90 sites are absent in the available checkout. Fixture scoring does not replace it.'
+      - run: npm run build
+        if: steps.project.outputs.available == 'true'
+      - run: node dist/packages/cli/src/bin.js version
+        if: steps.project.outputs.available == 'true'
+      - run: node dist/packages/cli/src/bin.js doctor --json
+        if: steps.project.outputs.available == 'true'
+      - name: Verify packed installation
+        if: steps.project.outputs.available == 'true'
+        run: sh scripts/check-package.sh

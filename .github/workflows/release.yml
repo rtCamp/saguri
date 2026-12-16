@@ -1,0 +1,132 @@
+name: Release Package
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release (e.g. v0.2.1)'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish:
+    name: Build, Publish & Release
+    runs-on: [self-hosted]
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@rtcamp'
+
+      - name: Validate release version
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          if (name !== '@rtcamp/saguri' || process.env.RELEASE_TAG !== `v${version}`) {
+            throw new Error('Release tag must match the @rtcamp/saguri package version.');
+          }
+          NODE
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate code
+        run: |
+          npm run typecheck
+          npm test
+          node scripts/check-pack-isolation.ts
+          node scripts/score-labels.ts packages/resolve/ground-truth/fixtures packages/resolve/ground-truth/labels.json
+
+      - name: Build workspace
+        run: npm run build
+
+      - name: Install production dependencies in dist
+        working-directory: dist
+        run: npm ci --omit=dev
+
+      - name: Verify production runtime
+        working-directory: dist
+        run: |
+          node packages/cli/src/bin.js doctor --json
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          const reported = JSON.parse(execFileSync(process.execPath, ['packages/cli/src/bin.js', 'version', '--json'], { encoding: 'utf8' }));
+          if (reported.version !== version) throw new Error('Built CLI version differs from package.json');
+          NODE
+
+      - name: Verify packed installation
+        run: sh scripts/check-package.sh
+
+      - name: Create release archive
+        run: |
+          platform=$(node -p 'process.platform + "-" + process.arch')
+          archive="saguri-${RELEASE_TAG}-${platform}.tar.gz"
+          tar -czf "$archive" -C dist .
+          echo "RELEASE_ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      # Prepare the release and asset before publishing an immutable npm version.
+      # Existing drafts/releases and registry versions are reused on retries.
+      - name: Prepare GitHub Release
+        run: |
+          if ! gh release view "$RELEASE_TAG" --json isDraft > /dev/null; then
+            gh release create "$RELEASE_TAG" --draft --verify-tag --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" "$RELEASE_ARCHIVE" --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish to GitHub Packages
+        working-directory: dist
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { spawnSync } from 'node:child_process';
+          const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          const registry = 'https://npm.pkg.github.com';
+          const result = spawnSync('npm', ['view', `${name}@${version}`, 'version', '--json', '--registry', registry], { encoding: 'utf8' });
+          if (result.error) throw result.error;
+          if (result.status === 0) {
+            if (JSON.parse(result.stdout) !== version) throw new Error('Unexpected registry version response');
+            console.log(`${name}@${version} already published; continuing release.`);
+          } else {
+            // Auth, network and other registry errors must not be treated as absence.
+            const response = JSON.parse(result.stdout);
+            if (response.error?.code !== 'E404') throw new Error(`Registry lookup failed: ${result.stderr}`);
+            const publish = spawnSync('npm', ['publish', '--workspaces=false', '--registry', registry], { stdio: 'inherit' });
+            if (publish.error) throw publish.error;
+            if (publish.status !== 0) process.exit(publish.status ?? 1);
+          }
+          NODE
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish GitHub Release
+        run: gh release edit "$RELEASE_TAG" --draft=false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

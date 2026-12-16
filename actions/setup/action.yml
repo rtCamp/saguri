@@ -1,0 +1,78 @@
+name: Set up Saguri
+description: >-
+  Builds the Saguri CLI from the revision the consumer pinned, puts `sgr` on
+  PATH and, when `repo` is set, indexes that checkout.
+
+inputs:
+  repo:
+    description: Checkout to index, relative to the workspace. Empty only installs `sgr`.
+    required: false
+    default: ''
+  source-sha:
+    description: Commit recorded as the index's source.
+    required: false
+    default: ${{ github.sha }}
+
+outputs:
+  cli:
+    description: Absolute path to the compiled Saguri CLI entry point.
+    value: ${{ steps.build.outputs.cli }}
+  report:
+    description: Absolute path to the index JSON report, when `repo` is set.
+    value: ${{ steps.index.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: 24
+
+    # Inputs and paths reach bash through `env:`, never `${{ }}` inside a
+    # script, which GitHub would expand before bash parses it.
+    # https://docs.github.com/en/actions/concepts/security/script-injections
+    #
+    # `github.action_path` is this action's directory in the runner's
+    # `_actions` cache, so the build comes from the Saguri revision the
+    # consumer pinned without a second checkout or token. Unlike a bundled
+    # CLI, Saguri needs `npm ci` here: its Tree-sitter grammars are native.
+    - id: build
+      shell: bash
+      env:
+        SAGURI_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        # <action repo root>/actions/setup/action.yml: root is two up.
+        root="$(cd "$SAGURI_ACTION_PATH/../.." && pwd)"
+        sh "$root/scripts/install.sh"
+        cli="$root/dist/packages/cli/src/bin.js"
+        bin="$RUNNER_TEMP/saguri-bin"
+        mkdir -p "$bin"
+        printf '#!/bin/sh\nexec node "%s" "$@"\n' "$cli" > "$bin/sgr"
+        chmod +x "$bin/sgr"
+        echo "$bin" >> "$GITHUB_PATH"
+        echo "cli=$cli" >> "$GITHUB_OUTPUT"
+        "$bin/sgr" doctor --json
+
+    # `index` exits 0 on a partial run, so the step fails on its report.
+    - id: index
+      if: inputs.repo != ''
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        SAGURI_REPO: ${{ inputs.repo }}
+        SAGURI_SOURCE_SHA: ${{ inputs.source-sha }}
+        SAGURI_CLI: ${{ steps.build.outputs.cli }}
+      run: |
+        set -euo pipefail
+        report="$RUNNER_TEMP/saguri-index.json"
+        # A fresh runner holds no indexer; a lock here came from a cache restore.
+        rm -f "$SAGURI_REPO/.saguri/index.lock"
+        node "$SAGURI_CLI" index "$SAGURI_REPO" --source-sha "$SAGURI_SOURCE_SHA" --json > "$report"
+        echo "report=$report" >> "$GITHUB_OUTPUT"
+        node -e '
+          const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+          if (r.status !== "ok" || r.failed?.length || r.truncated) {
+            console.error(`::error::saguri index incomplete: status=${r.status} failed=${r.failed?.length ?? 0} truncated=${r.truncated}`);
+            process.exit(1);
+          }' "$report"

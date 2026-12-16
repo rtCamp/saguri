@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Install the compiled workspace in isolation and parse all built-in grammars."""
+import json,os,shutil,sqlite3,subprocess,sys,tempfile
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent.parent
+env={k:v for k,v in os.environ.items() if not k.startswith(('SAGURI_','PROFILE_','PROBE_'))}
+with tempfile.TemporaryDirectory(prefix='saguri-native-install-') as scratch:
+ directory=Path(scratch);engine=directory/'engine'
+ shutil.copytree(ROOT/'dist',engine,ignore=shutil.ignore_patterns('node_modules','.saguri'))
+ install=subprocess.run(['npm','ci','--omit=dev','--no-audit','--no-fund'],cwd=engine,env=env,capture_output=True,text=True)
+ if install.returncode:sys.exit(install.stdout+install.stderr)
+ source=directory/'input';source.mkdir()
+ templates={'js':'export function f{n}() {{return {n};}} f{n}();',
+            'ts':'export function f{n}():number {{return {n};}} f{n}();',
+            'tsx':'export function F{n}() {{return <div/>;}} F{n}();',
+            'py':'def f{n}():\n    return {n}\nf{n}()\n',
+            'php':'<?php function f{n}() {{return {n};}} f{n}();'}
+ for extension,template in templates.items():
+  for n in range(10):(source/f'file{n}.{extension}').write_text(template.format(n=n))
+ cli=engine/'packages/cli/src/bin.js';node=shutil.which('node')
+ def command(*args):
+  result=subprocess.run([node,str(cli),*args,'--json'],cwd=source,env={**env,'SAGURI_CACHE_DIR':str(source/'.saguri/cache')},capture_output=True,text=True,check=True)
+  return json.loads(result.stdout)
+ doctor=command('doctor');assert all(c['ok'] for c in doctor['checks'])
+ report=command('index',str(source),'--workers','4','--source-sha','d4545fb0bf13')
+ assert report['discovered']==50 and report['parsed']==50 and not report['failed'] and not report['withSyntaxErrors'] and report['parseWorkers']==4
+ with sqlite3.connect(source/'.saguri/graph.sqlite') as db:
+  assert not db.execute('PRAGMA foreign_key_check').fetchall()
+  languages=dict(db.execute('SELECT lang,count(*) FROM files WHERE lang IS NOT NULL GROUP BY lang'));assert len(languages)==5
+  clusters=db.execute('SELECT count(*) FROM clusters').fetchone()[0];assert clusters>0
+ result={'production_only_install':True,'isolated_compiled_cli':True,'doctor':True,'parseWorkers':report['parseWorkers'],'languages':languages,'parsed':report['parsed'],'clusters':clusters}
+ print(json.dumps(result))

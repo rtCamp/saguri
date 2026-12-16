@@ -1,0 +1,16 @@
+{
+  "name": "@saguri/pack-php",
+  "version": "0.2.2",
+  "license": "GPL-2.0-or-later",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@saguri/core": "*",
+    "@saguri/parse": "*",
+    "@saguri/registry": "*",
+    "tree-sitter-php": "0.23.11"
+  }
+}

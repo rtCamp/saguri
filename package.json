@@ -1,0 +1,61 @@
+{
+  "name": "@rtcamp/saguri",
+  "version": "0.2.2",
+  "description": "Offline code graph for coding agents: callers, call paths, WordPress and Frappe hooks, and change impact from a local SQLite index.",
+  "keywords": ["code-graph", "tree-sitter", "wordpress", "frappe", "php", "typescript", "python", "coding-agents", "cli"],
+  "homepage": "https://github.com/rtCamp/saguri#readme",
+  "bugs": "https://github.com/rtCamp/saguri/issues",
+  "license": "GPL-2.0-or-later",
+  "private": true,
+  "type": "module",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rtCamp/saguri.git"
+  },
+  "workspaces": [
+    "packages/*",
+    "packs/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test packages/*/src/*.test.ts packs/*/src/*.test.ts",
+    "build": "node scripts/build.ts",
+    "build:local": "node scripts/build.ts",
+    "sgr": "node packages/cli/src/bin.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@wp-hooks/wordpress-core": "1.13.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "graphology": "0.26.0",
+    "graphology-communities-louvain": "2.0.2",
+    "jsonc-parser": "^3.3.1",
+    "yaml": "2.9.1",
+    "web-tree-sitter": "0.24.7",
+    "tree-sitter": "0.22.4",
+    "tree-sitter-javascript": "0.23.1",
+    "tree-sitter-typescript": "0.23.2",
+    "tree-sitter-python": "0.23.6",
+    "tree-sitter-php": "0.23.11",
+    "node-gyp-build": "4.8.4"
+  },
+  "overrides": {
+    "tree-sitter-javascript": {
+      "tree-sitter": "$tree-sitter"
+    },
+    "tree-sitter-typescript": {
+      "tree-sitter": "$tree-sitter"
+    },
+    "tree-sitter-php": {
+      "tree-sitter": "$tree-sitter"
+    }
+  }
+}

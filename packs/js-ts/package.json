@@ -1,0 +1,17 @@
+{
+  "name": "@saguri/pack-js-ts",
+  "version": "0.2.2",
+  "license": "GPL-2.0-or-later",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@saguri/core": "*",
+    "@saguri/parse": "*",
+    "@saguri/registry": "*",
+    "tree-sitter-javascript": "0.23.1",
+    "tree-sitter-typescript": "0.23.2"
+  }
+}

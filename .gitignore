@@ -1,0 +1,23 @@
+node_modules/
+dist/
+*.log
+__pycache__/
+*.py[cod]
+
+# local exploration clones — never commit
+.explore/
+
+# local index artifacts (.codegraph is the pre-rename name)
+.saguri/
+.codegraph/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+.DS_Store
+
+# Local working notes and reports.
+/.docs/
+
+# Fallow's local analysis cache.
+/.fallow/
