@@ -11,6 +11,9 @@ updates:
       - dependency-name: 'tree-sitter-*'
       - dependency-name: 'web-tree-sitter'
       - dependency-name: '@wp-hooks/wordpress-core'
+      # Types must match the Node major the package supports (engines: >=24).
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: 'github-actions'
     directory: '/'
