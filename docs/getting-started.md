@@ -7,17 +7,14 @@ Saguri builds a local code graph for JavaScript, TypeScript, TSX, PHP and Python
 ## Prerequisites
 
 - **Node 24 or newer** and npm. Check with `node -v`.
-- A GitHub [personal access token (classic)](https://github.com/settings/tokens) with the `read:packages` scope. Fine-grained tokens do not work with the npm registry.
 - **Git**, for the demo in step 2 or a checkout install.
 - On a platform without a prebuilt Tree-sitter binding, a C/C++ compiler toolchain, so npm can build the native grammars.
 
 ## 1. Install
 
-`@rtcamp/saguri` is published to GitHub Packages. Point the `@rtcamp` scope at it and store your token once, then install globally:
+`@rtcamp/saguri` is published to npm. Install it globally:
 
 ```sh
-npm config set @rtcamp:registry https://npm.pkg.github.com
-npm config set //npm.pkg.github.com/:_authToken <your-token>
 npm install -g @rtcamp/saguri
 ```
 
@@ -137,7 +134,7 @@ sgr uninstall /path/to/project
 
 ## Install details
 
-A workflow in another repository reads the package with its `GITHUB_TOKEN` only after that repository is added under the package's **Manage Actions access**; otherwise use the [setup action](#use-saguri-in-github-actions).
+A workflow in another repository can install the package with `npm install -g @rtcamp/saguri`, or use the [setup action](#use-saguri-in-github-actions) to build a pinned commit.
 
 Each GitHub release also carries an archive named `saguri-<tag>-<platform>-<arch>.tar.gz`. An archive includes production `node_modules`, so use it only on the matching operating system and CPU architecture. A package installation resolves native dependencies on your machine instead. npm does not apply a dependency's `overrides`, so an installed Saguri package can contain an additional Tree-sitter version required by grammar peer dependencies; that version may need compiling where no prebuilt binary exists.
 
@@ -282,7 +279,7 @@ sgr doctor
 
 A checkout install updates with `git pull --ff-only` followed by `sh scripts/install.sh`. Reindex each project after an update; production code changes invalidate the relevant ingestion stamps automatically.
 
-For a reproducible install, pin a package version (`npm install -g @rtcamp/saguri@0.2.2`), or check out a reviewed commit SHA or release tag before running the installer. `sgr version` reports the package version, and the index records the build's commit as `saguri_ref`. Check database schema compatibility before rolling back; older builds refuse a newer schema.
+For a reproducible install, pin a package version (`npm install -g @rtcamp/saguri@<version>`), or check out a reviewed commit SHA or release tag before running the installer. `sgr version` reports the package version, and the index records the build's commit as `saguri_ref`. Check database schema compatibility before rolling back; older builds refuse a newer schema.
 
 ## Storage and troubleshooting
 

@@ -1,6 +1,6 @@
 {
   "name": "@rtcamp/saguri",
-  "version": "0.2.2",
+  "version": "1.0.0",
   "description": "Offline code graph for coding agents: callers, call paths, WordPress and Frappe hooks, and change impact from a local SQLite index.",
   "keywords": ["code-graph", "tree-sitter", "wordpress", "frappe", "php", "typescript", "python", "coding-agents", "cli"],
   "homepage": "https://github.com/rtCamp/saguri#readme",
@@ -9,7 +9,7 @@
   "private": true,
   "type": "module",
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
+    "access": "public"
   },
   "repository": {
     "type": "git",
