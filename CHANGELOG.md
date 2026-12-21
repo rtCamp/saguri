@@ -12,7 +12,7 @@ The first public release. Earlier 0.x versions were internal builds.
 
 - **Saguri is public.** The repository moved to [rtCamp/saguri](https://github.com/rtCamp/saguri), and the package is published to the public npm registry: `npm install -g @rtcamp/saguri` needs no GitHub token or registry setup.
 - Releases are cut by release-please from Conventional Commit subjects. They are published to npm with trusted publishing and provenance, and each GitHub release carries a prebuilt archive.
-- The documentation is consolidated into [Getting started](docs/getting-started.md), [How Saguri works](docs/how-saguri-works.md), the [demo walkthrough](docs/demo.md) and the [comparison](docs/comparison.md).
+- The documentation is reorganised into task pages: [Getting started](docs/getting-started.md), [Commands](docs/commands.md), [Coding agents](docs/agents.md), [WordPress and Frappe](docs/wordpress-and-frappe.md), [Configuration](docs/configuration.md), [How Saguri works](docs/how-saguri-works.md) and [Benchmarks](docs/comparison.md), with contributor internals in [ARCHITECTURE.md](ARCHITECTURE.md). The site is published at [opensource.rtcamp.com/saguri](https://opensource.rtcamp.com/saguri/).
 - Built and type-checked with TypeScript 7.
 
 ### Added

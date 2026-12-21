@@ -15,6 +15,9 @@ on:
       - 'docs/**'
       # Files the docs link to; a missing target fails the build.
       - 'README.md'
+      - 'ARCHITECTURE.md'
+      - 'CONTRIBUTING.md'
+      - 'demos/**'
       - 'actions/setup/action.yml'
       - '.github/workflows/documentation.yml'
   pull_request:
@@ -22,6 +25,9 @@ on:
     paths:
       - 'docs/**'
       - 'README.md'
+      - 'ARCHITECTURE.md'
+      - 'CONTRIBUTING.md'
+      - 'demos/**'
       - 'actions/setup/action.yml'
       - '.github/workflows/documentation.yml'
   workflow_dispatch:
@@ -63,7 +69,7 @@ jobs:
 
       - name: Build documentation
         id: docs
-        uses: rtCamp/action-docusaurus-build@b671d6800c68a74da8913edb9321422fe8afaedc
+        uses: rtCamp/action-docusaurus-build@af47ea8e2cf6fab10bd96cd7976970a051f10cee
         with:
           site-title: Saguri
           # Self-hosted runners lack libatomic, which Node 26 (the action's lts/* default) needs.
@@ -71,7 +77,10 @@ jobs:
           site-url: ${{ steps.pages.outputs.origin }}
           base-url: ${{ steps.pages.outputs.base_url && format('{0}/', steps.pages.outputs.base_path) || '' }}
           sidebar: >-
-            ["index", "getting-started", "demo", "how-saguri-works", "comparison"]
+            ["index",
+             {"type": "category", "label": "Get started", "collapsible": false, "items": ["getting-started", "agents"]},
+             {"type": "category", "label": "Guides", "collapsible": false, "items": ["commands", "wordpress-and-frappe", "configuration"]},
+             {"type": "category", "label": "Concepts", "collapsible": false, "items": ["how-saguri-works", "comparison"]}]
 
       - name: Upload GitHub Pages artifact
         if: env.PUBLISH == 'true'
