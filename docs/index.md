@@ -1,53 +1,58 @@
 # Saguri
 
-Saguri (`sgr`) builds an offline code graph of one repository and answers structural questions from it: who calls a function, what it calls, which listeners a hook has, how one symbol reaches another across languages and framework dispatch, and what a change could break. It covers JavaScript, TypeScript, PHP and Python, with WordPress, Frappe and configuration packs. Facts come from source, configuration and author doc comments; there are no model calls and no embeddings. Start with [Getting started](getting-started.md).
+Saguri (`sgr`) builds an offline code graph of one repository, so you and your coding agent can ask structural questions instead of grepping. Who calls this function? How does this click in JavaScript reach that PHP hook listener? What could this change break?
 
-## How the pieces fit
+It reads JavaScript, TypeScript, PHP and Python, and understands WordPress and Frappe wiring. Every answer comes from the source, configuration and the authors' own doc comments. There are no model calls and no embeddings, and nothing leaves your machine.
 
-Saguri is a stack of npm workspaces whose dependencies point one way. Language and framework knowledge lives only in packs, which plug into parsing and resolution. A CI check (`scripts/check-pack-isolation.ts`) keeps framework vocabulary out of `packages/`.
+## See it
 
-| Piece | What it provides | Where it is documented |
-| --- | --- | --- |
-| `packages/core` | SQLite access, append-only migrations, stable IDs, hashing, canonical publication | [How Saguri works](how-saguri-works.md#package-ownership) |
-| `packages/parse` | Native Tree-sitter parsing, extraction types, the parser worker pool | [How Saguri works](how-saguri-works.md#architecture) |
-| `packages/registry` | Pack contracts and the built-in pack list | [How Saguri works](how-saguri-works.md#package-ownership) |
-| `packages/indexer` | Discovery, provenance, sanitized parse cache, incremental writes, index lock | [How Saguri works](how-saguri-works.md#indexing-pipeline) |
-| `packages/resolve` | Conservative reference resolution with confidence; framework hop linking | [How Saguri works](how-saguri-works.md#resolution) |
-| `packages/query` | `brief`, `refs`, `trace`, `path`, `impact`, search and status | [Getting started](getting-started.md#explore-code) |
-| `packages/flow` | Stored flows, flow families, graph communities, tags, fingerprints | [How Saguri works](how-saguri-works.md#execution-clusters) |
-| `packages/engine` | The `indexGraph` orchestration API | [How Saguri works](how-saguri-works.md#engine-api) |
-| `packages/tools` | Agent-facing command definitions and the generated skill | [How Saguri works](how-saguri-works.md#agent-interface) |
-| `packages/viz` | Visualization support | [How Saguri works](how-saguri-works.md#agent-interface) |
-| `packages/cli` | The `sgr` command, output budgets, agent installation | [Getting started](getting-started.md#4-set-up-a-coding-agent) |
-| `packs/*` | `php`, `js-ts`, `python`, `wordpress`, `frappe`, `config` | [How Saguri works](how-saguri-works.md#language-and-framework-packs) |
+In the bundled WordPress demo, one command follows a call from a JavaScript `apiFetch` through the REST route, the PHP callback and a `do_action` to the hook's listener:
 
-## Command reference
+```sh
+sgr path submitInvoice notify_accounting
+```
 
-Query commands accept `--repo <path>`, `--json` or `--compact`, `--budget <tokens>` and `--cursor <value>`. `sgr help` prints the same list.
+```
+  function submitInvoice invoice.js:3 id=33e5370a
+  -wordpress:calls_route 0.95-> function invoice_endpoint plugin.php:15 id=eb9a1074
+  -calls 0.87-> function save_invoice plugin.php:6 id=419e467d
+  -wp:fires 0.87-> action invoice_saved id=e76cf8a1
+  -wp:dispatches 0.79-> function notify_accounting plugin.php:11 id=b31e1b8d
+```
 
-| Task | Command |
+Each hop shows how it was made and how confident Saguri is in it. Grep loses the trail at the first `apiFetch` or `do_action`; Saguri follows it.
+
+## Try it
+
+You need Node 24 or newer.
+
+```sh
+npm install -g @rtcamp/saguri
+sgr index /path/to/your/project
+sgr brief "where are invoices saved" --repo /path/to/your/project
+```
+
+[Getting started](getting-started.md) walks through this on the demo project in about fifteen minutes.
+
+## What it understands
+
+| Area | Coverage |
 | --- | --- |
-| Build or update the graph, flows and clusters | `sgr index <repo>` |
-| Find code for a task when you do not know the names | `sgr brief "<task>"` |
-| Read one or more symbols | `sgr show <symbol> [<symbol>…] [--body]` |
-| Read part of a large symbol | `sgr source <symbol> --find "a\|b"` or `--lines <start>-<end>` |
-| Callers or callees with call sites | `sgr refs <symbol> --callers` / `--callees` |
-| Execution trace, down or up | `sgr trace <symbol> [--up]` |
-| How A reaches B, across framework hops | `sgr path <from> <to>` |
-| What a change could break | `sgr impact <symbol>` |
-| Firing sites and listeners of a hook | `sgr hook <name>` |
-| Framework and config facts | `sgr entity [--kind <kind>] [--name <name>]` |
-| Stored execution flows | `sgr flow [--symbol <entry>]` |
-| Index freshness and counts | `sgr status [--verify]` |
-| Set up or remove agent integration | `sgr install <repo>` / `sgr uninstall <repo>` |
-| Print the agent skill | `sgr skill` |
-| Check the installation | `sgr doctor` / `sgr version` |
+| Languages | JavaScript, TypeScript, TSX, Vue `<script>` blocks, PHP and Python, parsed with Tree-sitter |
+| WordPress | Hooks and their listeners, REST routes and `apiFetch` callers, blocks, shortcodes, WP-CLI commands, cron events, options, meta keys, script handles and more |
+| Frappe | `hooks.py`, DocTypes and their links, whitelisted methods and their `frappe.call` callers, doc events, scheduled jobs |
+| Configuration | npm and Composer manifests and lockfiles, GitHub workflows, PHPUnit and wp-env config |
+| Coding agents | A generated skill and an optional prompt hook for Claude Code, Codex or any agent that can run a shell command |
+
+## Where to go next
 
 | I want to… | Read |
 | --- | --- |
 | Install Saguri and run the first queries | [Getting started](getting-started.md) |
-| Look up command options, ownership rules and troubleshooting | [Getting started](getting-started.md#explore-code) |
-| Run the WordPress and Frappe demos | [Demo walkthrough](demo.md) |
-| Understand indexing, resolution, flows and limits | [How Saguri works](how-saguri-works.md) |
-| Call the engine from code, or read the storage layout | [How Saguri works: Engine API](how-saguri-works.md#engine-api) |
-| Compare Saguri with Graphify and CodeGraph | [Comparison](comparison.md) |
+| Look up a command and its options | [Commands](commands.md) |
+| Set up Claude Code, Codex or another agent | [Coding agents](agents.md) |
+| Trace WordPress hooks, REST routes or Frappe methods | [WordPress and Frappe](wordpress-and-frappe.md) |
+| Skip bundled plugins, run in CI, fix a broken index | [Configuration](configuration.md) |
+| Understand resolution, confidence, flows and limits | [How Saguri works](how-saguri-works.md) |
+| See how Saguri compares with Graphify and CodeGraph | [Benchmarks](comparison.md) |
+| Work on Saguri itself | [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`CONTRIBUTING.md`](../CONTRIBUTING.md) |

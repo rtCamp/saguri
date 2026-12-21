@@ -1,4 +1,4 @@
-# Saguri vs Graphify vs CodeGraph
+# Benchmarks
 
 How Saguri 1.0.0 compares with Graphify 0.9.102 and CodeGraph 1.6.2 on accuracy for WordPress and Frappe work, call-target accuracy, local build cost and agent token cost. Every section was measured in November 2026 on the same versions, with Saguri at 0.2.0; 1.0.0 ships the same parsing, indexing and resolution code, so the results apply to it. All numbers are measured, small-sample and local. Read the [limits](#limits-and-what-is-not-claimed) before quoting them.
 

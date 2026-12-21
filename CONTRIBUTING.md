@@ -19,7 +19,7 @@ npm ci
 npm run sgr -- doctor
 ```
 
-`npm run sgr -- <command>` runs the CLI straight from source. [Getting started](docs/getting-started.md#from-a-git-checkout) shows how to build `dist/` and put that build on your PATH.
+`npm run sgr -- <command>` runs the CLI straight from source. [Configuration](docs/configuration.md#install-from-a-git-checkout) shows how to build `dist/` and put that build on your PATH.
 
 ## Before you open a pull request
 
@@ -40,7 +40,7 @@ Keep these rules in mind:
 - **Schema changes are append-only.** Add a new migration in `packages/core` instead of editing an old one, and say in the pull request whether existing indexes must be rebuilt.
 - **Update the docs** in `docs/` when CLI output, flags or behavior change.
 
-[How Saguri works](docs/how-saguri-works.md) explains the pipeline, the package boundaries and the accuracy gates.
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the package boundaries, storage and engine API; [How Saguri works](docs/how-saguri-works.md) explains the pipeline, resolution and the accuracy gates.
 
 ## Pull requests
 

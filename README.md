@@ -34,7 +34,7 @@ sgr brief "invoice processing" --repo /path/to/project
 sgr refs save_invoice --callers --repo /path/to/project
 ```
 
-[Getting started](docs/getting-started.md) walks through installation, the first index, the first queries and agent setup in about fifteen minutes. It also covers installing from a Git checkout.
+[Getting started](docs/getting-started.md) walks through installation, the first index, the first queries and agent setup in about fifteen minutes. [Configuration](docs/configuration.md#install-from-a-git-checkout) covers installing from a Git checkout.
 
 ## What it does
 
@@ -44,20 +44,22 @@ sgr refs save_invoice --callers --repo /path/to/project
 - **Offline and deterministic:** no network access at query time, no model calls, no embeddings. Every edge carries a confidence; ambiguity is labelled rather than guessed.
 - **Token budgets:** query output is bounded. `--budget` caps estimated tokens, long results return a cursor, and `show` returns a whole small body or an outline of a large one.
 
-In a small, single-model pilot (six questions, 30 sessions per tool), agents using Saguri spent 1.69M tokens against 2.76M for Graphify and 4.04M for CodeGraph — 39% and 58% fewer — and answered 29 of 30 fully correctly against 23 and 24. That is a pilot, not a general cost-reduction claim; read the [comparison](docs/comparison.md) and its [limits](docs/comparison.md#limits-and-what-is-not-claimed) before quoting it.
+In a small, single-model pilot (six questions, 30 sessions per tool), agents using Saguri spent 1.69M tokens against 2.76M for Graphify and 4.04M for CodeGraph — 39% and 58% fewer — and answered 29 of 30 fully correctly against 23 and 24. That is a pilot, not a general cost-reduction claim; read the [benchmarks](docs/comparison.md) and their [limits](docs/comparison.md#limits-and-what-is-not-claimed) before quoting it.
 
 ## Choose your next task
 
 | I want to… | Read |
 | --- | --- |
 | Install Saguri, index a project and run the first queries | [Getting started](docs/getting-started.md) |
-| Look up query commands, `.saguri.json` ownership rules and troubleshooting | [Getting started: Explore code](docs/getting-started.md#explore-code) |
-| Run the WordPress and Frappe demos | [Demo walkthrough](docs/demo.md) |
-| Understand the pipeline, resolution and limits | [How Saguri works](docs/how-saguri-works.md) |
-| Use the engine API or storage layout | [How Saguri works: Engine API](docs/how-saguri-works.md#engine-api) |
-| See how it compares with Graphify and CodeGraph | [Comparison](docs/comparison.md) |
+| Look up a command and its options | [Commands](docs/commands.md) |
+| Set up Claude Code, Codex or another agent | [Coding agents](docs/agents.md) |
+| Trace WordPress hooks, REST routes or Frappe methods, and run the demos | [WordPress and Frappe](docs/wordpress-and-frappe.md) |
+| Set `.saguri.json` ownership rules, run in CI or troubleshoot | [Configuration](docs/configuration.md) |
+| Understand resolution, confidence, flows and limits | [How Saguri works](docs/how-saguri-works.md) |
+| Use the engine API or storage layout, or work on Saguri | [Architecture](ARCHITECTURE.md) |
+| See how it compares with Graphify and CodeGraph | [Benchmarks](docs/comparison.md) |
 
-The full documentation index is [docs/index.md](docs/index.md).
+The documentation is published at [opensource.rtcamp.com/saguri](https://opensource.rtcamp.com/saguri/); its sources are in [docs/](docs/index.md).
 
 ## AI agent integration
 
