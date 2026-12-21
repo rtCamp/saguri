@@ -31,7 +31,14 @@ Four principles hold everywhere:
 
 ### Nodes hold what a thing is; edges hold how two things connect
 
-![A code symbol node connected to another by a calls edge, with the fields each holds](img/graph-node-edge.svg)
+```mermaid
+flowchart LR
+  S["<b>Node: a code symbol</b><br/><i>Importer::import_asset</i><br/>id = hash(lang + path + qname + n)<br/>kind, name, qname, lang<br/>path + line range<br/>signature<br/>doc summary + @params<br/>small body, inlined<br/>provenance<br/>file content hash"]
+  H["<b>Node: another code symbol</b><br/><i>Http::fetch</i><br/>id = hash(lang + path + qname + n)<br/>kind: method, lang: php<br/>path + line range<br/>signature, doc summary<br/>provenance, content hash"]
+  S -- "calls" --> H
+  E["<b>Edge: a connection</b><br/>type: calls<br/>confidence: 0.90<br/>evidence: receiver type stated<br/>sites: importer.php:131, :144<br/>weight: 2 (called twice)<br/>source: static<br/>condition: none<br/>meta: none (not ambiguous)"]
+  S ~~~ E ~~~ H
+```
 
 Files are containers, not nodes. Nodes can also be framework entities: hooks, routes, options, meta keys, DocTypes and packages.
 
@@ -59,7 +66,17 @@ Edges under 0.5 confidence are kept as labelled candidate lists and are not foll
 
 References become edges once resolved; packs add entities and hops. The rounded boxes are tables in `.saguri/graph.sqlite`.
 
-![Source files are parsed into symbols and references, resolved into edges, and framework packs add entities and hop edges](img/graph-build.svg)
+```mermaid
+flowchart LR
+  SRC["Source files<br/>PHP, JS/TS, Python, JSON config"] --> P["Parse (Tree-sitter)<br/>symbols, scopes, bindings, every ref"]
+  P --> R["Resolve<br/>each ref gets a target and a confidence"]
+  R --> ED(["edges<br/>type, confidence, call sites"])
+  P --> SY(["symbols<br/>nodes: code things, with doc summaries"])
+  R -. "no target" .-> U["Unresolved refs<br/>kept with a tier label, never guessed"]
+  SY -- "literal arguments" --> FP["Framework packs (WordPress, Frappe, config)<br/>add entities + hop edges: hooks, REST, frappe.call, cron"]
+  FP --> EN(["entities<br/>hooks, routes, options, DocTypes"])
+  FP --> ED
+```
 
 ## Data model
 

@@ -124,7 +124,15 @@ This adds the Saguri skill, a short block in `CLAUDE.md` or `AGENTS.md`, and a C
 
 ## Index your own project
 
-Run the same `sgr index` on your repository root. If bundled plugins, themes or vendored code make up most of the repository, tell Saguri which code is yours first, so answers focus on it and the index stays small: see [Ownership rules](configuration.md#ownership-rules).
+Run the same `sgr index` on your repository root, and keep Saguri's local files out of git first:
+
+```sh
+printf '.saguri/\n*.saguri.bak\n' >> .gitignore
+```
+
+`.saguri/` holds the index and machine-specific state, and `*.saguri.bak` are the backups `install` makes of files it edits. [What to commit](agents.md#what-to-commit) lists the files that are meant to be shared.
+
+If bundled plugins, themes or vendored code make up most of the repository, tell Saguri which code is yours first, so answers focus on it and the index stays small: see [Ownership rules](configuration.md#ownership-rules).
 
 ## Next steps
 

@@ -69,7 +69,7 @@ jobs:
 
       - name: Build documentation
         id: docs
-        uses: rtCamp/action-docusaurus-build@b671d6800c68a74da8913edb9321422fe8afaedc
+        uses: rtCamp/action-docusaurus-build@af47ea8e2cf6fab10bd96cd7976970a051f10cee
         with:
           site-title: Saguri
           # Self-hosted runners lack libatomic, which Node 26 (the action's lts/* default) needs.

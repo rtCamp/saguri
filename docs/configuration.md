@@ -136,7 +136,7 @@ For a reproducible install, pin a version (`npm install -g @rtcamp/saguri@<versi
 
 ## Storage
 
-The index, its status snapshot and the index lock live in the project's `.saguri/` directory. Keep it out of source control unless you mean to publish an index. Set `SAGURI_CACHE_DIR` to share a sanitized parse cache between indexes.
+The index, its status snapshot and the index lock live in the project's `.saguri/` directory. It also records absolute paths from your machine, so keep it out of source control: add `.saguri/` to `.gitignore` (see [What to commit](agents.md#what-to-commit)). Set `SAGURI_CACHE_DIR` to share a sanitized parse cache between indexes.
 
 Indexing redacts detected secrets, but the graph is still derived from your source: handle it with the same care.
 

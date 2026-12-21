@@ -27,6 +27,22 @@ Other options:
 - `--local` keeps everything out of git, for a repository that shouldn't track Saguri's files. It skips the instruction block, registers the hook in `.claude/settings.local.json`, and lists every path Saguri writes, `.saguri/` included, in `.git/info/exclude`.
 - `--json` prints what was written.
 
+## What to commit
+
+Commit the files that set up the agent, so every clone gets it:
+
+- `.claude/skills/saguri/` and `.agents/saguri/`
+- `.claude/hooks/saguri.mjs` and `.claude/settings.json`
+- the marked block in `CLAUDE.md` or `AGENTS.md`
+
+Keep these out of git: `.saguri/`, which holds the index, the install record and usage counts, some of it with absolute paths from your machine, and the `*.saguri.bak` backups:
+
+```sh
+printf '.saguri/\n*.saguri.bak\n' >> .gitignore
+```
+
+To keep everything untracked instead, use `--local`.
+
 `sgr skill` prints the skill text. It is generated from the command definitions, so it always matches the installed version.
 
 ## Remove it
