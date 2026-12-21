@@ -209,6 +209,92 @@ State lives in `<project>/.saguri/`:
 
 The parse cache location comes from the indexer's cache configuration; `SAGURI_CACHE_DIR` lets several indexes share sanitized results. Schemas use append-only migrations, so a table from an early migration that is no longer used (`export_fingerprints`) remains and existing indexes keep opening. Canonical publication leaves that table out of the graph bytes. An older build refuses a database with a newer schema.
 
+## Indexing and resolution in depth
+
+The user-facing summary is in [How Saguri works](docs/how-saguri-works.md). This section keeps the detailed rules.
+
+### Discovery and incremental runs
+
+**Discover.** `git ls-files` plus `.gitignore`. Each file gets a provenance: `first_party`, `platform`, `third_party`, `generated` or `test`. Test suites (`tests/`, `test/`, `Tests/`, `Test/`, `__tests__/`, `spec/`, `*Test.php`, `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.py`, `tests.py`, `test.py`, `conftest.py`) are `test` unless they sit inside vendored or generated code; they stay searchable and appear as callers, but contribute no framework entities, entry points, flows or clusters, and rank after first-party code in `brief`.
+
+**Incremental runs.** The `deps` table records which files each file's resolution relied on. A change re-resolves that file, its dependents, and any file whose unresolved names it now declares. A run that changed nothing skips resolve. An incremental run gives the same bytes as a fresh index.
+
+**Performance targets:** WordPress core (2,099 files, 666k LOC) indexed cold in under 40 s on a laptop, parsing in under 2 s with 8 workers, and a one-file edit relinking only its dependents.
+
+### Node and edge kinds
+
+**Node kinds.** Code: function, method, class, interface, trait, enum, constant, property, module. WordPress: hook, post type, taxonomy, REST route, block, shortcode, CLI command, cron event, option, transient, meta key, script or style handle, capability, table. Frappe: DocType, field, whitelisted method, doc_event, scheduled job, patch, fixture. Literals: header name, API host. Config: package `name@version`, CI workflow, dependabot, phpunit, wp-env.
+
+**Edge kinds.** `calls`, `new`, `extends`, `implements`, `uses_trait`, `imports`, `registers`, `fires` and `listens` (with priority), `dispatches`, `reads` and `writes` (meta, options, tables, DocTypes), `calls_api`, `enqueues`, `depends_on`, `links_to` (DocType Link), `step_of`, `member_of`. The vocabulary is registered by packs, so a new kind needs no migration.
+
+**Every node carries** its path, line range and the file's content hash.
+
+**Stable IDs.** A symbol ID is `hash(lang + path + qname + ordinal)`, so it survives body edits, edits above the symbol, reformatting and moves within a file. Moving a declaration to another file changes its ID; there is no rename map.
+
+### Resolution rules
+
+**Calls on the current object also reach the overrides.** `$this->m()` and `static::m()` in PHP, `this.m()` in JS/TS and `self.m()` in Python name the object's runtime class, not the class the code is written in. Such a call keeps its ladder answer (usually the base declaration at 0.90) and also gets a `calls` edge to every override of `m` in a descendant class, at 0.70 with `meta.dispatch = "override"`. An abstract controller's constructor calling `$this->register_routes()` therefore shows up as a caller of each subclass's `register_routes`, and `trace`, `impact`, `path` and flows continue through it. The edge sits below every rung that names its target and above the 0.5 default floor, so a stricter `--min-confidence` drops it. `self::m()` and `parent::m()` name a fixed class and never dispatch, and neither does a call bound to a private method of the class it is written in (PHP `private`, JS `#name`, Python `__name`), except PHP's late-bound `static::m()`, which PHP looks up on the runtime class. Only hierarchy links resolved at 0.5 or above are followed, so a parent picked from same-named candidates never produces one. A stronger edge between the same pair is left alone; a weaker name-rung guess at one of the overrides is raised to this tier and marked.
+
+**Constructing a class runs its constructor.** A construction resolved to a class (`new X`, or calling a Python class) also gets a `calls` edge, at the construction's confidence, to the constructor `X` declares or else the nearest one an ancestor declares (`__construct`, `constructor`, `__init__`, marked by the packs). A PHP trait's constructor runs ahead of the parent's, and an interface's never runs. When two branches of a multiple-inheritance hierarchy each offer one, none is chosen, since method-resolution order decides. A trace from `new ExampleController()` therefore reaches the abstract base's `__construct` and, through dispatch, the subclass's `register_routes`.
+
+**A loader's list of classes is a list of references.** In PHP, `foreach ( self::MODULES as $class_name ) { new $class_name(); }`, where `MODULES` is a constant of the same class holding `Foo::class` entries, records a construction of each listed class at the `new`, with `meta.classList`. Keyed entries (`'mailer' => Mailer::class`) count, and names resolve against the namespace and imports (including an aliased prefix such as `Mods\One::class`) as PHP would. `$class_name::instance()` likewise becomes a call on each listed class. `static::` and an inline `[ Foo::class, ... ]` literal work the same way. A list in another class, a loop that reassigns its variable, and a closure or nested loop that rebinds it are left alone.
+
+**It abstains when a guess would be wrong.** Bare function and type names in ES modules and Python modules do not become trusted cross-module links without import evidence. An import of another package is recorded as external. A receiver whose stated type lacks the member, a call on a runtime global (`Math`, `$`, `_`), a call on a global variable the repository never assigns (`global $db; $db->query()`, `$GLOBALS['db']->query()` or a PHP `$db->query()` at file level, with no write to `$db` anywhere; any assignment, reference assignment, destructuring or loop variable counts as a write), a language builtin (`substr`, `len`) and a cross-language name match all stay unresolved instead of being guessed. A global is typed when every statement in the repository names one class for it: a `new` assigned in a function that declares it `global`, or at the top level of a file. A write through `$GLOBALS['x']` counts as an assignment but types only `$GLOBALS['x']` in the scope that wrote it. Script files share one global namespace per language group; a module's globals (a Python `global`) are its own top level. A global the repository assigns without a readable type (a factory call, `$this`, two classes that disagree) keeps the name rungs, as do untyped parameters and locals: refusing those for every untyped receiver loses more correct edges than it removes.
+
+**Tie-breaks and inference.** Argument count only breaks ties inside an ambiguous rung. Typed rungs run to a fixpoint (up to 4 rounds) so a fluent chain resolves one link per round. Inferred types live in a temp table and never in `bindings`, so inference does not persist history-dependent binding state. A name assigned two different types in one scope is treated as untyped.
+
+**Unresolved references are classified, not hidden.** Each one lands in a tier: language builtin, runtime or external, platform, into a dependency, declared nowhere here, or unknown. Builtin lists are generated from the real PHP, Python and JS runtimes at development time and checked in.
+
+**Platform calls end at a leaf.** A plugin or theme is usually indexed without WordPress beside it, so `esc_html()` or `new WP_Error()` has no declaration here. The WordPress pack ships a names-only catalog of core's functions and classes, generated from `php-stubs/wordpress-stubs` (MIT, version and commit recorded in `packs/wordpress/src/core-declarations.json`; regenerate with `scripts/gen-platform-catalog.ts`). A reference still unresolved after every rung, whose name core declares, lands in the `platform` tier and gets a `platform` edge to a leaf `platform:wordpress:<name>`. A bare call, `new`, `extends` or a static call on a core class matches; a namespace-qualified name or a call on a variable does not. The repository's own declaration of a name always wins, and a bare call to a core function is no longer guessed as a local method of the same name. The catalog applies only when the index calls a WordPress hook or registration function and declares fewer than half of core's functions, so WordPress itself and PHP code for other frameworks are unaffected. Platform edges are not control edges: flows, clusters and first-party counts ignore them.
+
+### Clustering
+
+Flows, flow families and communities are built in these steps, after entry points and flows:
+
+1. **Execution signature.** Each flow becomes a weighted set of tokens: the first-party symbols it reaches (weight 1), directed control edges between successive trace depths (2), its concrete effects such as `writes:meta:_acme_asset_id`, `fires:acme_asset_imported` or `calls_api:<host>` (4), and the named hook, route or command that triggers its entry (4). Each weight is then scaled by inverse document frequency among flows of the same entry kind, so common evidence counts for little. Entry kind is a gate, not a token: only flows of the same kind are compared.
+2. **Flow families.** Candidate families come from an inverted index over a weighted prefix of each family's first member's tokens. The prefix is long enough that no qualifying match can be missed. Exact weighted Jaccard then decides: at least 0.65 by default, or 0.8 when either signature has three or fewer tokens, with at least two shared tokens of which one is a symbol. Fully owned flows in different plugin or theme units never match. Families use deterministic greedy complete linkage: a flow joins the qualifying family with the highest minimum pairwise score, every pair in a family must qualify, and a family is capped at 100 flows.
+3. **Communities.** Louvain (`graphology-communities-louvain`) over the symbol graph, with edges weighted by kind and confidence. A seeded random generator and fixed insertion order make it deterministic. A post-pass splits any community that is internally disconnected. A second post-pass folds singleton communities into the nearest community, because symbols nothing calls (unused methods, constants, module-level variables) are isolated in the edge graph and would otherwise each form a community of one. A singleton with edges joins the neighbouring community with the largest summed edge weight; an isolated symbol joins the community of its nearest enclosing symbol in the scope tree (a method follows its class, a local follows its function); an isolated top-level symbol joins the community holding most symbols of its file, or else groups with the file's other isolated top-level symbols. Every choice is made against the pre-fold communities, with ties broken by the smallest member ID, so the result does not depend on visit order. Only a file with a single isolated symbol and no other community keeps a singleton.
+4. **Labels** are short tags from identifier tokens (TF-IDF) and the dominant hook or entity, for example `invoice save · invoice status · accounting api`. They are tags, not summaries.
+5. **Canonical IDs.** Hash sorted membership, kind and flow identity. Body-only edits retain IDs; membership changes may change IDs. IDs do not depend on prior indexes.
+
+**Truncation and fingerprints.** Each stored flow keeps diagnostics for the depth, fan-out and node caps it hit. `status` aggregates them with the affected entries and flows and the omitted expansions. Cycles, missing endpoints and rejected low-confidence candidates do not count as truncated expansions. Bounded steps affect family signatures, membership and fingerprints; communities use direct graph edges and are unaffected. A cluster fingerprint hashes member IDs and their source-span hashes, so it changes with code and membership but not with documentation-only edits, effects, tags or source coordinates.
+
+### WordPress pack details
+
+Hooks (`add_action`, `add_filter`, `do_action`, `apply_filters` and variants, `remove_*`) with priority, all callback forms, and pattern names. A name written as a constant (`self::HOOK`, `static::HOOK`, `parent::HOOK`, `Foo::HOOK`, a namespace `const` or a `define()`d name) is folded to its value when that value is one string literal, wherever it is declared. Names resolve as PHP resolves them: through `use const`, namespace aliases and grouped `use A\{B, C as D}` imports, `self`/`static`/`parent` in any letter case, `self::` and `parent::` in a trait method in each class that uses the trait (folded only when those classes agree), with a global fallback only when no namespaced constant of that name is declared, class names case-insensitively, `parent::` from the extended class, constants of used traits (nested ones too) ahead of inherited ones, and only calls to the builtin `define()` (an explicit `\define()` always counts). A competing definition whose value cannot be read blocks the fold. `static::` edges carry confidence 0.9 because a subclass may redeclare the constant. The same folding applies to option, meta, cron, route and handle names. `$this->name` folds to the string default its class (or a parent or used trait) declares, unless the class or an ancestor reassigns it with `$this->name = ...`; it carries confidence 0.9, like `static::`. A string concatenation (`$this->namespace . '/v' . $this->version`) folds when every piece does. Post types, taxonomies, REST routes (one entity per route: namespace and path joined, from a single option set or a list of them; every `callback` and `permission_callback` linked, in any callback form the hook graph accepts, `[ $this, 'method' ]` included; a namespace or path with pieces that cannot be read is kept as a `*` pattern route that still matches `apiFetch` paths at reduced confidence), `block.json` blocks, shortcodes and block render callbacks (resolved like hook callbacks), WP-CLI commands, cron events, options, transients, meta keys, capabilities, script and style handles with dependencies, `$wpdb` tables, template hierarchy, `theme.json`. `@wordpress/*` imports, `apiFetch` paths, header names, API hosts, `serialize_block`
+
+The config pack keeps declared dependency ranges apart from resolved versions in dependency-edge metadata. It reads npm lockfile v1 nested dependencies, v2/v3 package maps, scoped packages, aliases and workspace links, and Composer runtime and development packages. An invalid manifest produces a structured, redacted diagnostic that stays until the pass runs again.
+
+### Quality gates
+
+The 200-site WordPress numbers below are historical measurements (118 positive sites and 82 abstentions). They are not verified for the current checkout: 90 labelled locations are absent, so that gate is not run. Current CI scores 54 corrected trap labels; additional small diagnostic samples do not establish repository-wide accuracy. Labels are read off source and intended semantics, never inferred from resolver output.
+
+| Confidence floor | Precision | Recall | False edges |
+| --- | --- | --- | --- |
+| 0.9 | 100% | 17.8% | 0 |
+| **0.5** | **100%** | **100%** | **0** |
+| 0.2 | 91.5% | 100% | 11 |
+
+The 0.2 row is why the ambiguous rung stays a labelled candidate list: counting it adds no correct answers and 11 wrong ones.
+
+**Validation targets:**
+
+- 54 trap fixtures across PHP, JS, TS and Python: two classes with the same member, a stub and a real function of one name, a local assigned two types, a jQuery `find` that must not reach the only `find` in the tree.
+- Labelled samples per framework: WordPress at 100% precision, and Python, TypeScript and Frappe at 98% or better.
+- Labelled cross-boundary call paths (hooks, REST, `frappe.call`, doc_events).
+- Determinism: logical answers agree across histories; canonical publication must be byte-identical across fresh and incremental builds. Cluster IDs must be stable across runs.
+- Pack isolation: core never names a framework.
+
+| Reference scale | WordPress core | Frappe | fastapi |
+| --- | --- | --- | --- |
+| Files | 2,099 | 2,455 | 1,133 |
+| Symbols | 29,796 | 42,827 | 6,817 |
+| References | 155,532 | 126,861 | 17,672 |
+| Edges | 56,412 | 47,005 | 4,347 |
+| Confidently resolved, of references with a definition in the repo | 85.7% | 44.1% | 61.2% |
+
+About 32% of WordPress core's references name something with no definition in the repo (`isset`, `substr`, `Math.round`), so the coverage row leaves them out. Frappe's lower figure reflects how dynamic its call sites are. These ratios track one repo over time and shouldn't be compared across repos.
+
 ## Verification
 
 Run from a checkout:
