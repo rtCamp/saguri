@@ -8,7 +8,7 @@ import { GraphDb } from '@saguri/core';
 import { index } from '@saguri/indexer';
 import { buildRegistry } from '@saguri/registry/packs';
 import { resolve } from '@saguri/resolve';
-import { AmbiguousSymbolError, lookupCandidates, resolveSymbol } from './index.ts';
+import { AmbiguousSymbolError, lookupCandidates, namedEntityWiring, resolveSymbol } from './index.ts';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -54,4 +54,15 @@ describe('symbol lookup', () => {
     expect((error as AmbiguousSymbolError).exitCode).toBe(3);
     expect((error as AmbiguousSymbolError).candidates.map((c) => c.qname)).toEqual(['Acme\\Cron\\Command::get_slug', 'Acme\\Cron\\Job::get_slug']);
   });
+});
+
+test('entity names in a query are trimmed of punctuation in linear time', () => {
+  const db = GraphDb.open({ path: ':memory:' });
+  try {
+    db.db.run("INSERT INTO entities(id,framework,kind,name) VALUES('e1','wordpress','block','acme/card')");
+    expect(namedEntityWiring(db, 'where is "acme/card"? rendered').map((e) => e.name)).toEqual(['acme/card']);
+    const started = performance.now();
+    namedEntityWiring(db, `a${'^'.repeat(100_000)}a`);
+    expect(performance.now() - started < 1000).toBe(true);
+  } finally { db.close(); }
 });
