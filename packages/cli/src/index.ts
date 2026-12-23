@@ -22,6 +22,7 @@ usage: sgr <command> [options]
 
 Index options: --json --full --no-clusters --clusters-only --workers <n> --no-parallel --canonical --source-sha <sha>
 Query options: --repo <path> --json | --compact --budget <tokens> --cursor <value> --body
+Diagrams: --format mermaid with path, trace, impact and flow --symbol <entry>
 Status: --verify checks files on disk; default reads the last-index snapshot.
 Install: --no-skill --no-instructions --no-hook --pre-tool --local (untracked: git info/exclude, settings.local.json, no instruction block)
 `;
@@ -49,6 +50,7 @@ export const VALUE_FLAGS = new Set([
   'source-sha',
   'fanout',
   'budget',
+  'format',
   'port',
   'repo',
   'dir',
@@ -271,13 +273,24 @@ export async function run(argv: readonly string[]): Promise<number> {
         return 0;
       }
 
+      const { MERMAID_COMMANDS, mermaid } = await import('./mermaid.ts');
+      const drawn = flags.has('format');
+      if (drawn) {
+        if (flags.get('format') !== 'mermaid') throw new Error('--format takes one value: mermaid');
+        if (!MERMAID_COMMANDS.includes(command)) throw new Error(`--format mermaid works with ${MERMAID_COMMANDS.join(', ')}`);
+        const clash = ['json', 'compact', 'cursor'].find((flag) => flags.has(flag));
+        if (clash) throw new Error(`use either --format mermaid or --${clash}`);
+      }
+
       const repo = flags.get('repo');
       const queryRoot = resolveRoot(typeof repo === 'string' ? repo : undefined);
       const db = openIndexed(queryRoot, local);
       try {
-        const result = tool.run(db, toolArgs(tool, positional, flags));
+        const args = toolArgs(tool, positional, flags);
+        const result = tool.run(db, args);
         const { formatResult } = await import('./output.ts');
-        const formatted = formatResult(result,{json,compact:flags.get('compact')===true,...(flags.has('budget')?{budget:Number(flags.get('budget'))}:{}),...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
+        const budget = flags.has('budget') ? { budget: Number(flags.get('budget')) } : {};
+        const formatted = drawn ? { text: mermaid(db, command, args, result, budget.budget) } : formatResult(result,{json,compact:flags.get('compact')===true,...budget,...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
         process.stdout.write(formatted.text);
         const { logCommand, staleNotice } = await import('./fast-status.ts');
         const notice = staleNotice(queryRoot);
