@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate as yieldToWorkers } from 'node:timers/promises';
 
-import { type GraphDb, fileContentHash } from '@saguri/core';
+import { type GraphDb, fileContentHash, withoutLocalPaths } from '@saguri/core';
 import { FileParser, ParserPool, type ParseOutcome } from '@saguri/parse';
 import type { Registry, ProvenanceRule } from '@saguri/registry';
 
@@ -469,8 +469,8 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
       if (row.provenance === 'generated' && provenance !== 'generated') continue;
       if (provenance !== row.provenance) { db.db.run('UPDATE files SET provenance=? WHERE path=?', [provenance,row.path]); if (!report.changedPaths.includes(row.path)) report.changedPaths.push(row.path); }
     }
+    report.failed = withoutLocalPaths(report.failed, root);
     db.setMeta('indexed_at', String(Date.now()));
-    db.setMeta('root', root);
     db.setMeta('extractor_signature', signature);
     db.setMeta('provenance_signature', provenanceSignature);
     db.setMeta('provenance_overrides', JSON.stringify(options.provenanceRules ?? []));

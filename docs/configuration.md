@@ -132,11 +132,15 @@ sgr doctor
 
 Update a checkout install with `git pull --ff-only` and `sh scripts/install.sh`. Reindex each project after an update.
 
+### Update from 1.0.0
+
+Existing indexes keep working. The next `sgr index` adds the `.gitignore` inside `.saguri/` and removes the absolute paths 1.0.0 stored in the index. A `.saguri/` line you added to `.gitignore` is no longer needed after that.
+
 For a reproducible install, pin a version (`npm install -g @rtcamp/saguri@<version>`), or check out a reviewed commit or release tag before running the installer. `sgr version` reports the version, and each index records the build's commit as `saguri_ref`. Older builds refuse a database with a newer schema, so check compatibility before rolling back.
 
 ## Storage
 
-The index, its status snapshot and the index lock live in the project's `.saguri/` directory. It also records absolute paths from your machine, so keep it out of source control: add `.saguri/` to `.gitignore` (see [What to commit](agents.md#what-to-commit)). Set `SAGURI_CACHE_DIR` to share a sanitized parse cache between indexes.
+The index, its status snapshot and the index lock live in the project's `.saguri/` directory. The directory has its own `.gitignore`, so git never sees it, and the index records paths relative to the project. Set `SAGURI_CACHE_DIR` to share a sanitized parse cache between indexes.
 
 Indexing redacts detected secrets, but the graph is still derived from your source: handle it with the same care.
 

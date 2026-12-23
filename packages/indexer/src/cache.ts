@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync, renameSync, globSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fileContentHash } from '@saguri/core';
+import { fileContentHash, stateDirectory } from '@saguri/core';
 import type { ParseOutcome } from '@saguri/parse';
 import type { NativeGrammar } from '@saguri/parse';
 
@@ -21,7 +21,7 @@ export function versionStamp(languages: readonly { id: string; grammarPath: stri
 }
 export class ParseCache {
   readonly directory: string;
-  constructor(root: string) { this.directory = join(process.env.SAGURI_CACHE_DIR ?? join(root, '.saguri'), 'parse-cache'); mkdirSync(this.directory, { recursive: true }); }
+  constructor(root: string) { this.directory = join(process.env.SAGURI_CACHE_DIR ?? stateDirectory(root), 'parse-cache'); mkdirSync(this.directory, { recursive: true }); }
   path(key: string): string { return join(this.directory, `${fileContentHash(key)}.json`); }
   get(key: string): ParseOutcome | null {
     try { return JSON.parse(readFileSync(this.path(key), 'utf8')) as ParseOutcome; } catch { return null; }

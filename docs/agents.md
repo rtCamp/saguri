@@ -35,10 +35,10 @@ Commit the files that set up the agent, so every clone gets it:
 - `.claude/hooks/saguri.mjs` and `.claude/settings.json`
 - the marked block in `CLAUDE.md` or `AGENTS.md`
 
-Keep these out of git: `.saguri/`, which holds the index, the install record and usage counts, some of it with absolute paths from your machine, and the `*.saguri.bak` backups:
+`.saguri/` stays out of git on its own: it holds the index, the install record and usage counts, and carries a `.gitignore` that covers the whole directory. Keep the `*.saguri.bak` backups out of git too:
 
 ```sh
-printf '.saguri/\n*.saguri.bak\n' >> .gitignore
+printf '*.saguri.bak\n' >> .gitignore
 ```
 
 To keep everything untracked instead, use `--local`.
