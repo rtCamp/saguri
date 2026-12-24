@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { GraphDb } from '@saguri/core';
@@ -29,5 +29,23 @@ def query(name):
     const effects=db.db.prepare("SELECT en.name,e.type FROM edges e JOIN entities en ON en.id=e.dst ORDER BY en.name").all();
     assert.deepEqual(effects,[{name:'Account',type:'frappe:reads'},{name:'Audit',type:'frappe:writes'},{name:'Customer',type:'frappe:reads'},{name:'Invoice',type:'frappe:reads'},{name:'Payment',type:'frappe:writes'}]);
     assert.ok(report.notes.some((note)=>note.includes('unresolved')));
+  } finally { db.close();rmSync(root,{recursive:true,force:true}); }
+});
+
+test('a DocType keeps its schema when another DocType links to it', async () => {
+  const root=mkdtempSync(join(tmpdir(),'saguri-schema-'));
+  const db=GraphDb.open({path:':memory:',root});
+  const schema=(name: string, fields: object[]) => {
+    const folder=join(root,'fleet/ops/doctype',name.toLowerCase());
+    mkdirSync(folder,{recursive:true});
+    writeFileSync(join(folder,`${name.toLowerCase()}.json`),JSON.stringify({doctype:'DocType',name,module:'Ops',fields}));
+  };
+  try {
+    // Trip is read first, then Vehicle links to it.
+    schema('Trip',[]); schema('Vehicle',[{fieldname:'trip',fieldtype:'Link',options:'Trip'}]);
+    await index({root,db,registry:buildRegistry()});
+    runFrappeFacts(db,root);
+    const trip=db.db.prepare("SELECT json_extract(meta,'$.module') module, json_extract(meta,'$.path') path FROM entities WHERE kind='doctype' AND name='Trip'").get();
+    assert.deepEqual({...trip as object},{module:'Ops',path:'fleet/ops/doctype/trip/trip.json'});
   } finally { db.close();rmSync(root,{recursive:true,force:true}); }
 });
