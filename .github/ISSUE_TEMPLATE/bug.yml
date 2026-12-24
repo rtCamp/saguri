@@ -7,14 +7,21 @@ body:
   - type: markdown
     attributes:
       value: >-
-        Please search
+        Thanks for reporting a bug. Please search
         [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
-        first. Remove secrets, private code and private URLs before you submit.
+        first. For a wrong or missing edge, a minimal source fixture that
+        reproduces it is the most useful thing you can send.
   - type: markdown
     attributes:
       value: >-
-        **Found a security issue?** Do not open a public issue.
-        [Report it privately](https://github.com/rtCamp/saguri/security/advisories/new) instead.
+        **Found a security issue?** Do not open a public issue. Report it
+        privately through
+        [GitHub's vulnerability reporting](https://github.com/rtCamp/saguri/security/advisories/new),
+        as [SECURITY.md](https://github.com/rtCamp/saguri/blob/main/SECURITY.md)
+        describes.
+  - type: markdown
+    attributes:
+      value: Remove secrets, keys, private code and private URLs before you submit.
   - type: textarea
     id: what
     attributes:

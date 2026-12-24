@@ -7,9 +7,15 @@ body:
   - type: markdown
     attributes:
       value: >-
-        Please search
+        Thanks for the suggestion. Please search
         [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
-        first. Remove secrets, private code and private URLs before you submit.
+        first.
+        [CONTRIBUTING.md](https://github.com/rtCamp/saguri/blob/main/CONTRIBUTING.md)
+        explains how to build it yourself; framework knowledge belongs in a pack
+        under `packs/`.
+  - type: markdown
+    attributes:
+      value: Remove secrets, keys, private code and private URLs before you submit.
   - type: textarea
     id: what
     attributes:

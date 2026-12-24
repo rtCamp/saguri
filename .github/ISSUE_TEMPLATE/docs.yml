@@ -5,6 +5,14 @@ labels:
   - "Type: Docs"
   - "Scope: Docs"
 body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thanks for helping improve the docs. Please search
+        [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
+        first. For a small fix, you can open a pull request directly;
+        [CONTRIBUTING.md](https://github.com/rtCamp/saguri/blob/main/CONTRIBUTING.md)
+        explains how.
   - type: textarea
     id: what
     attributes:
