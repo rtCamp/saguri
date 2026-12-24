@@ -150,6 +150,13 @@ function loose() { return arguments.length; }
     expect(arity('loose')).toEqual({ min: 0, max: null });
   });
 
+  test('a comment between arguments is not one of them', () => {
+    const r = js(`load(\n  // the saved report\n  'report', /* limit */ 5\n);`);
+    const call = r.refs.find((x) => x.name === 'load');
+    expect(call?.meta?.args).toEqual([{ kind: 'string', value: 'report' }, { kind: 'int', value: 5 }]);
+    expect(call?.meta?.argc).toBe(2);
+  });
+
   test('a call records its argument count, unless it spreads', () => {
     const r = js(`f(1, 2); g(); h(...xs);`);
     const ref = (name: string) => r.refs.find((x) => x.name === name)?.meta?.argc;
