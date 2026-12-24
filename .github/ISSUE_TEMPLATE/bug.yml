@@ -1,6 +1,8 @@
 name: Bug report
 description: Saguri crashes, gives a wrong answer, or misses a connection in your code.
 type: Bug
+labels:
+  - "Type: Bug"
 body:
   - type: markdown
     attributes:
