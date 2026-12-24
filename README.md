@@ -69,7 +69,7 @@ Saguri talks to agents through its CLI, so it works in any harness that can run 
 sgr install /path/to/project
 ```
 
-This writes the generated Saguri skill to `.claude/skills/` and `.agents/`, adds a marked instruction block to `CLAUDE.md` or `AGENTS.md`, and adds a nonblocking Claude Code prompt hook that nudges structural questions toward `sgr`. `--no-skill`, `--no-instructions` and `--no-hook` skip each part; `--pre-tool` adds an optional broad-search nudge. `--local` sets Saguri up for one developer without changing anything the repository tracks: no instruction block, the hook goes in `.claude/settings.local.json`, and every path Saguri writes (`.saguri/` included) is listed in `.git/info/exclude` rather than `.gitignore`. Settings are parsed as JSONC and backed up before they are edited.
+This writes the generated Saguri skill to `.claude/skills/` and `.agents/`, adds a marked instruction block to `CLAUDE.md` or `AGENTS.md`, and adds a nonblocking Claude Code prompt hook that nudges structural questions toward `sgr`. `--no-skill`, `--no-instructions` and `--no-hook` skip each part; `--pre-tool` adds an optional broad-search nudge. `--local` sets Saguri up for one developer without changing anything the repository tracks: no instruction block, the hook goes in `.claude/settings.local.json`, and every path Saguri writes (`.saguri/` included) is listed in `.git/info/exclude` rather than `.gitignore`. Settings are parsed as JSONC and merged, never overwritten.
 
 ```sh
 sgr uninstall /path/to/project

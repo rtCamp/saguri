@@ -19,7 +19,7 @@ sgr install /path/to/project
 | Instructions | A marked block in `CLAUDE.md`, or `AGENTS.md` when there is no `CLAUDE.md` | `--no-instructions` |
 | Prompt hook | `.claude/hooks/saguri.mjs`, registered in `.claude/settings.json`, which points structural-looking prompts at `sgr` (Claude Code) | `--no-hook` |
 
-The hook is registered through `$CLAUDE_PROJECT_DIR`, so `.claude/` can be committed and works in every clone. Existing settings files are parsed as JSONC and merged, never overwritten, and each edited file is backed up next to itself as `*.saguri.bak`.
+The hook is registered through `$CLAUDE_PROJECT_DIR`, so `.claude/` can be committed and works in every clone. Existing settings files are parsed as JSONC and merged, never overwritten, and `uninstall` takes out only what `install` added.
 
 Other options:
 
@@ -35,11 +35,7 @@ Commit the files that set up the agent, so every clone gets it:
 - `.claude/hooks/saguri.mjs` and `.claude/settings.json`
 - the marked block in `CLAUDE.md` or `AGENTS.md`
 
-`.saguri/` stays out of git on its own: it holds the index, the install record and usage counts, and carries a `.gitignore` that covers the whole directory. Keep the `*.saguri.bak` backups out of git too:
-
-```sh
-printf '*.saguri.bak\n' >> .gitignore
-```
+`.saguri/` stays out of git on its own: it holds the index, the install record and usage counts, and carries a `.gitignore` that covers the whole directory.
 
 To keep everything untracked instead, use `--local`.
 
