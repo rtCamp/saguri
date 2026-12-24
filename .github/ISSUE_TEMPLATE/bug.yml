@@ -1,110 +1,56 @@
 name: Bug report
 description: Saguri crashes, gives a wrong answer, or misses a connection in your code.
 type: Bug
-labels:
-  - "Type: Bug"
 body:
   - type: markdown
     attributes:
       value: >-
-        Thanks for reporting a bug. Please search
-        [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
-        first. For a wrong or missing edge, a minimal source fixture that
-        reproduces it is the most useful thing you can send.
-  - type: markdown
+        Remove secrets, private code and private URLs before you submit.
+        **Found a security issue?** Report it
+        [privately](https://github.com/rtCamp/saguri/security/advisories/new) instead.
+  - type: textarea
+    id: what
     attributes:
-      value: >-
-        **Found a security issue?** Do not open a public issue. Report it
-        privately through
-        [GitHub's vulnerability reporting](https://github.com/rtCamp/saguri/security/advisories/new),
-        as [SECURITY.md](https://github.com/rtCamp/saguri/blob/main/SECURITY.md)
-        describes.
-  - type: input
-    id: saguri-version
-    attributes:
-      label: Saguri version
-      description: The output of `sgr version`, or the commit SHA for a checkout install.
-      placeholder: 1.0.0, or a1b2c3d
-    validations:
-      required: true
-  - type: dropdown
-    id: area
-    attributes:
-      label: Area
-      options:
-        - "Installation and sgr doctor"
-        - "Indexing (sgr index, parsing, incremental updates)"
-        - "Wrong or missing edge (refs, trace, path, impact)"
-        - "WordPress hooks, REST routes and other WordPress facts"
-        - "Frappe methods, doc events and DocTypes"
-        - "Queries and output (brief, show, search, budgets)"
-        - "Agent setup (sgr install, the skill, the hook)"
-        - "GitHub Action (actions/setup)"
-        - Documentation
-        - Not sure
-    validations:
-      required: true
-  - type: dropdown
-    id: language
-    attributes:
-      label: Language of the code involved
-      multiple: true
-      options:
-        - PHP
-        - JavaScript or TypeScript
-        - Vue
-        - Python
-        - Configuration (composer, npm, workflows)
-        - Not language-specific
-    validations:
-      required: false
-  - type: input
-    id: environment
-    attributes:
-      label: Node version and operating system
-      description: The output of `node --version`, and your OS and CPU architecture.
-      placeholder: v24.21.0 on macOS arm64
+      label: What
+      description: What is wrong, in a sentence or two.
     validations:
       required: true
   - type: textarea
-    id: what-happened
+    id: steps
     attributes:
-      label: What happened?
-      description: The command you ran and what it printed or did.
+      label: Steps
+      description: The smallest code that shows the problem, and the commands you ran.
+      placeholder: |
+        1. Save this as `acme.php`: ...
+        2. Run `sgr index .`
+        3. Run `sgr refs save_invoice --callers`
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: What did you expect to happen?
-      description: For a wrong or missing edge, name the caller and callee you expected.
+      label: Expected
+      description: What should happen. For a missing connection, name both ends.
     validations:
       required: true
   - type: textarea
-    id: reproduce
+    id: results
     attributes:
-      label: Steps to reproduce
-      description: A minimal source fixture helps most. Paste the files or link a public repository.
-      placeholder: |
-        1. Save these two files ...
-        2. sgr index .
-        3. sgr refs save_invoice --callers
+      label: Results
+      description: What happens instead.
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Relevant output
-      description: Terminal output or `sgr doctor --json`. Rendered as code, so no backticks are needed.
-      render: shell
-    validations:
-      required: false
-  - type: checkboxes
-    id: checks
+      label: Logs
+      description: The command's output, or `sgr doctor --json`. No backticks needed.
+      render: text
+  - type: input
+    id: environment
     attributes:
-      label: Before you submit
-      options:
-        - label: I searched the existing issues and this is not a duplicate.
-          required: true
-        - label: I removed secrets, keys, private code and private URLs from everything above.
-          required: true
+      label: Environment
+      description: The output of `sgr version` and `node --version`, and your operating system.
+      placeholder: Saguri 1.0.0, Node 24.21.0, macOS arm64
+    validations:
+      required: true

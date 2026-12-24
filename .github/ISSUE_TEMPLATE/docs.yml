@@ -1,0 +1,20 @@
+name: Documentation
+description: Something in the docs is wrong, missing or hard to follow.
+type: Task
+labels:
+  - "Scope: Docs"
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: Link the page and say what is wrong or missing.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What the page should say or explain.
+    validations:
+      required: true

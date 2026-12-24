@@ -4,7 +4,7 @@ Thanks for helping improve Saguri. Bug reports, wrong or missing graph edges, do
 
 ## Report a problem
 
-Open an [issue](https://github.com/rtCamp/saguri/issues) with the exact `sgr` command, what you expected and what you got. For a wrong or missing edge, a minimal source fixture that reproduces it is the most useful thing you can send. Include `sgr version` and your Node version.
+Open an [issue](https://github.com/rtCamp/saguri/issues) and pick the form that fits. For a bug, give the exact `sgr` commands, what you expected and what you got. For a wrong or missing edge, a minimal source fixture that reproduces it is the most useful thing you can send. Include `sgr version` and your Node version.
 
 Report security problems privately instead; see [SECURITY.md](SECURITY.md).
 
