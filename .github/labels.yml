@@ -7,7 +7,8 @@
 #
 # The "Shared" sections follow rtCamp's framework repositories (for example
 # rtCamp/wp-tooling); keep their names, colors and meaning. The sections after
-# them belong to this repository. Each issue gets one type and one scope label.
+# them belong to this repository. Each issue gets a GitHub issue type and one
+# scope label. Add a shared label only when it says something more.
 # release-please writes the release notes from commit subjects, so these labels
 # are for triage only.
 

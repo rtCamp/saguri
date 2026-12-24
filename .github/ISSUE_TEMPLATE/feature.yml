@@ -1,8 +1,6 @@
 name: Feature request
 description: Suggest something new, or an improvement to something Saguri already does.
 type: Feature
-labels:
-  - "Type: Feature"
 body:
   - type: markdown
     attributes:
@@ -39,3 +37,10 @@ body:
     attributes:
       label: Alternatives you've considered
       description: Workarounds you use now, or other ideas.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
