@@ -4,6 +4,11 @@
 
 Closes #
 
+## Before and after
+
+<!-- Show the same command, or the same screen, before and after this change.
+     Write "N/A" if nothing changes for users. -->
+
 ## Validation
 
 <!-- List the commands run and their results. Mark checks that do not apply as N/A with a reason. -->
