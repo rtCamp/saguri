@@ -5,20 +5,25 @@ body:
   - type: markdown
     attributes:
       value: >-
-        Remove secrets, private code and private URLs before you submit.
-        **Found a security issue?** Report it
-        [privately](https://github.com/rtCamp/saguri/security/advisories/new) instead.
+        Please search
+        [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
+        first. Remove secrets, private code and private URLs before you submit.
+  - type: markdown
+    attributes:
+      value: >-
+        **Found a security issue?** Do not open a public issue.
+        [Report it privately](https://github.com/rtCamp/saguri/security/advisories/new) instead.
   - type: textarea
     id: what
     attributes:
-      label: What
-      description: What is wrong, in a sentence or two.
+      label: What is the problem?
+      description: A sentence or two is enough.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps
+      label: Steps to reproduce
       description: The smallest code that shows the problem, and the commands you ran.
       placeholder: |
         1. Save this as `acme.php`: ...
@@ -29,21 +34,20 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: Expected
-      description: What should happen. For a missing connection, name both ends.
+      label: What did you expect to happen?
+      description: For a missing connection, name both ends.
     validations:
       required: true
   - type: textarea
     id: results
     attributes:
-      label: Results
-      description: What happens instead.
+      label: What happened instead?
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Logs
+      label: Relevant output
       description: The command's output, or `sgr doctor --json`. No backticks needed.
       render: text
   - type: input

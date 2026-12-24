@@ -7,14 +7,13 @@ body:
   - type: textarea
     id: what
     attributes:
-      label: What
-      description: Link the page and say what is wrong or missing.
+      label: What is wrong or missing?
+      description: Link the page.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected
-      description: What the page should say or explain.
+      label: What should the page say or explain?
     validations:
       required: true

@@ -4,19 +4,21 @@ type: Feature
 body:
   - type: markdown
     attributes:
-      value: Remove secrets, private code and private URLs before you submit.
+      value: >-
+        Please search
+        [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
+        first. Remove secrets, private code and private URLs before you submit.
   - type: textarea
     id: what
     attributes:
-      label: What
-      description: What you would like Saguri to do.
+      label: What would you like Saguri to do?
     validations:
       required: true
   - type: textarea
     id: why
     attributes:
-      label: Why
-      description: The problem it solves, or the question you can't answer today.
+      label: What problem does this solve?
+      description: The question you can't answer today, or the step that is harder than it should be.
     validations:
       required: true
   - type: textarea
@@ -27,5 +29,5 @@ body:
   - type: textarea
     id: alternatives
     attributes:
-      label: Alternatives
-      description: Workarounds you use now, or other ideas you considered.
+      label: Alternatives you've considered
+      description: Workarounds you use now, or other ideas.
