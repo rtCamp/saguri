@@ -11,6 +11,7 @@ import { resolve } from '@saguri/resolve';
 
 import { runHookPass } from './hooks.ts';
 import { runWordPressFacts } from './facts.ts';
+import { linkAjaxRequests } from './requests.ts';
 
 const open: { db: GraphDb; root: string }[] = [];
 afterEach(() => {
@@ -26,6 +27,7 @@ async function build(files: Record<string, string>) {
   resolve({ db });
   runWordPressFacts(db, root);
   runHookPass(db);
+  linkAjaxRequests(db, root);
   return db;
 }
 
@@ -227,5 +229,57 @@ export function other() { return fetch( '/wp-json/other/v1/tasks' ); }
 export function old() { /* fetch( '/wp-json/acme/v1/tasks' ) */ }`,
     });
     expect(requested(db)).toEqual([]);
+  });
+});
+
+describe('AJAX requests', () => {
+  /** `caller > hook` for every request linked to an AJAX hook. */
+  const sent = (db: GraphDb) =>
+    (db.db.prepare(`SELECT s.name || ' > ' || en.name AS link FROM edges e JOIN symbols s ON s.id = e.src JOIN entities en ON en.id = e.dst
+       WHERE e.type = 'wordpress:requests' ORDER BY link`).all() as { link: string }[]).map((row) => row.link);
+  const PHP = `<?php
+add_action( 'wp_ajax_acme_save_note', 'acme_save_note' );
+add_action( 'wp_ajax_nopriv_acme_save_note', 'acme_save_note' );
+add_action( 'admin_post_acme_export', 'acme_export' );
+add_action( 'wc_ajax_acme_add_to_cart', 'acme_add_to_cart' );
+function acme_save_note() {}
+function acme_export() {}
+function acme_add_to_cart() {}`;
+
+  test('a request reaches the handlers of the action it sends', async () => {
+    const db = await build({
+      'acme.php': PHP,
+      'app.js': `const ACTION = 'acme_save_note';
+export function save( text ) { return jQuery.post( ajaxurl, { action: 'acme_save_note', text } ); }
+export function form( body ) { body.append( 'action', 'acme_save_note' ); return fetch( ajaxurl, { method: 'POST', body } ); }
+export function constant() { return jQuery.ajax( { url: ajaxurl, data: { action: ACTION } } ); }
+export function query() { return fetch( ajaxurl + '?action=acme_save_note&page=1' ); }`,
+      'form.php': `<?php
+function acme_form() { ?>
+<form action="<?php echo admin_url( 'admin-post.php' ); ?>"><input type="hidden" name="action" value="acme_export"></form>
+<?php }`,
+    });
+    const both = (caller: string) => [`${caller} > wp_ajax_acme_save_note`, `${caller} > wp_ajax_nopriv_acme_save_note`];
+    expect(sent(db)).toEqual(['acme_form > admin_post_acme_export', ...both('constant'), ...both('form'), ...both('query'), ...both('save')]);
+  });
+
+  test('WooCommerce actions, with or without the prefix a helper adds', async () => {
+    const db = await build({
+      'acme.php': PHP,
+      'cart.js': `export function add() { return jQuery.post( '/?wc-ajax=acme_add_to_cart' ); }
+export function helped() { return jQuery.post( getAjaxURL( 'add_to_cart' ) ); }`,
+    });
+    expect(sent(db)).toEqual(['add > wc_ajax_acme_add_to_cart', 'helped > wc_ajax_acme_add_to_cart']);
+  });
+
+  test('an action nothing handles, or one in a comment, links nothing', async () => {
+    const db = await build({
+      'acme.php': PHP,
+      'app.js': `export function other() { return jQuery.post( ajaxurl, { action: 'acme_unknown' } ); }
+export function old() {
+  // jQuery.post( ajaxurl, { action: 'acme_save_note' } );
+}`,
+    });
+    expect(sent(db)).toEqual([]);
   });
 });

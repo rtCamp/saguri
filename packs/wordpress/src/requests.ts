@@ -1,4 +1,5 @@
-import type { Facts } from '../../support/src/facts.ts';
+import type { GraphDb } from '@saguri/core';
+import { Facts } from '../../support/src/facts.ts';
 import { scan, type Bracket, type Scan } from '../../support/src/script-scan.ts';
 import { SCRIPT, StringReader } from '../../support/src/strings.ts';
 import { routeMatcher, type Route } from './routes.ts';
@@ -172,3 +173,59 @@ function scripts(facts: Facts): string[] {
   return (facts.db.db.prepare("SELECT path FROM files WHERE lang IS NOT NULL AND lang <> 'php' AND provenance = 'first_party' ORDER BY path").all() as { path: string }[])
     .map((file) => file.path).filter((path) => SCRIPT.test(path) && !/\.min\.js$/.test(path));
 }
+
+/** Hooks a request reaches by the name it sends, and the parameter that sends it. */
+const AJAX_HOOKS = /^(wp_ajax_nopriv_|wp_ajax_|admin_post_nopriv_|admin_post_|wc_ajax_)(.+)$/;
+const ACTION_SENT = [
+  /\baction['"]?\s*(?:=>|[:,])\s*['"`]([\w-]+)['"`]/g,
+  /\baction=([\w-]+)/g,
+  /name=\\?['"]action\\?['"]\s+value=\\?['"]([\w-]+)/g,
+  /\bajax\.(?:post|send)\(\s*['"]([\w-]+)/g,
+];
+const ACTION_CONSTANT = /\baction['"]?\s*[:,]\s*([A-Za-z_$][\w$]*)\s*[,})\n]/g;
+const WC_SENT = [/\bwc-ajax=([\w-]+)/g, /ajax\w*\(\s*(?:[\w$.]+\s*,\s*)?['"]([\w-]+)['"]/gi];
+
+/**
+ * Links requests to `admin-ajax.php`, `admin-post.php` and WooCommerce's
+ * `wc-ajax` to the hook they fire, by the action name they send. Only a name
+ * some handler listens for is linked.
+ */
+export function linkAjaxRequests(db: GraphDb, root: string = db.info.root) {
+  const facts = new Facts(db, 'wordpress');
+  const hooks = db.db.prepare("SELECT en.id, en.name FROM entities en WHERE en.framework = 'wordpress' AND en.kind = 'action' AND EXISTS (SELECT 1 FROM edges e WHERE e.dst = en.id AND e.type = 'wp:listens') ORDER BY en.name").all() as { id: string; name: string }[];
+  const actions = new Map<string, string[]>(), wc = new Map<string, string>();
+  for (const { id, name } of hooks) {
+    const match = AJAX_HOOKS.exec(name);
+    if (!match || name.includes('*')) continue;
+    if (match[1] === 'wc_ajax_') wc.set(match[2]!, id); else actions.set(match[2]!, [...(actions.get(match[2]!) ?? []), id]);
+  }
+  if (!actions.size && !wc.size) return result(facts);
+  const reader = new StringReader(db, root);
+  const php = (db.db.prepare("SELECT path FROM files WHERE lang = 'php' AND provenance = 'first_party' ORDER BY path").all() as { path: string }[]).map((file) => file.path);
+  for (const path of [...scripts(facts), ...php]) {
+    const source = reader.source(path);
+    if (!/action|ajax/i.test(source) || (path.endsWith('.php') && !/ajaxurl|admin-ajax|admin-post|wc-ajax/.test(source))) continue;
+    const found = new Map<string, { at: number; confidence: number }>();
+    const send = (ids: string[], at: number, confidence: number) => {
+      const start = source.lastIndexOf('\n', at) + 1;
+      if (/^\s*(?:\/\/|\/?\*|#)/.test(source.slice(start, at + 1))) return;
+      const owner = facts.ownerAt(path, source.slice(0, at).split('\n').length);
+      if (owner) for (const id of ids) if ((found.get(`${owner} ${id}`)?.confidence ?? 0) < confidence) found.set(`${owner} ${id}`, { at, confidence });
+    };
+    for (const pattern of ACTION_SENT) for (const match of source.matchAll(pattern)) send(actions.get(match[1]!) ?? [], match.index, 0.9);
+    if (SCRIPT.test(path)) for (const match of source.matchAll(ACTION_CONSTANT)) for (const name of reader.read(match[1]!, path)) send(actions.get(name) ?? [], match.index, 0.9);
+    for (const pattern of wc.size ? WC_SENT : []) for (const match of source.matchAll(pattern)) {
+      // A helper that adds the plugin's prefix: `getAjaxURL( 'add_to_cart' )`.
+      const ending = [...wc].filter(([name]) => name.endsWith(`_${match[1]}`));
+      if (wc.has(match[1]!)) send([wc.get(match[1]!)!], match.index, 0.9);
+      else if (ending.length === 1) send([ending[0]![1]], match.index, 0.7);
+    }
+    for (const [key, { at, confidence }] of found) {
+      const [owner, id] = key.split(' ') as [string, string];
+      facts.edge(owner, id, 'requests', confidence, { path, line: source.slice(0, at).split('\n').length });
+    }
+  }
+  return result(facts);
+}
+
+const result = (facts: Facts) => ({ entities: facts.entities, edges: facts.edges, notes: facts.notes });

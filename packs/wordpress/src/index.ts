@@ -5,6 +5,7 @@ import { definePack, type ProvenanceRule } from '@saguri/registry';
 import type { GraphDb } from '@saguri/core';
 
 import { runHookPass } from './hooks.ts';
+import { linkAjaxRequests } from './requests.ts';
 import { wordpressCore } from './platform.ts';
 
 /**
@@ -92,7 +93,7 @@ export default definePack({
 
   edgeKinds: [
     {id:'wp:matches',label:'matches',weight:7,control:true,color:'#d946ef',description:'Matches a dynamic hook pattern to a concrete hook.'},
-    ...['calls_route','schedules'].map((id) => ({id:`wordpress:${id}`,label:id,weight:8,control:true,color:'#d946ef',description:id,...(id==='calls_route'?{role:'calls' as const}:{role:'fires' as const})})),
+    ...['calls_route','schedules','requests'].map((id) => ({id:`wordpress:${id}`,label:id,weight:8,control:true,color:'#d946ef',description:id,...(id==='calls_route'?{role:'calls' as const}:{role:'fires' as const})})),
     ...['belongs_to','reads','writes','checks','enqueues','depends_on','calls_api','registers','dispatches','binds'].map((id) => ({id:`wordpress:${id}`,label:id,weight:4,control:id==='dispatches',color:'#0ea5e9',description:id})),
     { id: 'wp:fires', label: 'fires', weight: 7, control: true, color: '#e11d48',
       description: 'Fires an action or filter.' },
@@ -123,6 +124,8 @@ export default definePack({
         return { entities, edges, notes };
       }) as never,
     },
+    // After the hooks: a request is linked to an AJAX hook something listens for.
+    { id: 'wordpress:requests', run: ((context: { db: GraphDb; root?: string }) => linkAjaxRequests(context.db, context.root)) as never },
   ],
 });
 
