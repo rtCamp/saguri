@@ -1825,7 +1825,7 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
       // one would invent a hook and attach handlers to it. Emit a pattern with
       // the static prefix instead, which is what M3 matches concrete fires on.
       const pattern = interpolatedPrefix(inner);
-      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: stringSegments(inner), raw: inner.text.slice(0, 120) };
+      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: stringSegments(inner), raw: inner.text.slice(0, 512) };
       if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
       if (inner.type === 'array_creation_expression') {
         // `[$this, 'method']` — the common WordPress callback shape.
@@ -1851,7 +1851,7 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
       const constant = constantReference(inner, ctx);
       if (constant) return constant;
       const parts = concatParts(inner, ctx);
-      return { kind: 'expr', value: inner.text.slice(0, 120), ...(parts ? { concat: parts } : {}) };
+      return { kind: 'expr', value: inner.text.slice(0, 512), ...(parts ? { concat: parts } : {}) };
     });
 
   // The count matters even when no argument is a literal: it is what tells the

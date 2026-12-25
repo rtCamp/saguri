@@ -107,23 +107,29 @@ export function classesOf(raw: { prepare(sql: string): any }, root: string, owne
  * when it is assigned more than once, or from anything else.
  */
 export function localString(raw: { prepare(sql: string): any }, root: string, ownerId: string, variable: string, depth = 0): string | null {
-  if (depth > 4 || !/^\$\w+$/.test(variable)) return null;
+  const written = depth > 4 ? null : localAssignment(raw, root, ownerId, variable);
+  if (written === null) return null;
+  let value = '';
+  for (const piece of written.split(/\s*\.\s*(?=(?:[^'"]*['"][^'"]*['"])*[^'"]*$)/)) {
+    const quoted = /^(['"])([^'"\\$]*)\1$/.exec(piece.trim());
+    if (quoted) { value += quoted[2]; continue; }
+    const nested = localString(raw, root, ownerId, piece.trim(), depth + 1);
+    if (nested === null) return null;
+    value += nested;
+  }
+  return value;
+}
+
+/** The written text a local variable is assigned, or null when the method assigns it more than once or never. */
+export function localAssignment(raw: { prepare(sql: string): any }, root: string, ownerId: string, variable: string): string | null {
+  if (!/^\$\w+$/.test(variable)) return null;
   const owner = raw.prepare('SELECT s.line_start, s.line_end, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?').get(ownerId) as { line_start: number; line_end: number; path: string } | undefined;
   if (!owner) return null;
   let body: string;
   try { body = readFileSync(join(root, owner.path), 'utf8').split('\n').slice(owner.line_start - 1, owner.line_end).join('\n'); } catch { return null; }
   const name = variable.slice(1);
-  const assignments = [...body.matchAll(new RegExp(`\\$${name}\\s*(\\.?=)(?!=)\\s*([^;]+);`, 'g'))];
-  if (assignments.length !== 1 || assignments[0]![1] !== '=') return null;
-  let value = '';
-  for (const piece of assignments[0]![2]!.split(/\s*\.\s*(?=(?:[^'"]*['"][^'"]*['"])*[^'"]*$)/)) {
-    const quoted = /^(['"])([^'"\\$]*)\1$/.exec(piece.trim());
-    if (quoted) { value += quoted[2]; continue; }
-    const nested = /^\$\w+$/.test(piece.trim()) ? localString(raw, root, ownerId, piece.trim(), depth + 1) : null;
-    if (nested === null) return null;
-    value += nested;
-  }
-  return value;
+  const assignments = [...body.matchAll(new RegExp(`\\$${name}\\s*(\\.?=)(?!=)\\s*((?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^;"'])+);`, 'gs'))];
+  return assignments.length === 1 && assignments[0]![1] === '=' ? assignments[0]![2]! : null;
 }
 
 /** The string a method returns when its body is a single `return '<literal>';`. */

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
-import { classesOf, lateBoundStrings, localString, loopRowsOf, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
+import { classesOf, lateBoundStrings, localAssignment, localString, loopRowsOf, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
 import { scriptString } from '../../support/src/script-strings.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
@@ -133,6 +133,33 @@ function requestMethods(options: Literal | undefined): string[] | null {
   if (!options) return ['GET'];
   if (options.kind !== 'object' || Object.keys(options.value).some((key) => key.startsWith('...'))) return null;
   return httpMethods(options.value.method);
+}
+
+/** `$wpdb` methods that take a table name; the others take SQL. */
+const TABLE_WRITERS = ['insert', 'replace', 'update', 'delete'];
+
+/**
+ * PHP code that builds SQL or a table name, as one text: strings joined, with
+ * `$wpdb->posts` and local variables filled in. The site's prefix is left out,
+ * so a table has one name however it is written. Anything else, such as a
+ * method call, reads as `?`.
+ */
+function sqlText(code: string, owner: string, root: string, facts: Facts, depth = 0): string {
+  const fill = (_: string, variable: string, property?: string): string => {
+    if (property) return variable !== '$wpdb' ? '?' : /^(?:base_)?prefix$/.test(property) ? '' : property;
+    const value = depth < 4 ? localAssignment(facts.db.db, root, owner, variable) : null;
+    return value === null ? '?' : sqlText(value, owner, root, facts, depth + 1);
+  };
+  // A double-quoted string, a single-quoted one, a variable, a joining dot, or anything else.
+  return code.replace(/"((?:[^"\\]|\\.)*)"?|'((?:[^'\\]|\\.)*)'?|(\$\w+)(?:->(\w+))?|([\s.]+)|[^\s.]/gs, (whole, double, single, variable, property, join) =>
+    double?.replace(/\{?(\$\w+)(?:->(\w+))?\}?/g, fill) ?? single ?? (variable ? fill(whole, variable, property) : join ? '' : '?'));
+}
+
+/** The tables a statement names: the ones it changes are written, any other is read. */
+function sqlTables(sql: string): { name: string; edge: string }[] {
+  const deletes = /^delete$/i.test(/\b(?:SELECT|INSERT|REPLACE|UPDATE|DELETE)\b/i.exec(sql)?.[0] ?? '');
+  const tables = [...sql.matchAll(/(?:\b(FROM|JOIN|INTO|TRUNCATE|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)|^\s*UPDATE(?:\s+(?:LOW_PRIORITY|IGNORE))*)\s+`?(?!(?:IF|TABLE|LOW_PRIORITY|IGNORE)\b)(\w+)`?(?![\w.?])/gi)];
+  return tables.map(([, before = '', name], index) => ({ name: name!, edge: /^(?:FROM|JOIN)$/i.test(before) && !(index === 0 && deletes) ? 'reads' : 'writes' }));
 }
 
 /** A route with regex groups (`/acme/v1/items/(?P<id>\d+)`), each group one path segment. */
@@ -278,7 +305,7 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
+  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...TABLE_WRITERS,'get_results','get_row','get_var','get_col','query','prepare','dbDelta'];
   const routes: {path:string;callback:string;pattern:boolean;confidence:number;methods:string[]|null}[] = [];
   const requests: {path:string;owner:string;methods:string[]|null}[] = [];
   for (const call of facts.calls(names).flatMap((found) => found.name === 'register_rest_route' ? routeCalls(found, root, facts) : [found])) {
@@ -315,13 +342,17 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     }
     if (call.name === 'add_command' && isWpCli(call.receiver) && !literal(call.args[0])) listedCommands(call, facts, root);
     if (ADMIN_PAGES[call.name] && call.receiver === null) adminPage(call, ADMIN_PAGES[call.name]!, facts, root);
-    if (call.receiver === '$wpdb') {
-      const argument = call.args[0];
-      const value = String(argument?.value ?? '');
-      const prefix = value.match(/\$wpdb->(?:prefix|base_prefix)\s*\.\s*['"]([a-z0-9_]+)['"]/i);
-      const sql = argument?.kind === 'string' ? value.match(/\b(?:FROM|INTO|UPDATE|TABLE)\s+[`]?([a-zA-Z0-9_]+)[`]?/i) : null;
-      const name = prefix?.[1] ?? sql?.[1];
-      if(name && !['capabilities','user_level','user_roles','user-settings','user-settings-time','persisted_preferences'].includes(name)) facts.edge(call.owner,facts.entity('table',name,null,{prefix:!!prefix}),['insert','update','delete','query'].includes(call.name)?'writes':'reads',prefix?0.8:1,site);
+    if (call.receiver === '$wpdb' || (call.name === 'dbDelta' && call.receiver === null)) {
+      const read = (arg: Literal | undefined) => literal(arg) ?? sqlText(String(arg?.raw ?? arg?.value ?? ''), call.owner, root, facts);
+      let text = read(call.args[0]);
+      if (call.name === 'prepare') {
+        // Each placeholder takes the next argument, and `%i` is the one for a table name.
+        let next = 1;
+        text = text.replace(/%[%dsfFi]/g, (mark) => mark === '%%' ? mark : mark === '%i' ? read(call.args[next++]) : (next++, mark));
+      }
+      for (const { name, edge } of TABLE_WRITERS.includes(call.name) ? [{ name: text, edge: 'writes' }] : sqlTables(text)) {
+        if (/^\w+$/.test(name)) facts.edge(call.owner, facts.entity('table', name.replace(/^wp_/, '')), edge, 0.9, site);
+      }
     }
     if (call.name.startsWith('wp_remote_')) {
       const headers=call.args[1]?.properties?.headers?.properties;
