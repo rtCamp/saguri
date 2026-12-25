@@ -100,6 +100,19 @@ function routeOptions(arg: Literal | undefined): Literal[] {
   return Array.isArray(items) ? items.filter((item) => item?.kind === 'array') : arg ? [arg] : [];
 }
 
+const REST_METHODS: Record<string, string[]> = {
+  READABLE:['GET'], CREATABLE:['POST'], EDITABLE:['POST','PUT','PATCH'], DELETABLE:['DELETE'], ALLMETHODS:['GET','POST','PUT','PATCH','DELETE'],
+};
+/** The HTTP methods a route option set or a request names: GET when it names none, null when they cannot be read. */
+function httpMethods(arg: Literal | undefined): string[] | null {
+  if (!arg) return ['GET'];
+  if (arg.kind === 'array' && Array.isArray(arg.value)) {
+    const each = arg.value.map(httpMethods);
+    return each.includes(null) ? null : each.flat() as string[];
+  }
+  return literal(arg)?.toUpperCase().split(/[\s,]+/) ?? REST_METHODS[/\bWP_REST_Server::(\w+)$/.exec(String(arg.value))?.[1] ?? ''] ?? null;
+}
+
 /** A route with regex groups (`/acme/v1/items/(?P<id>\d+)`), each group one path segment. */
 function routeGroups(path: string): RegExp | null {
   if (!path.includes('(')) return null;
@@ -244,8 +257,8 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
   const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
-  const routes: {path:string;callback:string;pattern:boolean;confidence:number}[] = [];
-  const requests: {path:string;owner:string}[] = [];
+  const routes: {path:string;callback:string;pattern:boolean;confidence:number;methods:string[]|null}[] = [];
+  const requests: {path:string;owner:string;methods:string[]|null}[] = [];
   for (const call of facts.calls(names)) {
     const site = { path:call.path, line:call.line };
     // `$wp_customize->add_setting( 'name', [ 'type' => 'theme_mod', 'sanitize_callback' => ... ] )`:
@@ -306,23 +319,25 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
         const pattern=namespace.pattern||route.pattern;
         const confidence=Math.min(namespace.confidence,route.confidence)*(pattern?0.7:1);
         const options=routeOptions(call.args[2]);
-        const callbacks:CallbackTarget[]=[], permissions:CallbackTarget[]=[];
+        const callbacks:(CallbackTarget&{methods:string[]|null})[]=[], permissions:CallbackTarget[]=[];
         const methods=new Set<string>();
         for(const option of options){
-          const callback=callbackFromObject(option,'callback',call,facts); if(callback)callbacks.push(callback);
+          const answers=httpMethods(option.properties?.methods); for(const name of answers??[])methods.add(name);
+          const callback=callbackFromObject(option,'callback',call,facts); if(callback)callbacks.push({...callback,methods:answers});
           const permission=callbackFromObject(option,'permission_callback',call,facts); if(permission)permissions.push(permission);
-          const method=literal(option.properties?.methods); if(method)for(const name of method.split(/[\s,]+/))if(name)methods.add(name.toUpperCase());
         }
         const entity=facts.entity('rest_route',path,callbacks[0]?.id??null,{...site, ...objectArg(call.args[2]), namespace:namespace.text, route:route.text, ...(pattern?{pattern:true}:{}), ...(methods.size?{methods:[...methods].sort()}:{})});
         facts.edge(call.owner,entity,'registers',confidence,site);
-        for(const callback of callbacks){facts.edge(entity,callback.id,'dispatches',callback.confidence*confidence);facts.entry(callback.id,'rest_route');routes.push({path,callback:callback.id,pattern,confidence:Math.min(namespace.confidence,route.confidence)});}
+        for(const callback of callbacks){facts.edge(entity,callback.id,'dispatches',callback.confidence*confidence);facts.entry(callback.id,'rest_route');routes.push({path,callback:callback.id,pattern,confidence:Math.min(namespace.confidence,route.confidence),methods:callback.methods});}
         for(const permission of permissions){facts.edge(entity,permission.id,'dispatches',permission.confidence*confidence,{role:'permission_callback'});facts.entry(permission.id,'rest_route');}
       } else facts.notes.push(`${call.path}:${call.line} register_rest_route: route is not statically known`);
     }
     if(call.name==='apiFetch') {
       // A template literal path (`/acme/v1/items/${ id }`) is a request with a wildcard part.
-      const path=objectArg(call.args[0]).path;
-      if(typeof path==='string')requests.push({path:path.startsWith('`')?path.slice(1,-1).replace(/\$\{[^}]*\}/g,'*'):path,owner:call.owner});
+      const options=call.args[0], path=objectArg(options).path;
+      const written:Record<string,Literal>=options?.kind==='object'?options.value:{};
+      const methods=Object.keys(written).some((key)=>key.startsWith('...'))?null:httpMethods(written.method);
+      if(typeof path==='string')requests.push({path:path.startsWith('`')?path.slice(1,-1).replace(/\$\{[^}]*\}/g,'*'):path,owner:call.owner,methods});
     }
     if(call.name==='add_shortcode'){
       const target=resolveTarget(call.args[1],call,facts);
@@ -346,6 +361,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     }
   }
   for(const request of requests)for(const route of routes){
+    if(request.methods&&route.methods&&!request.methods.some((method)=>route.methods!.includes(method)))continue;
     const path=request.path.split('?')[0]!;
     const wildcard=path.includes('*');
     // A wildcard part of the request stands for one path segment; a route's

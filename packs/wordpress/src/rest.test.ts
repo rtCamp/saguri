@@ -73,6 +73,32 @@ export function loadItems() { return apiFetch( { path: '/acme/v1/items' } ); }`,
     } finally { db.close(); }
   });
 
+  test('a request reaches the callback of its own HTTP method, and every callback when its method is unknown', async () => {
+    const { db } = await build({
+      'tasks.php': `<?php
+function all_tasks() {}
+function add_task() {}
+function edit_task() {}
+register_rest_route( 'acme/v1', '/tasks', array(
+  array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'all_tasks' ),
+  array( 'methods' => 'POST', 'callback' => 'add_task' ),
+  array( 'methods' => array( 'PUT', 'PATCH' ), 'callback' => 'edit_task' ),
+) );`,
+      'tasks.js': `import apiFetch from '@wordpress/api-fetch';
+export function list() { return apiFetch( { path: '/acme/v1/tasks' } ); }
+export function add( data ) { return apiFetch( { path: '/acme/v1/tasks', method: 'POST', data } ); }
+export function edit( data ) { return apiFetch( { path: '/acme/v1/tasks', method: 'PUT', data } ); }
+export function send( method ) { return apiFetch( { path: '/acme/v1/tasks', method } ); }
+export function pass( options ) { return apiFetch( { path: '/acme/v1/tasks', ...options } ); }`,
+    });
+    try {
+      const links = db.db.prepare(`SELECT a.name || ' > ' || b.name AS link FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
+        WHERE e.type = 'wordpress:calls_route' ORDER BY link`).all() as { link: string }[];
+      expect(links.map((row) => row.link)).toEqual(['add > add_task', 'edit > edit_task', 'list > all_tasks',
+        'pass > add_task', 'pass > all_tasks', 'pass > edit_task', 'send > add_task', 'send > all_tasks', 'send > edit_task']);
+    } finally { db.close(); }
+  });
+
   test('one literal route is one entity', async () => {
     const { db } = await build({
       'r.php': `<?php function reg() { register_rest_route( 'acme/v1', '/items', [ 'callback' => 'acme_items' ] ); }
