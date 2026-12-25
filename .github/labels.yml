@@ -77,7 +77,7 @@
 # --- This repository: scope ----------------------------------------------------
 - name: "Scope: WordPress"
   color: "0075CA"
-  description: "Hooks, REST, AJAX, database, blocks and WooCommerce"
+  description: "Hooks, REST, AJAX, database and blocks"
 - name: "Scope: Frappe"
   color: "0075CA"
   description: "Hooks, DocTypes, whitelisted methods, jobs and realtime"

@@ -44,6 +44,7 @@ Keep these rules in mind:
 
 ## Pull requests
 
+- Open pull requests against `dev`. `main` holds the latest release.
 - Keep each pull request to one change, and fill in the template.
 - Titles follow [Conventional Commits](https://www.conventionalcommits.org/), for example `fix(resolve): keep static calls on the declared class`. A check enforces this.
 - A maintainer reviews every pull request before it merges.
