@@ -166,16 +166,25 @@ export function thisCallbackUnder(raw: { prepare(sql: string): any }, root: stri
  */
 export function loopKeysOf(raw: { prepare(sql: string): any }, root: string, ownerId: string, arg: Literal | undefined, folder: ConstantFolder): string[] {
   if (arg?.kind !== 'expr' || typeof arg.value !== 'string' || !/^\$\w+$/.test(arg.value)) return [];
-  const owner = raw.prepare('SELECT s.qname, s.name, s.inline_source source, s.line_start, s.line_end, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?').get(ownerId) as { qname: string; name: string; source: string | null; line_start: number; line_end: number; path: string } | undefined;
-  if (!owner || !owner.qname.endsWith(`::${owner.name}`)) return [];
-  let source = owner.source;
-  if (!source) { try { source = readFileSync(join(root, owner.path), 'utf8').split('\n').slice(owner.line_start - 1, owner.line_end).join('\n'); } catch { return []; } }
-  const variable = arg.value.replace('$', '\\$');
-  const loop = new RegExp(`foreach\\s*\\(\\s*(?:\\$this->|self::|static::)([A-Za-z_]\\w*)\\(\\s*\\)\\s+as\\s+${variable}\\s*=>`).exec(source);
-  if (!loop) return [];
-  const method = nearestMethod(raw, owner.qname.slice(0, -owner.name.length - 2), loop[1]!);
-  const meta = method ? raw.prepare('SELECT meta FROM symbols WHERE id = ?').get(method) as { meta: string } | undefined : undefined;
-  const keys = (meta ? JSON.parse(meta.meta).returnsKeys : undefined) as Literal[] | undefined;
+  const keys = loopedMethod(raw, root, ownerId, `\\${arg.value}\\s*=>`)?.returnsKeys as Literal[] | undefined;
   if (!Array.isArray(keys)) return [];
   return folder.fold(keys).flatMap((key) => key?.kind === 'string' && typeof key.value === 'string' ? [key.value] : []);
+}
+
+/** `foreach ( $this->routes() as $route )`: the rows `$route` takes, from the list the method returns. */
+export function loopRowsOf(raw: { prepare(sql: string): any }, root: string, ownerId: string, variable: string): Literal[] {
+  return loopedMethod(raw, root, ownerId, `\\${variable}\\s*\\)`)?.returnsRows ?? [];
+}
+
+/** What the index recorded on the method a `foreach` in `ownerId` loops over, when the loop binds `binding`. */
+function loopedMethod(raw: { prepare(sql: string): any }, root: string, ownerId: string, binding: string): Record<string, any> | null {
+  const owner = raw.prepare('SELECT s.qname, s.name, s.inline_source source, s.line_start, s.line_end, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?').get(ownerId) as { qname: string; name: string; source: string | null; line_start: number; line_end: number; path: string } | undefined;
+  if (!owner || !owner.qname.endsWith(`::${owner.name}`)) return null;
+  let source = owner.source;
+  if (!source) { try { source = readFileSync(join(root, owner.path), 'utf8').split('\n').slice(owner.line_start - 1, owner.line_end).join('\n'); } catch { return null; } }
+  const loop = new RegExp(`foreach\\s*\\(\\s*(?:\\$this->|self::|static::)([A-Za-z_]\\w*)\\(\\s*\\)\\s+as\\s+${binding}`).exec(source);
+  if (!loop) return null;
+  const method = nearestMethod(raw, owner.qname.slice(0, -owner.name.length - 2), loop[1]!);
+  const meta = method ? raw.prepare('SELECT meta FROM symbols WHERE id = ?').get(method) as { meta: string } | undefined : undefined;
+  return meta ? JSON.parse(meta.meta) : null;
 }
