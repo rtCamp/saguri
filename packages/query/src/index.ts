@@ -770,7 +770,9 @@ export interface EntityWiring extends EntityHit {
  * joins to them: what registers, renders, binds or handles each one.
  */
 export function namedEntityWiring(db: GraphDb, query: string, limit = 4): EntityWiring[] {
-  const tokens = [...new Set(query.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}@_]+|[^\p{L}\p{N}_]+$/gu, '')).filter((w) => w.length >= 5 && /[-/]/.test(w)))];
+  // Drop surrounding punctuation, keeping a leading `@`.
+  const trim = (word: string) => word.replace(/^[^\p{L}\p{N}@_]+/u, '').match(/^.*[\p{L}\p{N}_]/u)?.[0] ?? '';
+  const tokens = [...new Set(query.split(/\s+/).map(trim).filter((w) => w.length >= 5 && /[-/]/.test(w)))];
   if (!tokens.length) return [];
   const find = db.db.prepare(`SELECT id, framework, kind, name, defined_by AS definedBy,
       COALESCE(json_extract(meta,'$.header_path'),json_extract(meta,'$.path')) AS path, json_extract(meta,'$.line') AS line
