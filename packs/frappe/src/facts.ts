@@ -2,21 +2,22 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
+import { scriptString } from '../../support/src/script-strings.ts';
 import { DottedPathResolver } from './hooks.ts';
 
 export function runFrappeFacts(db: GraphDb, root: string) {
   const facts = new Facts(db,'frappe'); const resolver=new DottedPathResolver(db);
-  const calls = facts.calls(['enqueue','enqueue_doc','useCall','createResource','createListResource','call','xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
+  const calls = facts.calls(['enqueue','enqueue_doc',...REQUESTS,'xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
   const documents=new Map<string,string>();
   const eventTargets=db.db.prepare("SELECT id,name FROM entities WHERE framework='frappe' AND kind='doc_event' ORDER BY name").all() as {id:string;name:string}[];
   for(const call of calls) {
     const receiver=call.receiver ?? '';
     if(['call','xcall'].includes(call.name) && ['frappe','frm'].includes(receiver)) {
-      let method=literal(call.args[0]);
-      const properties=call.args[0]?.value;
-      if(call.args[0]?.kind==='object')method=literal(properties?.method);
-      if(!method && typeof properties==='string')method=properties.match(/\bmethod\s*:\s*['"]([^'"]+)['"]/)?.[1]??null;
-      if(method){const target=resolver.resolve(method);if(target && target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line});else facts.notes.push(`${call.path}:${call.line}: ${method} unresolved`);}
+      const arg=argument(call,0,'method');
+      for(const method of methodNames(db,arg?.kind==='object'?arg.value.method:arg,call.scope)) {
+        const target=replacement(db,method)??resolver.resolve(method);
+        if(target && target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line});else facts.notes.push(`${call.path}:${call.line}: ${method} unresolved`);
+      }
     }
     // frappe.enqueue( 'app.module.fn' | fn, ... ): the job runs that function later.
     if(receiver==='frappe' && call.name==='enqueue') {
@@ -28,15 +29,14 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       const target=db.db.prepare("SELECT m.id FROM entities en JOIN symbols c ON c.id=en.defined_by JOIN symbols m ON m.file_id=c.file_id AND m.qname=c.qname||'.'||? WHERE en.framework='frappe' AND en.kind='doctype' AND en.name=?").get(literal(argument(call,2,'method')),literal(argument(call,0,'doctype'))) as {id:string}|undefined;
       if(target)facts.edge(call.owner,target.id,'calls_method',0.9,{path:call.path,line:call.line,enqueued:true});
     }
-    // frappe-ui on the frontend: call( 'app.module.fn' | CONSTANT, ... ) and
-    // useCall / createResource / createListResource( { url } ).
-    if(FRONTEND.test(call.path) && receiver==='' && (call.name==='call' || RESOURCES.includes(call.name))) {
+    // frappe-ui and frappe-react-sdk on the frontend: call( 'app.module.fn' ),
+    // useFrappeGetCall( `${API}.fn` ) and useCall / createResource( { url } ).
+    if(FRONTEND.test(call.path) && receiver==='' && REQUESTS.includes(call.name)) {
       const arg=call.args[0];
-      const written=call.name==='call'
-        ? literal(arg) ?? (arg?.kind==='expr'&&/^[A-Za-z_$][\w$]*$/.test(String(arg.value))?constantString(root,call.path,String(arg.value)):null)
-        : (()=>{const url=(arg?.kind==='object'?(arg.value as Record<string,Literal>)?.url:undefined);return literal(url) ?? (url?.kind==='expr'&&/^[A-Za-z_$][\w$]*$/.test(String(url.value))?constantString(root,call.path,String(url.value)):null);})();
-      const target=written?serverMethod(written,resolver,db):null;
-      if(target&&target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line});
+      for(const written of methodNames(db,arg?.kind==='object'?arg.value.url:arg,call.scope)) {
+        const target=replacement(db,written)??serverMethod(written,resolver,db);
+        if(target&&target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line});
+      }
     }
     if(receiver === 'frappe.qb' && call.name === 'DocType') {
       const doctype = literal(call.args[0]);
@@ -70,7 +70,18 @@ export function runFrappeFacts(db: GraphDb, root: string) {
 }
 
 const FRONTEND = /\.(?:js|jsx|ts|tsx|vue)$/;
-const RESOURCES = ['useCall', 'createResource', 'createListResource'];
+const REQUESTS = ['call', 'useCall', 'createResource', 'createListResource', 'useFrappeGetCall', 'useFrappePostCall', 'useFrappePutCall', 'useFrappeDeleteCall'];
+
+/** The method names a frontend argument can hold: one, or both sides of `open ? 'app.close' : 'app.reopen'`. */
+function methodNames(db: GraphDb, arg: Literal | undefined, scope: number): string[] {
+  const branches = arg?.kind === 'expr' ? /\?\s*([^?:]+?)\s*:\s*([^?:]+?)\s*$/.exec(String(arg.value))?.slice(1) : undefined;
+  return (branches?.map((value) => ({ kind: 'expr', value })) ?? [arg]).flatMap((value) => scriptString(db, value, scope) ?? []).filter((name) => !name.includes('*'));
+}
+
+/** What `override_whitelisted_methods` runs in place of a method. */
+function replacement(db: GraphDb, name: string): { id: string; confidence: number } | undefined {
+  return db.db.prepare("SELECT e.dst AS id, e.confidence FROM entities en JOIN edges e ON e.src = en.id AND e.type = 'frappe:dispatches' WHERE en.kind = 'method_override' AND en.name = ?").get(name) as { id: string; confidence: number } | undefined;
+}
 
 /**
  * The server method a frontend request names: `app.module.fn`, or a URL
@@ -127,12 +138,4 @@ function moduleString(root: string, path: string, name: string): string | null {
   let source: string;
   try { source = readFileSync(join(root, path), 'utf8'); } catch { return null; }
   return new RegExp(`^${name}\\s*=\\s*(['"])([^'"]+)\\1`, 'm').exec(source)?.[2] ?? null;
-}
-
-/** A module-level `const NAME = 'value'` string in the same frontend file. */
-function constantString(root: string, path: string, name: string): string | null {
-  let source: string;
-  try { source = readFileSync(join(root, path), 'utf8'); } catch { return null; }
-  const match = new RegExp(`(?:^|\\n)\\s*(?:export\\s+)?(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*(['"\`])([^'"\`$]+)\\1`).exec(source);
-  return match ? match[2]! : null;
 }

@@ -120,7 +120,7 @@ app/doctype/invoice/invoice.json
 | --- | --- |
 | `hooks.py`, read as data | Doc events (including `*`), scheduler events, `override_*` and `extend_doctype_class`. Any other key, such as `after_migrate`, `before_request` or one that only another app reads, links to the functions it names |
 | DocType JSON | DocType and field entities, with Link, Table and Dynamic Link edges |
-| `@frappe.whitelist` methods and `frappe.call` / `frm.call` | A cross-language `calls_method` edge from the client to the Python function |
+| `@frappe.whitelist` methods and `frappe.call`, `frm.call`, frappe-ui and `frappe-react-sdk` calls | A cross-language `calls_method` edge from the client to the Python function |
 | Controllers by convention, client scripts, patches | Linked to their DocType |
 | `frappe.enqueue` and `frappe.enqueue_doc` | A `calls_method` edge to the function or controller method the job runs |
 | Controllers, and saving, submitting or deleting a document | Methods like `validate` and `on_update` handle that DocType's event, next to the `hooks.py` handlers, and the function that saves the document fires it |
