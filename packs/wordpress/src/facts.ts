@@ -6,6 +6,7 @@ import { lateBoundStrings, localString, methodReturnsString, nearestMethod } fro
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 import { callbackFromObject, objectArg, resolveTarget } from './callbacks.ts';
+import { DATABASE_CALLS, linkTables } from './database.ts';
 import { linkRestRequests } from './requests.ts';
 import { Routes } from './routes.ts';
 
@@ -149,7 +150,7 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
+  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...DATABASE_CALLS];
   const routes = new Routes(facts, root);
   for (const call of facts.calls(names)) {
     const site = { path:call.path, line:call.line };
@@ -185,14 +186,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     }
     if (call.name === 'add_command' && isWpCli(call.receiver) && !literal(call.args[0])) listedCommands(call, facts, root);
     if (ADMIN_PAGES[call.name] && call.receiver === null) adminPage(call, ADMIN_PAGES[call.name]!, facts, root);
-    if (call.receiver === '$wpdb') {
-      const argument = call.args[0];
-      const value = String(argument?.value ?? '');
-      const prefix = value.match(/\$wpdb->(?:prefix|base_prefix)\s*\.\s*['"]([a-z0-9_]+)['"]/i);
-      const sql = argument?.kind === 'string' ? value.match(/\b(?:FROM|INTO|UPDATE|TABLE)\s+[`]?([a-zA-Z0-9_]+)[`]?/i) : null;
-      const name = prefix?.[1] ?? sql?.[1];
-      if(name && !['capabilities','user_level','user_roles','user-settings','user-settings-time','persisted_preferences'].includes(name)) facts.edge(call.owner,facts.entity('table',name,null,{prefix:!!prefix}),['insert','update','delete','query'].includes(call.name)?'writes':'reads',prefix?0.8:1,site);
-    }
+    if (DATABASE_CALLS.includes(call.name)) linkTables(call, facts, root);
     if (call.name.startsWith('wp_remote_')) {
       const headers=call.args[1]?.properties?.headers?.properties;
       for(const name of Object.keys(headers??{}))facts.edge(call.owner,facts.entity('header',name),'writes',1,site);

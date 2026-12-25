@@ -59,7 +59,8 @@ The graph also records the accounting API host, the script handle and its depend
 | AJAX requests from JavaScript, by the `action` they send | A `requests` edge from the caller to the `wp_ajax_*`, `admin_post_*` or `wc_ajax_*` hook, and on to its handler |
 | `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks |
 | `WP_CLI::add_command`, `wp_schedule_event` | CLI command and cron event entities; cron listeners become entry points |
-| `get_option`, `update_post_meta`, transients, `$wpdb` tables | `reads` / `writes` edges to option, meta, transient and table entities |
+| `get_option`, `update_post_meta`, transients | `reads` / `writes` edges to option, meta and transient entities |
+| `$wpdb` queries, `prepare()` and `dbDelta()` | `reads` / `writes` edges to the tables the SQL names, without the site's prefix, also when the name comes from `$wpdb->prefix`, a variable, a property or a method |
 | `wp_register_script`, `wp_enqueue_*` | Script and style handles with their dependencies |
 | Post types, taxonomies, capabilities, `theme.json`, template hierarchy | Entities with their defining code |
 | `wp_remote_*` calls, header names | API host and header literals |
