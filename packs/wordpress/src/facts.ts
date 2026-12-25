@@ -17,6 +17,16 @@ const RULES: Record<string, [string, number, string]> = {
   wp_register_script:['script',0,'registers'], wp_enqueue_script:['script',0,'enqueues'], wp_register_style:['style',0,'registers'], wp_enqueue_style:['style',0,'enqueues'],
   add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'],
 };
+/**
+ * Functions given a callback that WordPress runs later: the kind of thing
+ * registered, the argument naming it, and the arguments holding a callback. A
+ * lifecycle hook has no name, so it takes the name of its callback.
+ */
+const CALLBACKS: Record<string, [string, number, number[]]> = {
+  add_settings_section:['settings_section',0,[2]], add_settings_field:['setting',0,[2]], register_setting:['setting',1,[2]],
+  add_meta_box:['meta_box',0,[2]], wp_add_dashboard_widget:['dashboard_widget',0,[2,3]],
+  register_activation_hook:['lifecycle',1,[1]], register_deactivation_hook:['lifecycle',1,[1]], register_uninstall_hook:['lifecycle',1,[1]],
+};
 function objectArg(arg: Literal | undefined): Record<string, unknown> {
   if (arg?.properties) return Object.fromEntries(Object.entries(arg.properties).map(([key,value])=>[key,literal(value) ?? value.value]));
   if (arg?.kind === 'object') return Object.fromEntries(Object.entries(arg.value as Record<string,Literal>).map(([key,value])=>[key,literal(value) ?? value.value]));
@@ -305,7 +315,7 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...TABLE_WRITERS,'get_results','get_row','get_var','get_col','query','prepare','dbDelta'];
+  const names = [...Object.keys(RULES),...Object.keys(CALLBACKS),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...TABLE_WRITERS,'get_results','get_row','get_var','get_col','query','prepare','dbDelta'];
   const routes: {path:string;callback:string;pattern:boolean;confidence:number;methods:string[]|null}[] = [];
   const requests: {path:string;owner:string;methods:string[]|null}[] = [];
   for (const call of facts.calls(names).flatMap((found) => found.name === 'register_rest_route' ? routeCalls(found, root, facts) : [found])) {
@@ -338,6 +348,21 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
           }
         }
         if (kind === 'cli_command' && isWpCli(call.receiver)) { const target=resolveTarget(call.args[1],call,facts); if(target){facts.edge(node,target.id,'dispatches',target.confidence);facts.entry(target.id,'cli_command');classSubcommands(facts,name,target.id,site);} }
+      }
+    }
+    const registered = CALLBACKS[call.name];
+    if (registered && call.receiver === null) {
+      const [kind, nameAt, callbacksAt] = registered;
+      for (const at of callbacksAt) {
+        // `register_setting` takes its callback alone or in an options array.
+        const target = callbackFromObject(call.args[at], 'sanitize_callback', call, facts) ?? resolveTarget(call.args[at], call, facts);
+        if (!target) continue;
+        facts.entry(target.id, kind);
+        const name = literal(call.args[nameAt]) ?? (kind === 'lifecycle' ? (db.db.prepare('SELECT qname FROM symbols WHERE id = ?').get(target.id) as { qname: string }).qname : null);
+        if (!name) continue;
+        const node = facts.entity(kind, name, call.owner, site);
+        facts.edge(call.owner, node, 'registers', 1, site);
+        facts.edge(node, target.id, 'dispatches', target.confidence, site);
       }
     }
     if (call.name === 'add_command' && isWpCli(call.receiver) && !literal(call.args[0])) listedCommands(call, facts, root);
@@ -406,8 +431,9 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       }
     }
     if(call.name==='register_block_type'){
-      const target=callbackFromObject(call.args[1],'render_callback',call,facts);if(target)facts.entry(target.id,'block_render');
-      if(!literal(call.args[0]))for(const name of listedBlockDirectories(call,facts,root))facts.edge(call.owner,facts.entity('block',name),'registers',0.7,site);
+      const target=callbackFromObject(call.args[1],'render_callback',call,facts);const name=literal(call.args[0]);
+      if(target){facts.entry(target.id,'block_render');if(name)facts.edge(facts.entity('block',name,call.owner,site),target.id,'dispatches',target.confidence,{...site,role:'render_callback'});}
+      if(!name)for(const name of listedBlockDirectories(call,facts,root))facts.edge(call.owner,facts.entity('block',name),'registers',0.7,site);
     }
     // WP-Cron and Action Scheduler: each schedules an action hook, by the argument holding its name.
     const scheduled=SCHEDULERS[call.name];
