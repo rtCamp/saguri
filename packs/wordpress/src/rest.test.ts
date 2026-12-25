@@ -436,6 +436,30 @@ class Other { public function handle() {} }`,
   });
 });
 
+test('a jQuery request fires the AJAX hook its action names, when something handles it', async () => {
+  const { db } = await build({
+    'acme.php': `<?php
+add_action( 'wp_ajax_acme_save_note', 'acme_save_note' );
+add_action( 'wp_ajax_nopriv_acme_save_note', 'acme_save_note' );
+add_action( 'admin_post_acme_export', 'acme_export' );
+add_action( "wp_ajax_{$type}", 'acme_any' );
+function acme_save_note() {}
+function acme_export() {}
+function acme_any() {}`,
+    'note.js': `const EXPORT = 'acme_export';
+export function saveNote( text ) { return jQuery.post( ajaxurl, { action: 'acme_save_note', text } ); }
+export function exportNotes() { return $.ajax( { url: exportUrl, data: { action: EXPORT } } ); }
+export function any( type ) { return jQuery.post( ajaxurl, { action: \`\${ type }\` } ); }
+export function unknown() { return jQuery.post( ajaxurl, { action: 'acme_unknown' } ); }
+export function notJQuery( client ) { return client.post( ajaxurl, { action: 'acme_save_note' } ); }`,
+  });
+  try {
+    const fired = db.db.prepare(`SELECT s.name || ' > ' || en.name AS link FROM edges e JOIN symbols s ON s.id = e.src JOIN entities en ON en.id = e.dst
+      WHERE e.type = 'wp:fires' ORDER BY link`).all() as { link: string }[];
+    expect(fired.map((row) => row.link)).toEqual(['exportNotes > admin_post_acme_export', 'saveNote > wp_ajax_acme_save_note', 'saveNote > wp_ajax_nopriv_acme_save_note']);
+  } finally { db.close(); }
+});
+
 describe('shortcodes and blocks', () => {
   test('a [$this, method] shortcode callback is linked', async () => {
     const { db } = await build({
