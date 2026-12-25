@@ -925,7 +925,9 @@ function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
   if (['arrow_function','function_expression','function'].includes(node.type)) return {kind:'closure',line:node.startPosition.row+1};
   if (node.type === 'object' && depth < 8) {
     const value: Record<string, unknown> = {};
-    for (const pair of node.namedChildren) {const key=field(pair,'key'),child=field(pair,'value');if(key&&child)value[key.text.replace(/^['"]|['"]$/g,'')]=argumentLiteral(child,depth+1);}
+    for (const pair of node.namedChildren) {const key=field(pair,'key'),child=field(pair,'value');if(key&&child)value[key.text.replace(/^['"]|['"]$/g,'')]=argumentLiteral(child,depth+1);
+      // `{ method }` and `{ ...options }`: named, but not readable here.
+      else if(pair.type==='shorthand_property_identifier'||pair.type==='spread_element')value[pair.text]={kind:'expr',value:pair.text};}
     return {kind:'object',value};
   }
   if(node.type==='array'&&depth<8)return {kind:'array',value:node.namedChildren.map((child)=>argumentLiteral(child,depth+1))};
