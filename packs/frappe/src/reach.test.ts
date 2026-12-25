@@ -222,6 +222,8 @@ export function useToggle(open: boolean) {
     ? 'fleet.api.close_trip'
     : 'fleet.api.reopen_trip')
 }
+export function useDone() { useSocketEvent('trip_done', (data) => data) }
+export function useAnyEvent(name: string) { useSocketEvent(\`trip_\${name}\`, (data) => data) }
 export function useReplaced() { return useFrappeGetCall('garage.api.get') }
 export function useProps({ API }: { API: string }) { return useFrappeGetCall(\`\${API}.get\`) }
 export const useArrow = API => useFrappeGetCall(\`\${API}.get\`)
@@ -231,6 +233,8 @@ export function useUnknown(method: string) { return useFrappeGetCall(\`fleet.api
 `,
   'fleet/public/js/trip.js': `
 const CLOSE = 'fleet.api.close_trip';
+export function watch() { frappe.realtime.on('trip_done', showDone); }
+function showDone() {}
 export function closeTrip(frm) { return frm.call({ method: CLOSE }); }
 `,
   'fleet/ops/doctype/trip/trip.json': JSON.stringify({ doctype: 'DocType', name: 'Trip', module: 'Ops', fields: [] }),
@@ -285,6 +289,20 @@ def schedule(name):
     frappe.enqueue_doc("Trip", name, "recount")
     frappe.enqueue(name)
 
+def unrelated():
+    job = "fleet.jobs.close"
+    return job
+
+def passed_on(job, garage, close, CLOSE_JOB=None):
+    frappe.enqueue(job)
+    frappe.enqueue(close)
+    frappe.enqueue(CLOSE_JOB)
+    frappe.enqueue(garage)
+    frappe.enqueue()
+
+def finish(name):
+    frappe.publish_realtime(event="trip_done", message={})
+
 def close_routes(name):
     frappe.db.sql("""
         UPDATE \`tabRoute\` r JOIN \`tabStop\` s ON s.parent = r.name SET r.open = 0
@@ -299,17 +317,6 @@ def reset_routes(name):
         -- the log is rebuilt later
         TRUNCATE \`tabTrip Log\`
     """)
-
-def unrelated():
-    job = "fleet.jobs.close"
-    return job
-
-def passed_on(job, garage, close, CLOSE_JOB=None):
-    frappe.enqueue(job)
-    frappe.enqueue(close)
-    frappe.enqueue(CLOSE_JOB)
-    frappe.enqueue(garage)
-    frappe.enqueue()
 
 def store(name):
     trip = frappe.new_doc("Trip")
@@ -348,6 +355,14 @@ describe('Frappe wiring that is not written in place', () => {
     const db = await build(FLEET);
     const calls = (db.db.prepare("SELECT s.name || ' > ' || d.name AS link FROM edges e JOIN symbols d ON d.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.lang <> 'python' AND e.type = 'frappe:calls_method' ORDER BY 1").all() as { link: string }[]).map((r) => r.link);
     expect(calls).toEqual(['closeTrip > close_trip', 'useReplaced > get', 'useToggle > close_trip', 'useToggle > reopen_trip', 'useTrip > get']);
+  });
+
+  test('a realtime event joins its sender to its listeners', async () => {
+    const db = await build(FLEET);
+    expect(db.db.prepare("SELECT name FROM entities WHERE kind = 'realtime_event'").all()).toEqual([{ name: 'trip_done' }]);
+    const event = resolveHook(db, 'trip_done')[0]!;
+    expect(event.firedBy.map((site) => site.qname)).toEqual(['finish']);
+    expect(event.handlers.map((handler) => handler.qname).sort()).toEqual(['showDone', 'useDone']);
   });
 
   test('raw SQL writes the table it changes and reads the others', async () => {

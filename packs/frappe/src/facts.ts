@@ -7,7 +7,7 @@ import { DottedPathResolver } from './hooks.ts';
 
 export function runFrappeFacts(db: GraphDb, root: string) {
   const facts = new Facts(db,'frappe'); const resolver=new DottedPathResolver(db);
-  const calls = facts.calls(['enqueue','enqueue_doc',...REQUESTS,'xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','sql','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
+  const calls = facts.calls(['enqueue','enqueue_doc',...REQUESTS,'xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','sql','publish_realtime','useSocketEvent','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
   const documents=new Map<string,string>();
   const eventTargets=db.db.prepare("SELECT id,name FROM entities WHERE framework='frappe' AND kind='doc_event' ORDER BY name").all() as {id:string;name:string}[];
   for(const call of calls) {
@@ -61,6 +61,15 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       const verb=/\b(?:select|insert|replace|update|delete|truncate)\b/i.exec(sql.replace(/--.*/g,''))?.[0];
       const changes=verb&&!/select/i.test(verb);
       for(const [index,table] of [...new Set([...sql.matchAll(/`tab([^`{}%]+)`/g)].map((match)=>match[1]!))].entries())facts.edge(call.owner,facts.entity('doctype',table),changes&&index===0?'writes':'reads',1,{path:call.path,line:call.line});
+    }
+    if(receiver==='frappe' && call.name==='publish_realtime') {
+      const event=literal(argument(call,0,'event'));
+      if(event)facts.edge(call.owner,facts.entity('realtime_event',event),'fires',1,{path:call.path,line:call.line});
+    }
+    // frappe.realtime.on( 'import_done', showResult ), or React's useSocketEvent: a listener that cannot be named is its caller.
+    if((receiver==='frappe.realtime' && call.name==='on') || call.name==='useSocketEvent') {
+      const event=scriptString(db,call.args[0],call.scope);
+      if(event&&!event.includes('*'))facts.edge(facts.entity('realtime_event',event),facts.callback(call.args[1],call)??call.owner,'dispatches',0.9,{path:call.path,line:call.line});
     }
     const doctype=documents.get(`${call.path}:${call.owner}:${receiver}`);
     const events=({save:['before_validate','validate','before_save','on_update'],insert:['before_insert','before_validate','validate','before_save','after_insert','on_update'],submit:['before_validate','validate','before_submit','on_update','on_submit'],cancel:['before_cancel','on_cancel'],delete:['on_trash','after_delete']} as Record<string,string[]>)[call.name];
