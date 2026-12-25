@@ -157,3 +157,57 @@ describe('Frappe reach through dotted paths, hooks.py keys and the frontend', ()
     expect(callees.items.map((c) => c.qname)).toContain('publish_draft');
   });
 });
+
+const FLEET = {
+  'fleet/hooks.py': `
+app_name = "fleet"
+required_apps = ["garage"]
+after_migrate = ["fleet.setup.sync_roles", "fleet.setup.sync_fields"]
+before_request = "fleet.setup.check_request"
+trip_summary_formatter = {"Trip": "fleet.setup.describe_trip"}
+other_app_setting = {"handler": "elsewhere.api.get"}
+`,
+  'api.py': `
+def get():
+    pass
+`,
+  'fleet/setup.py': `
+import frappe
+
+def sync_roles():
+    pass
+
+def sync_fields():
+    pass
+
+def check_request():
+    pass
+
+def describe_trip(trip):
+    pass
+
+def garage():
+    pass
+`,
+};
+
+test('an app at the root of the repository keeps to its own paths', async () => {
+  const db = await build({ 'hooks.py': 'app_name = "acme"\nown_hook = "acme.api.run"\nother_hook = "elsewhere.api.get"\n', 'api.py': 'def run():\n    pass\n\ndef get():\n    pass\n' });
+  expect(resolveHook(db, 'own_hook')[0]!.handlers.map((h) => h.qname)).toEqual(['run']);
+  expect(resolveHook(db, 'other_hook')).toEqual([]);
+});
+
+describe('Frappe wiring that is not written in place', () => {
+  const handlers = (db: GraphDb, name: string) => resolveHook(db, name).flatMap((h) => h.handlers.map((x) => x.qname)).sort();
+
+  test('hooks written as lists, as strings, or for another app to read', async () => {
+    const db = await build(FLEET);
+    expect(handlers(db, 'after_migrate')).toEqual(['sync_fields', 'sync_roles']);
+    expect(handlers(db, 'before_request')).toEqual(['check_request']);
+    expect(handlers(db, 'trip_summary_formatter')).toEqual(['describe_trip']);
+    // A path into another app is not whichever local function shares its last name.
+    expect(resolveHook(db, 'other_app_setting')).toEqual([]);
+    // An app name is not a handler, even when a function has that name.
+    expect(handlers(db, 'required_apps')).toEqual([]);
+  });
+});
