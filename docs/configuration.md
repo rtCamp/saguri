@@ -134,13 +134,16 @@ Update a checkout install with `git pull --ff-only` and `sh scripts/install.sh`.
 
 ### Update from 1.0.0
 
-Existing indexes keep working. The next `sgr index` adds the `.gitignore` inside `.saguri/` and removes the absolute paths 1.0.0 stored in the index. A `.saguri/` line you added to `.gitignore` is no longer needed after that.
+Existing indexes and installs keep working. The next `sgr index` adds the `.gitignore` inside `.saguri/` and removes the absolute paths 1.0.0 stored in the index; the next `sgr install` does the same for the install record. After that:
+
+- `.saguri/` and `*.saguri.bak` lines you added to `.gitignore` are no longer needed.
+- `install` no longer writes `*.saguri.bak` backups. Nothing reads the ones 1.0.0 left, so you can delete them.
 
 For a reproducible install, pin a version (`npm install -g @rtcamp/saguri@<version>`), or check out a reviewed commit or release tag before running the installer. `sgr version` reports the version, and each index records the build's commit as `saguri_ref`. Older builds refuse a database with a newer schema, so check compatibility before rolling back.
 
 ## Storage
 
-The index, its status snapshot and the index lock live in the project's `.saguri/` directory. The directory has its own `.gitignore`, so git never sees it, and the index records paths relative to the project. Set `SAGURI_CACHE_DIR` to share a sanitized parse cache between indexes.
+The index, its status snapshot and the index lock live in the project's `.saguri/` directory. The directory has its own `.gitignore`, so git never sees it, and the state files record paths relative to the project. Set `SAGURI_CACHE_DIR` to share a sanitized parse cache between indexes.
 
 Indexing redacts detected secrets, but the graph is still derived from your source: handle it with the same care.
 

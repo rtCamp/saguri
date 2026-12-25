@@ -206,7 +206,7 @@ State lives in `<project>/.saguri/`:
 - Agent-install state and local usage files.
 - `.gitignore`: hides the whole directory from git. `stateDirectory` in `packages/core` writes it whenever it creates the directory.
 
-The index and `status.json` store no absolute paths: they are relative to the project root, and readers fill the root in from the path they were given. Indexes written by 1.0.0 hold absolute ones. They still open, and the next `index` rewrites them.
+State files store no absolute paths: `status.json` and `install.json` are relative to the project root, and readers fill the root in from the path they were given. Indexes and installs written by 1.0.0 hold absolute ones. They still open and uninstall, and the next `index` or `install` rewrites them.
 
 `status.json.snapshot_identity` records the indexed input digest, ownership signature, schema, pipeline and extraction stamps, the Saguri build ref and version, and the index time. Git HEAD and cleanliness are observed before and after ingestion, and files and the discovered input set are checked before the snapshot is marked verified. `source_sha_verified` also requires indexed source bytes to match the committed Git blobs. Dirty worktrees and a caller-provided `sourceSha` are recorded as unverified attribution.
 
