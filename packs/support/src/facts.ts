@@ -1,7 +1,7 @@
 import { entityId, type GraphDb } from '@saguri/core';
 import { scanSecrets } from '../../../packages/indexer/src/secrets.ts';
 
-export interface Literal { kind: string; value?: any; line?: number; properties?: Record<string, Literal>; target?: string; raw?: string; late?: boolean; parent?: boolean; fallback?: string; trait?: boolean; constant?: string; confidence?: number; concat?: Literal[]; }
+export interface Literal { kind: string; value?: any; line?: number; properties?: Record<string, Literal>; target?: string; raw?: string; prefix?: string; late?: boolean; parent?: boolean; fallback?: string; trait?: boolean; constant?: string; confidence?: number; concat?: Literal[]; }
 export interface Call { id: number; name: string; receiver: string | null; args: Literal[]; path: string; line: number; off: number; owner: string; meta: Record<string, any>; }
 export class Facts {
   readonly db: GraphDb;
@@ -42,6 +42,11 @@ export class Facts {
     ), nearest AS (SELECT o.scope_id, sc.symbol_id, MIN(o.depth) depth FROM owners o JOIN scopes sc ON sc.id=o.cur WHERE sc.symbol_id IS NOT NULL GROUP BY o.scope_id)
     SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,r.off,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names, ...names) as any[];
     return rows.map((row) => { const meta = JSON.parse(row.meta); return { ...row, meta, args: this.constants.fold(meta.args ?? []) }; });
+  }
+  /** The smallest function around a line, or the file itself, for a fact read from source text. */
+  ownerAt(path: string, line: number): string | null {
+    return (this.db.db.prepare(`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.path = ? AND (s.qname = f.path OR (s.kind IN ('function','method') AND s.line_start <= ? AND s.line_end >= ?))
+      ORDER BY s.qname = f.path, s.line_end - s.line_start, s.id LIMIT 1`).get(path, line, line) as { id: string } | undefined)?.id ?? null;
   }
   /** Files a pack reads for facts; test fixtures (a block.json under tests/) are not the product's. */
   files(pattern: string): {path:string}[] { return this.db.db.prepare("SELECT path FROM files WHERE path GLOB ? AND provenance<>'test' ORDER BY path").all(pattern) as {path:string}[]; }

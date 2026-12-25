@@ -6,7 +6,7 @@ import { lateBoundStrings, localString, methodReturnsString, nearestMethod } fro
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 import { callbackFromObject, objectArg, resolveTarget } from './callbacks.ts';
-import { linkRestRequests, requestAt, type Request } from './requests.ts';
+import { linkRestRequests } from './requests.ts';
 import { Routes } from './routes.ts';
 
 const RULES: Record<string, [string, number, string]> = {
@@ -149,9 +149,8 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
+  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
   const routes = new Routes(facts, root);
-  const requests: Request[] = [];
   for (const call of facts.calls(names)) {
     const site = { path:call.path, line:call.line };
     // `$wp_customize->add_setting( 'name', [ 'type' => 'theme_mod', 'sanitize_callback' => ... ] )`:
@@ -201,7 +200,6 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     }
     if (call.name === 'header') { const value=literal(call.args[0]); if(value) facts.edge(call.owner,facts.entity('header',value.split(':')[0]!),'writes',1,site); }
     if (call.name === 'register_rest_route') routes.add(call);
-    if (call.name === 'apiFetch') { const request = requestAt(call, root); if (request) requests.push(request); }
     if(call.name==='add_shortcode'){
       const target=resolveTarget(call.args[1],call,facts);
       if(target){
@@ -223,7 +221,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       const name=literal(call.args[scheduled]);if(name){const hook=facts.entity('action',name);facts.edge(call.owner,hook,'schedules',1,site);}
     }
   }
-  linkRestRequests(facts,requests,routes.all);
+  linkRestRequests(facts,root,routes.all);
   db.db.run("DELETE FROM aliases WHERE kind='wordpress:build'");
   runFrontendFacts(facts,root);
   for(const file of facts.files('*block.json')) {

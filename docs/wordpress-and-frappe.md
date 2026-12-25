@@ -55,7 +55,7 @@ The graph also records the accounting API host, the script handle and its depend
 | --- | --- |
 | `add_action`, `add_filter`, `remove_*` with priority and every callback form | Hook `listens` / `removes` edges |
 | `do_action`, `apply_filters` and their variants, including docblocks above them | Hook `fires` edges; pattern names like `save_post_{$type}` match at reduced confidence |
-| `register_rest_route` (callbacks and permission callbacks), also when the routes are rows of a list, and `apiFetch` paths | A REST route entity, and a cross-language `calls_route` edge from the JavaScript caller to the PHP callback for the same path and HTTP method |
+| `register_rest_route` (callbacks and permission callbacks), also when the routes are rows of a list, and requests from `apiFetch`, `fetch`, jQuery, axios and RTK Query | A REST route entity, and a cross-language `calls_route` edge from the JavaScript caller to the PHP callback for the same path and HTTP method |
 | `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks |
 | `WP_CLI::add_command`, `wp_schedule_event` | CLI command and cron event entities; cron listeners become entry points |
 | `get_option`, `update_post_meta`, transients, `$wpdb` tables | `reads` / `writes` edges to option, meta, transient and table entities |
@@ -64,7 +64,9 @@ The graph also records the accounting API host, the script handle and its depend
 | `wp_remote_*` calls, header names | API host and header literals |
 | Plugin and theme headers | An inventory of installed units, with name, version, author and ownership |
 
-**Names written as constants are resolved.** A hook, option, meta, cron, route or handle name written as `self::HOOK`, `static::HOOK`, `Foo::HOOK`, a namespaced `const` or a `define()` is folded to its string value, resolving names the way PHP does. So is `$this->name` when the class declares a string default and never reassigns it, and a concatenation whose every piece folds. A REST namespace or path with pieces that can't be read is kept as a `*` pattern route that still matches `apiFetch` calls at reduced confidence.
+**Names written as constants are resolved.** A hook, option, meta, cron, route or handle name written as `self::HOOK`, `static::HOOK`, `Foo::HOOK`, a namespaced `const` or a `define()` is folded to its string value, resolving names the way PHP does. So is `$this->name` when the class declares a string default and never reassigns it, and a concatenation whose every piece folds. A REST namespace or path with pieces that can't be read is kept as a `*` pattern route that still matches requests at reduced confidence.
+
+**Request paths can be built first.** A path in a variable, a template, an imported constant or an RTK Query `baseUrl` is followed to the request that uses it. When part of it is unknown, such as an ID, the edge has lower confidence than an exact path.
 
 **WordPress core stays out of the index.** Hooks fired by core come from a bundled catalog generated from [wp-hooks](https://github.com/johnbillion/wp-hooks), and core functions and classes from a names-only catalog generated from `php-stubs/wordpress-stubs`. A plugin's call to `esc_html()` ends at a labelled platform leaf instead of being guessed. The catalog only applies to code that uses WordPress APIs and doesn't declare core itself.
 

@@ -162,3 +162,70 @@ function acme_register( $routes ) {
     expect(names).toEqual(['/acme/v1/*']);
   });
 });
+
+describe('request paths that are not written in place', () => {
+  const PHP = `<?php
+function acme_list() {}
+function acme_one() {}
+function acme_save() {}
+add_action( 'rest_api_init', function () {
+  register_rest_route( 'acme/v1', '/tasks', array( array( 'methods' => 'GET', 'callback' => 'acme_list' ), array( 'methods' => 'POST', 'callback' => 'acme_save' ) ) );
+  register_rest_route( 'acme/v1', '/tasks/(?P<id>\\d+)', array( 'methods' => 'GET', 'callback' => 'acme_one' ) );
+} );`;
+  const confidence = (db: GraphDb, caller: string) =>
+    (db.db.prepare("SELECT e.confidence FROM edges e JOIN symbols a ON a.id = e.src WHERE e.type = 'wordpress:calls_route' AND a.name = ?").all(caller) as { confidence: number }[]).map((row) => row.confidence);
+
+  test('variables, templates, concatenation and imported constants', async () => {
+    const db = await build({
+      'acme.php': PHP,
+      'src/api.js': `export const BASE = '/acme/v1/tasks';`,
+      'src/app.js': `import apiFetch from '@wordpress/api-fetch';
+import { BASE } from './api.js';
+export function all() { return apiFetch( { path: BASE } ); }
+export function one( id ) { const path = \`\${ BASE }/\${ id }\`; return apiFetch( { path } ); }
+export function added( id ) { return apiFetch( { path: '/acme/v1/tasks/' + id } ); }
+export function save( data ) { return apiFetch( { path: BASE, method: 'POST', data } ); }`,
+    });
+    expect(requested(db)).toEqual(['added > acme_one', 'all > acme_list', 'one > acme_one', 'save > acme_save']);
+    expect(confidence(db, 'all')).toEqual([0.95]);
+    // Matched by a route parameter, so less certain than an exact path.
+    expect(confidence(db, 'one')).toEqual([0.6]);
+  });
+
+  test('fetch, jQuery and axios with a full URL', async () => {
+    const db = await build({
+      'acme.php': PHP,
+      'app.js': `export function load() { return fetch( '/wp-json/acme/v1/tasks?page=2' ); }
+export function store( body ) { return fetch( root + 'acme/v1/tasks', { method: 'POST', body } ); }
+export function query() { return jQuery.get( settings.root + 'acme/v1/tasks' ); }
+export function push( data ) { return axios.post( '/wp-json/acme/v1/tasks', data ); }`,
+    });
+    expect(requested(db)).toEqual(['load > acme_list', 'push > acme_save', 'query > acme_list', 'store > acme_save']);
+  });
+
+  test('RTK Query endpoints under a baseUrl', async () => {
+    const db = await build({
+      'acme.php': PHP,
+      'api.js': `import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react';
+export const api = createApi( {
+  baseQuery: fetchBaseQuery( { baseUrl: '/wp-json/acme/v1/' } ),
+  endpoints: ( builder ) => ( {
+    tasks: builder.query( { query: () => 'tasks' } ),
+    save: builder.mutation( { query: ( body ) => ( { url: 'tasks', method: 'POST', body } ) } ),
+  } ),
+} );`,
+    });
+    const callbacks = [...new Set(requested(db).map((link) => link.split(' > ')[1]))].sort();
+    expect(callbacks).toEqual(['acme_list', 'acme_save']);
+  });
+
+  test('a path that is only compared, commented out or in another namespace is not a request', async () => {
+    const db = await build({
+      'acme.php': PHP,
+      'app.js': `export function check( path ) { return path === '/acme/v1/tasks' || path.includes( 'acme/v1/tasks' ); }
+export function other() { return fetch( '/wp-json/other/v1/tasks' ); }
+export function old() { /* fetch( '/wp-json/acme/v1/tasks' ) */ }`,
+    });
+    expect(requested(db)).toEqual([]);
+  });
+});
