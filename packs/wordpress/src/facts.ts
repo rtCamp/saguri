@@ -9,14 +9,22 @@ import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 import { resolveCallback, type CallbackTarget } from './hooks.ts';
 
 const RULES: Record<string, [string, number, string]> = {
-  get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'],
+  get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'], add_site_option:['option',0,'writes'], delete_site_option:['option',0,'writes'],
+  get_network_option:['option',1,'reads'], add_network_option:['option',1,'writes'], update_network_option:['option',1,'writes'], delete_network_option:['option',1,'writes'],
+  get_user_option:['meta',0,'reads'], update_user_option:['meta',1,'writes'], delete_user_option:['meta',1,'writes'],
   get_theme_mod:['theme_mod',0,'reads'], set_theme_mod:['theme_mod',0,'writes'], remove_theme_mod:['theme_mod',0,'writes'],
-  get_transient:['transient',0,'reads'], set_transient:['transient',0,'writes'], delete_transient:['transient',0,'writes'], get_site_transient:['transient',0,'reads'], set_site_transient:['transient',0,'writes'],
+  get_transient:['transient',0,'reads'], set_transient:['transient',0,'writes'], delete_transient:['transient',0,'writes'], get_site_transient:['transient',0,'reads'], set_site_transient:['transient',0,'writes'], delete_site_transient:['transient',0,'writes'],
   get_post_meta:['meta',1,'reads'], update_post_meta:['meta',1,'writes'], add_post_meta:['meta',1,'writes'], delete_post_meta:['meta',1,'writes'], get_user_meta:['meta',1,'reads'], update_user_meta:['meta',1,'writes'], get_term_meta:['meta',1,'reads'], update_term_meta:['meta',1,'writes'], get_comment_meta:['meta',1,'reads'], update_comment_meta:['meta',1,'writes'],
+  add_user_meta:['meta',1,'writes'], delete_user_meta:['meta',1,'writes'], add_term_meta:['meta',1,'writes'], delete_term_meta:['meta',1,'writes'], add_comment_meta:['meta',1,'writes'], delete_comment_meta:['meta',1,'writes'],
+  register_meta:['meta',1,'registers'], register_post_meta:['meta',1,'registers'], register_term_meta:['meta',1,'registers'],
+  wp_clear_scheduled_hook:['action',0,'unschedules'], wp_unschedule_hook:['action',0,'unschedules'], wp_unschedule_event:['action',1,'unschedules'],
+  register_post_status:['post_status',0,'registers'], wp_register_ability:['ability',0,'registers'],
   current_user_can:['capability',0,'checks'], user_can:['capability',1,'checks'], add_cap:['capability',0,'writes'], remove_cap:['capability',0,'writes'],
   wp_register_script:['script',0,'registers'], wp_enqueue_script:['script',0,'enqueues'], wp_register_style:['style',0,'registers'], wp_enqueue_style:['style',0,'enqueues'],
   add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'],
 };
+/** The names in RULES that are called on an object. The rest are functions, so `$plugin->get_option()` is not WordPress's. */
+const METHODS = ['add_cap', 'remove_cap', 'add_command', 'registerBlockType'];
 /**
  * Functions given a callback that WordPress runs later: the kind of thing
  * registered, the argument naming it, and the arguments holding a callback. A
@@ -213,6 +221,9 @@ const SCHEDULERS: Record<string, number> = {
   as_schedule_single_action: 1, as_schedule_recurring_action: 2, as_schedule_cron_action: 2, as_enqueue_async_action: 0,
 };
 
+/** Functions that send an HTTP request to the URL in their first argument. */
+const REMOTE = ['wp_remote_get', 'wp_remote_post', 'wp_remote_request', 'wp_safe_remote_get', 'wp_safe_remote_post', 'wp_safe_remote_request'];
+
 /** Admin menu pages: the argument positions of the page slug and the render callback. */
 const ADMIN_PAGES: Record<string, { slug: number; callback: number }> = {
   add_menu_page: { slug: 3, callback: 4 },
@@ -315,7 +326,7 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),...Object.keys(CALLBACKS),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...TABLE_WRITERS,'get_results','get_row','get_var','get_col','query','prepare','dbDelta'];
+  const names = [...Object.keys(RULES),...Object.keys(CALLBACKS),'add_setting',...Object.keys(ADMIN_PAGES),...REMOTE,'register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...TABLE_WRITERS,'get_results','get_row','get_var','get_col','query','prepare','dbDelta'];
   const routes: {path:string;callback:string;pattern:boolean;confidence:number;methods:string[]|null}[] = [];
   const requests: {path:string;owner:string;methods:string[]|null}[] = [];
   for (const call of facts.calls(names).flatMap((found) => found.name === 'register_rest_route' ? routeCalls(found, root, facts) : [found])) {
@@ -336,7 +347,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       continue;
     }
     const rule = RULES[call.name];
-    if (rule) {
+    if (rule && (call.receiver === null || METHODS.includes(call.name))) {
       const [kind,index,edge] = rule;
       const name = index === -1 ? 'serialize_block' : literal(call.args[index]);
       if (name) {
@@ -379,7 +390,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
         if (/^\w+$/.test(name)) facts.edge(call.owner, facts.entity('table', name.replace(/^wp_/, '')), edge, 0.9, site);
       }
     }
-    if (call.name.startsWith('wp_remote_')) {
+    if (REMOTE.includes(call.name) && call.receiver === null) {
       const headers=call.args[1]?.properties?.headers?.properties;
       for(const name of Object.keys(headers??{}))facts.edge(call.owner,facts.entity('header',name),'writes',1,site);
       const url = literal(call.args[0]); if(url) { try { const host=new URL(url).host; facts.edge(call.owner,facts.entity('api_host',host),'calls_api',1,site); } catch {} }

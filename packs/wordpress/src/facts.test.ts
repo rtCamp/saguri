@@ -53,3 +53,18 @@ function half( $id ) { global $wpdb; return $wpdb->get_results( "SELECT * FROM {
     'literal reads table acme_log', 'noted reads table posts', 'placeholder reads table posts', 'placeholder writes table acme_log', 'prepared writes table acme_log', 'row writes table acme_log', 'variable reads table acme_log',
   ]);
 });
+
+test('less common data functions name the same things as the common ones', async () => {
+  expect(await uses(`
+function reset( $id ) { delete_user_meta( $id, 'acme_theme' ); delete_term_meta( $id, 'acme_color' ); add_comment_meta( $id, 'acme_flag', 1 ); update_user_option( $id, 'acme_view', 1 ); }
+function network() { get_network_option( null, 'acme_key' ); delete_site_option( 'acme_key' ); delete_site_transient( 'acme_cache' ); }
+function setup() { register_post_meta( 'post', 'acme_note', array() ); register_post_status( 'acme_done', array() ); wp_register_ability( 'acme/export', array() ); }
+function own( $plugin ) { $plugin->delete_user_meta( 1, 'not_meta' ); $plugin->get_option( 'not_option' ); $plugin->wp_safe_remote_get( 'https://not.example.com' ); }
+function role( $role ) { $role->add_cap( 'acme_edit' ); }
+function stop() { wp_clear_scheduled_hook( 'acme_sync' ); wp_safe_remote_get( 'https://api.example.com/v1' ); }`)).toEqual([
+    'network reads option acme_key', 'network writes option acme_key', 'network writes transient acme_cache',
+    'reset writes meta acme_color', 'reset writes meta acme_flag', 'reset writes meta acme_theme', 'reset writes meta acme_view',
+    'role writes capability acme_edit', 'setup registers ability acme/export', 'setup registers meta acme_note', 'setup registers post_status acme_done',
+    'stop calls_api api_host api.example.com', 'stop unschedules action acme_sync',
+  ]);
+});

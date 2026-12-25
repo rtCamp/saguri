@@ -66,7 +66,7 @@ export default definePack({
   vocabulary: {
     framework: 'wordpress',
     label: 'WordPress',
-    entityKinds: ['post_type', 'taxonomy', 'rest_route', 'shortcode', 'block', 'cron_event', 'plugin', 'theme', 'admin_page', 'cli_command', 'theme_mod'],
+    entityKinds: ['post_type', 'taxonomy', 'rest_route', 'shortcode', 'block', 'cron_event', 'plugin', 'theme', 'admin_page', 'cli_command', 'theme_mod', 'post_status', 'ability'],
     hookExample: 'save_post',
     guidance:
       'WordPress actions and filters resolve to their handlers by priority, across plugin, theme and core boundaries.',
@@ -93,7 +93,7 @@ export default definePack({
   edgeKinds: [
     {id:'wp:matches',label:'matches',weight:7,control:true,color:'#d946ef',description:'Matches a dynamic hook pattern to a concrete hook.'},
     ...['calls_route','schedules'].map((id) => ({id:`wordpress:${id}`,label:id,weight:8,control:true,color:'#d946ef',description:id,...(id==='calls_route'?{role:'calls' as const}:{role:'fires' as const})})),
-    ...['belongs_to','reads','writes','checks','enqueues','depends_on','calls_api','registers','dispatches','binds'].map((id) => ({id:`wordpress:${id}`,label:id,weight:4,control:id==='dispatches',color:'#0ea5e9',description:id})),
+    ...['belongs_to','reads','writes','checks','enqueues','depends_on','calls_api','registers','dispatches','binds','unschedules'].map((id) => ({id:`wordpress:${id}`,label:id,weight:4,control:id==='dispatches',color:'#0ea5e9',description:id})),
     { id: 'wp:fires', label: 'fires', weight: 7, control: true, color: '#e11d48',
       description: 'Fires an action or filter.' },
     { id: 'wp:listens', label: 'listens', weight: 7, control: false, color: '#f59e0b',
