@@ -461,6 +461,40 @@ export function notJQuery( client ) { return client.post( ajaxurl, { action: 'ac
 });
 
 describe('shortcodes and blocks', () => {
+  test('callbacks handed to settings, meta boxes, widgets, lifecycle hooks and blocks are linked', async () => {
+    const { db } = await build({ 'admin.php': `<?php
+class Admin {
+  public function setup() {
+    add_settings_section( 'acme_main', 'Main', array( $this, 'section' ), 'acme' );
+    add_settings_field( 'acme_key', 'Key', 'acme_field', 'acme', 'acme_main' );
+    register_setting( 'acme', 'acme_new', array( 'sanitize_callback' => array( $this, 'clean' ) ) );
+    register_setting( 'acme', 'acme_old', 'acme_clean_old' );
+    add_meta_box( 'acme_box', 'Tasks', array( 'Admin', 'box' ), 'post' );
+    wp_add_dashboard_widget( 'acme_widget', 'Tasks', array( $this, 'widget' ), array( $this, 'widget_form' ) );
+    register_activation_hook( __FILE__, array( $this, 'activate' ) );
+    register_uninstall_hook( __FILE__, 'acme_uninstall' );
+    register_block_type( 'acme/card', array( 'render_callback' => array( $this, 'card' ) ) );
+    add_meta_box( 'acme_unknown', 'Unknown', $callback, 'post' );
+  }
+  public function section() {} public function clean() {} public static function box() {} public function widget() {}
+  public function widget_form() {} public function activate() {} public function card() {}
+}
+function acme_field() {} function acme_clean_old() {} function acme_uninstall() {}`,
+      'block.json': '{ "name": "acme/hero", "render": "file:./render.php" }',
+      'render.php': '<?php acme_field();',
+    });
+    try {
+      const links = db.db.prepare(`SELECT en.kind || ' ' || en.name || ' > ' || s.qname AS link FROM edges e JOIN entities en ON en.id = e.src JOIN symbols s ON s.id = e.dst
+        WHERE e.type = 'wordpress:dispatches' ORDER BY link`).all() as { link: string }[];
+      expect(links.map((row) => row.link)).toEqual([
+        'block acme/card > Admin::card', 'block acme/hero > render.php', 'dashboard_widget acme_widget > Admin::widget', 'dashboard_widget acme_widget > Admin::widget_form',
+        'lifecycle Admin::activate > Admin::activate', 'lifecycle acme_uninstall > acme_uninstall', 'meta_box acme_box > Admin::box',
+        'setting acme_key > acme_field', 'setting acme_new > Admin::clean', 'setting acme_old > acme_clean_old', 'settings_section acme_main > Admin::section',
+      ]);
+      expect(db.db.prepare("SELECT s.qname FROM entry_points p JOIN symbols s ON s.id = p.symbol_id WHERE p.kind = 'wordpress:block_render' ORDER BY 1").all()).toEqual([{ qname: 'Admin::card' }, { qname: 'render.php' }]);
+    } finally { db.close(); }
+  });
+
   test('a [$this, method] shortcode callback is linked', async () => {
     const { db } = await build({
       's.php': `<?php class Author_Bio {
