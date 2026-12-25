@@ -124,7 +124,7 @@ app/doctype/invoice/invoice.json
 | Controllers by convention, client scripts, patches | Linked to their DocType |
 | `frappe.enqueue` and `frappe.enqueue_doc` | A `calls_method` edge to the function or controller method the job runs |
 | Controllers, and saving, submitting or deleting a document | Methods like `validate` and `on_update` handle that DocType's event, next to the `hooks.py` handlers, and the function that saves the document fires it |
-| `frappe.db` and `frappe.qb` access | `reads` / `writes` edges to DocTypes |
+| `frappe.db`, `frappe.qb` and tables in raw SQL | `reads` / `writes` edges to DocTypes |
 | Override chains across apps | Followed through `override_*` and `extend_doctype_class` |
 
 **Apps outside the index stay outside.** A path into an app you haven't indexed, such as `frappe.client.get`, is left unresolved, not matched to a local function with the same last name. To follow wiring between apps, index the bench's `apps` folder.
