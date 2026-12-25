@@ -1,11 +1,10 @@
-import { closeSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stateDirectory } from '@saguri/core';
 export const LOCK_EXIT_CODE = 73;
 export class IndexLocked extends Error { readonly exitCode = LOCK_EXIT_CODE; }
 export function acquireIndexLock(root: string): () => void {
-  const directory = join(root, '.saguri');
-  mkdirSync(directory, { recursive: true });
-  const path = join(directory, 'index.lock');
+  const path = join(stateDirectory(root), 'index.lock');
   let fd: number;
   try { fd = openSync(path, 'wx', 0o600); }
   catch (error) {

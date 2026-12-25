@@ -136,7 +136,6 @@ export async function run(argv: readonly string[]): Promise<number> {
 
     case 'init': {
       const db = GraphDb.open({ root, local });
-      db.setMeta('root', root);
       db.setMeta('created_at', String(Date.now()));
       const info = { ...db.info };
       db.close();

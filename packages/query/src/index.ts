@@ -42,7 +42,7 @@ function bounded<T>(rows: T[], limit: number, total: number): Bounded<T> {
 // ---------------------------------------------------------------- freshness
 
 export interface Status {
-  root: string | null;
+  root: string;
   indexedAt: number | null;
   resolvedAt: number | null;
   files: number;
@@ -61,7 +61,7 @@ export function status(db: GraphDb): Status {
   const indexedAt = snapshot?.indexedAt?.toString() ?? db.getMeta('indexed_at');
   const resolvedAt = snapshot?.resolvedAt?.toString() ?? db.getMeta('resolved_at');
   return {
-    root: db.getMeta('root') ?? db.info.root,
+    root: db.info.root,
     indexedAt: indexedAt ? Number(indexedAt) : null,
     resolvedAt: resolvedAt ? Number(resolvedAt) : null,
     files: one(`SELECT count(*) c FROM files`),

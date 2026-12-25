@@ -5,3 +5,4 @@ export type * from './types.ts';
 
 export { publishCanonical } from './canonical.ts';
 export { scanSecrets } from './secrets.ts';
+export { stateDirectory, withoutLocalPaths } from './state.ts';

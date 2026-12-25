@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 
 import { MIGRATIONS, SCHEMA_VERSION } from './schema.ts';
 import { repoId } from './ids.ts';
+import { stateDirectory } from './state.ts';
 
 export interface OpenOptions {
   /** Repository root. Defaults to cwd. */
@@ -41,7 +42,8 @@ export class GraphDb {
     const repo = repoId(root);
     const path = options.path ?? GraphDb.defaultPath(root, repo, options.local ?? true);
 
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    if (options.path === undefined && options.local !== false && !options.readonly) stateDirectory(root);
+    else if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
 
     const db = new Database(path, options.readonly ? { readonly: true } : { create: true });
     // Readers can briefly contend during WAL recovery or another connection's
