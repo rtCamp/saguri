@@ -1,5 +1,6 @@
 import { literal, type Call, type Facts } from '../../support/src/facts.ts';
 import { bodyOf } from '../../support/src/php-source.ts';
+import { namedInPart } from './callbacks.ts';
 
 /** Methods WooCommerce's data objects (orders, products, items, customers, coupons) share. */
 const OBJECT_META: Record<string, 'reads' | 'writes'> = {
@@ -12,7 +13,8 @@ const DATA_OBJECT = /(?:order|product|item|customer|coupon|subscription|refund|v
 /** Links `$order->get_meta( '_gift_note' )` and its siblings to the meta key they use. */
 export function linkObjectMeta(call: Call, facts: Facts, root: string): void {
   const key = literal(call.args[0]);
-  if (!key || !call.receiver || !isDataObject(call, facts, root)) return;
+  if (!call.receiver || !isDataObject(call, facts, root)) return;
+  if (!key) return namedInPart(call, call.args[0], 'meta', OBJECT_META[call.name]!, facts, root);
   facts.edge(call.owner, facts.entity('meta', key), OBJECT_META[call.name]!, 0.9, { path: call.path, line: call.line });
 }
 

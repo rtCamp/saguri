@@ -1,5 +1,5 @@
 import { literal, type Call, type Facts, type Literal } from '../../support/src/facts.ts';
-import { classesOf, nearestMethod } from '../../support/src/php-source.ts';
+import { classesOf, localString, nearestMethod, partialName } from '../../support/src/php-source.ts';
 import { callable, resolveCallback, type CallbackTarget } from './hooks.ts';
 
 export function objectArg(arg: Literal | undefined): Record<string, unknown> {
@@ -44,4 +44,13 @@ export function callbackFromObject(arg: Literal | undefined, key: string, call: 
   const match = text.match(new RegExp(`['"]?${key}['"]?\\s*(?:=>|:)\\s*([A-Za-z_][\\w:]*)`));
   const id = match ? facts.lookup(match[1]!,call.path) : null;
   return id ? { id, confidence: 1 } : null;
+}
+
+/** Links a call to a name held in a local variable, or to the pattern a partly built one makes. */
+export function namedInPart(call: Call, arg: Literal | undefined, kind: string, edge: string, facts: Facts, root: string): void {
+  const site = { path: call.path, line: call.line };
+  const held = arg?.kind === 'expr' && typeof arg.value === 'string' ? localString(facts.db.db, root, call.owner, arg.value) : null;
+  if (held) return facts.edge(call.owner, facts.entity(kind, held), edge, 0.95, site);
+  const pattern = partialName(facts.db.db, root, call.owner, arg);
+  if (pattern) facts.edge(call.owner, facts.entity(kind, pattern, null, { pattern: true }), edge, 0.7, site);
 }

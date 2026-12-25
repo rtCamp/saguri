@@ -71,6 +71,8 @@ The graph also records the accounting API host, the script handle and its depend
 
 **Names written as constants are resolved.** A hook, option, meta, cron, route or handle name written as `self::HOOK`, `static::HOOK`, `Foo::HOOK`, a namespaced `const` or a `define()` is folded to its string value, resolving names the way PHP does. So is `$this->name` when the class declares a string default and never reassigns it, and a concatenation whose every piece folds. A REST namespace or path with pieces that can't be read is kept as a `*` pattern route that still matches requests at reduced confidence.
 
+**Names can be partly built.** An option, transient, theme mod or meta key such as `'acme_report_' . $id` is recorded as `acme_report_*`, with lower confidence than an exact name.
+
 **Request paths can be built first.** A path in a variable, a template, an imported constant or an RTK Query `baseUrl` is followed to the request that uses it. When part of it is unknown, such as an ID, the edge has lower confidence than an exact path.
 
 **WordPress core stays out of the index.** Hooks fired by core come from a bundled catalog generated from [wp-hooks](https://github.com/johnbillion/wp-hooks), and core functions and classes from a names-only catalog generated from `php-stubs/wordpress-stubs`. A plugin's call to `esc_html()` ends at a labelled platform leaf instead of being guessed. The catalog only applies to code that uses WordPress APIs and doesn't declare core itself.

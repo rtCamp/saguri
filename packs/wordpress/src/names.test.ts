@@ -84,3 +84,27 @@ function call() { wp_safe_remote_get( 'https://api.example.com/v1' ); vip_safe_w
       .toEqual(['call calls_api api_host api.example.com', 'call calls_api api_host cdn.example.com', 'stop checks action acme_sync', 'stop unschedules action acme_batch', 'stop unschedules action acme_sync']);
   });
 });
+
+describe('names partly built in code', () => {
+  test('concatenation, interpolation, sprintf and a local variable make one pattern', async () => {
+    expect(await uses(`
+function a( $id ) { update_option( 'acme_report_' . $id, 1 ); }
+function b( $id ) { return get_option( "acme_report_{$id}" ); }
+function c( $id ) { return get_option( sprintf( 'acme_report_%d', $id ) ); }
+function d( $id ) { $key = 'acme_report_' . $id; return get_option( $key ); }
+function e( $id ) { return get_post_meta( $id, "acme_{$id}_note", true ); }
+function g( $order, $id ) { $order->update_meta_data( "_acme_{$id}", 1 ); }
+function f() { $key = 'acme_' . 'plain'; return get_transient( $key ); }`))
+      .toEqual(['a writes option acme_report_*', 'b reads option acme_report_*', 'c reads option acme_report_*', 'd reads option acme_report_*', 'e reads meta acme_*_note', 'f reads transient acme_plain', 'g writes meta _acme_*']);
+    const { db } = open.at(-1)!;
+    expect((db.db.prepare("SELECT DISTINCT e.confidence FROM edges e JOIN entities en ON en.id = e.dst WHERE en.kind = 'option'").all() as { confidence: number }[]).map((row) => row.confidence)).toEqual([0.7]);
+  });
+
+  test('a name with nothing fixed in it is left out', async () => {
+    expect(await uses(`
+function a( $key ) { return get_option( $key ); }
+function b( $a, $b ) { return get_option( $a . '_' . $b ); }
+function c( $x ) { if ( $x ) { $key = 'acme_a'; } else { $key = 'acme_b_' . $x; } return get_option( $key ); }
+function d( $x ) { return get_option( $this->name( 'acme_thing' ) ); }`)).toEqual([]);
+  });
+});

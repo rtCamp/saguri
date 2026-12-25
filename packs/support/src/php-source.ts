@@ -112,11 +112,10 @@ export function localString(raw: { prepare(sql: string): any }, root: string, ow
   if (!owner) return null;
   let body: string;
   try { body = readFileSync(join(root, owner.path), 'utf8').split('\n').slice(owner.line_start - 1, owner.line_end).join('\n'); } catch { return null; }
-  const name = variable.slice(1);
-  const assignments = [...body.matchAll(new RegExp(`\\$${name}\\s*(\\.?=)(?!=)\\s*([^;]+);`, 'g'))];
-  if (assignments.length !== 1 || assignments[0]![1] !== '=') return null;
+  const written = assignedOnce(body, variable);
+  if (written === null) return null;
   let value = '';
-  for (const piece of assignments[0]![2]!.split(/\s*\.\s*(?=(?:[^'"]*['"][^'"]*['"])*[^'"]*$)/)) {
+  for (const piece of written.split(OUTSIDE_QUOTES)) {
     const quoted = /^(['"])([^'"\\$]*)\1$/.exec(piece.trim());
     if (quoted) { value += quoted[2]; continue; }
     const nested = /^\$\w+$/.test(piece.trim()) ? localString(raw, root, ownerId, piece.trim(), depth + 1) : null;
@@ -124,6 +123,33 @@ export function localString(raw: { prepare(sql: string): any }, root: string, ow
     value += nested;
   }
   return value;
+}
+
+/**
+ * A name only partly written in the code, `*` for each part that is not:
+ * `'acme_' . $id`, `"acme_{$id}"`, `sprintf( 'acme_%s', $id )`, or a local
+ * variable assigned one of those once. Null when too little of it is written.
+ */
+export function partialName(raw: { prepare(sql: string): any }, root: string, ownerId: string, arg: Literal | undefined): string | null {
+  const known = (arg as { segments?: string[] } | undefined)?.segments ?? (Array.isArray(arg?.concat) ? arg.concat.map((part) => part.kind === 'string' ? String(part.value) : '*') : null);
+  let text = known?.join('') ?? null;
+  if (text === null && arg?.kind === 'expr' && typeof arg.value === 'string') {
+    const written = /^\$\w+$/.test(arg.value) ? assignedOnce(bodyOf(raw, root, ownerId) ?? '', arg.value) : arg.value;
+    const format = /^\\?sprintf\(\s*(['"])([^'"]*)\1/.exec(written ?? '')?.[2];
+    text = format !== undefined ? format.replace(/%(?:\d+\$)?[-+0-9.]*[a-z]/gi, '*')
+      : written?.split(OUTSIDE_QUOTES).map((piece) => /^(['"])(.*)\1$/s.exec(piece.trim())?.[2]?.replace(/\{\$[^{}]*\}|\$\w+(?:->\w+)?/g, '*') ?? '*').join('') ?? null;
+  }
+  const name = text?.replace(/\*+/g, '*') ?? '';
+  return name.includes('*') && /[A-Za-z0-9]{3}/.test(name) && !/\s/.test(name) ? name : null;
+}
+
+/** The `.` between two pieces of a concatenation. */
+const OUTSIDE_QUOTES = /\s*\.\s*(?=(?:[^'"]*['"][^'"]*['"])*[^'"]*$)/;
+
+/** The expression a body assigns to a variable, when it does so once. */
+function assignedOnce(body: string, variable: string): string | null {
+  const assignments = [...body.matchAll(new RegExp(`\\${variable}\\s*(\\.?=)(?!=)\\s*([^;]+);`, 'g'))];
+  return assignments.length === 1 && assignments[0]![1] === '=' ? assignments[0]![2]! : null;
 }
 
 /** The string a method returns when its body is a single `return '<literal>';`. */

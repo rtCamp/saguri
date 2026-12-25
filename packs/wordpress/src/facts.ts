@@ -5,7 +5,7 @@ import { Facts, literal, type Call, type Literal } from '../../support/src/facts
 import { lateBoundStrings, localString, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
-import { callbackFromObject, objectArg, resolveTarget } from './callbacks.ts';
+import { callbackFromObject, namedInPart, objectArg, resolveTarget } from './callbacks.ts';
 import { DATABASE_CALLS, linkTables } from './database.ts';
 import { linkRestRequests } from './requests.ts';
 import { Routes } from './routes.ts';
@@ -27,6 +27,9 @@ const RULES: Record<string, [string, number, string]> = {
   wp_register_script:['script',0,'registers'], wp_enqueue_script:['script',0,'enqueues'], wp_register_style:['style',0,'registers'], wp_enqueue_style:['style',0,'enqueues'],
   add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'], wp_get_ability:['ability',0,'reads'],
 };
+/** Names of stored data, which often end with an ID: `acme_report_7`. */
+const STORED = new Set(['option', 'theme_mod', 'transient', 'meta']);
+
 /**
  * `WP_CLI::add_command( 'tool', 'Tool_Command' )` with a class: WP-CLI makes
  * each public method a subcommand, `wp tool list-providers` for
@@ -191,6 +194,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     if (rule) {
       const [kind,index,edge] = rule;
       const name = index === -1 ? 'serialize_block' : literal(call.args[index]);
+      if (!name && STORED.has(kind)) namedInPart(call, call.args[index], kind, edge, facts, root);
       if (name) {
         const node = facts.entity(kind,name,edge === 'registers' ? call.owner : null,site); facts.edge(call.owner,node,edge,1,site);
         if (kind === 'script' || kind === 'style') {
