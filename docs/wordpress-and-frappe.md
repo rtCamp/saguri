@@ -61,6 +61,7 @@ The graph also records the accounting API host, the script handle and its depend
 | Settings sections and fields, `register_setting`, meta boxes, dashboard widgets, and activation, deactivation and uninstall hooks | Entities linked to the callbacks WordPress runs later |
 | `WP_CLI::add_command`, `wp_schedule_event` | CLI command and cron event entities; cron listeners become entry points |
 | `get_option`, `update_post_meta`, transients | `reads` / `writes` edges to option, meta and transient entities |
+| `get_meta`, `update_meta_data` and the like on WooCommerce orders, products and items | `reads` / `writes` edges to meta entities |
 | `$wpdb` queries, `prepare()` and `dbDelta()` | `reads` / `writes` edges to the tables the SQL names, without the site's prefix, also when the name comes from `$wpdb->prefix`, a variable, a property or a method |
 | `wp_register_script`, `wp_enqueue_*` | Script and style handles with their dependencies |
 | Post types, taxonomies, capabilities, `theme.json`, template hierarchy | Entities with their defining code |

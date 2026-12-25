@@ -9,6 +9,7 @@ import { callbackFromObject, objectArg, resolveTarget } from './callbacks.ts';
 import { DATABASE_CALLS, linkTables } from './database.ts';
 import { linkRestRequests } from './requests.ts';
 import { Routes } from './routes.ts';
+import { linkObjectMeta, OBJECT_META_CALLS } from './woocommerce.ts';
 
 const RULES: Record<string, [string, number, string]> = {
   get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'],
@@ -150,7 +151,7 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...DATABASE_CALLS];
+  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...DATABASE_CALLS,...OBJECT_META_CALLS];
   const routes = new Routes(facts, root);
   for (const call of facts.calls(names)) {
     const site = { path:call.path, line:call.line };
@@ -187,6 +188,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     if (call.name === 'add_command' && isWpCli(call.receiver) && !literal(call.args[0])) listedCommands(call, facts, root);
     if (ADMIN_PAGES[call.name] && call.receiver === null) adminPage(call, ADMIN_PAGES[call.name]!, facts, root);
     if (DATABASE_CALLS.includes(call.name)) linkTables(call, facts, root);
+    if (OBJECT_META_CALLS.includes(call.name)) linkObjectMeta(call, facts, root);
     if (call.name.startsWith('wp_remote_')) {
       const headers=call.args[1]?.properties?.headers?.properties;
       for(const name of Object.keys(headers??{}))facts.edge(call.owner,facts.entity('header',name),'writes',1,site);
