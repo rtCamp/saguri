@@ -191,6 +191,9 @@ def describe_trip(trip):
 def garage():
     pass
 
+def undefined():
+    pass
+
 def trip_changed(doc, method=None):
     pass
 `,
@@ -209,6 +212,9 @@ from fleet.base import Tracked
 class Trip(Tracked):
     def on_update(self):
         pass
+
+    def recount(self):
+        pass
 `,
   'fleet/base.py': `
 class Tracked:
@@ -218,8 +224,49 @@ class Tracked:
     def on_update(self):
         pass
 `,
+  'fleet/names.py': `
+CLOSE_JOB = "fleet.jobs.close"
+`,
   'fleet/jobs.py': `
 import frappe
+from . import setup
+from .names import CLOSE_JOB
+from fleet.setup import sync_roles
+
+def close():
+    pass
+
+class Runner:
+    def sync_roles(self):
+        pass
+
+    def start(self):
+        frappe.enqueue(self.work)
+
+    def work(self):
+        pass
+
+def schedule(name):
+    frappe.enqueue(CLOSE_JOB)
+    frappe.enqueue(sync_roles)
+    frappe.enqueue(setup.sync_fields)
+    frappe.enqueue(
+        method='''fleet.setup.check_request''',
+        queue="long",
+    )
+    frappe.enqueue_doc("Trip", name, "recount")
+    frappe.enqueue(name)
+
+def unrelated():
+    job = "fleet.jobs.close"
+    return job
+
+def passed_on(job, garage, close, CLOSE_JOB=None):
+    frappe.enqueue(job)
+    frappe.enqueue(close)
+    frappe.enqueue(CLOSE_JOB)
+    frappe.enqueue(garage)
+    frappe.enqueue()
 
 def store(name):
     trip = frappe.new_doc("Trip")
@@ -252,6 +299,15 @@ describe('Frappe wiring that is not written in place', () => {
     expect(handlers(db, 'Trip:on_update')).toEqual(['Trip.on_update', 'trip_changed']);
     expect(handlers(db, 'Trip:validate')).toEqual(['Tracked.validate']);
     expect(resolveHook(db, 'Trip:validate')[0]!.firedBy.map((site) => site.qname)).toEqual(['store']);
+  });
+
+  test('jobs are found by constant, import, module, keyword and method', async () => {
+    const db = await build(FLEET);
+    const jobs = (from: string) => (db.db.prepare("SELECT f.path || ' ' || d.qname AS job FROM edges e JOIN symbols d ON d.id = e.dst JOIN files f ON f.id = d.file_id JOIN symbols s ON s.id = e.src WHERE s.qname = ? AND e.type = 'frappe:calls_method' ORDER BY 1").all(from) as { job: string }[]).map((r) => r.job);
+    expect(jobs('schedule')).toEqual(['fleet/jobs.py close', 'fleet/ops/doctype/trip/trip.py Trip.recount', 'fleet/setup.py check_request', 'fleet/setup.py sync_fields', 'fleet/setup.py sync_roles']);
+    expect(jobs('Runner.start')).toEqual(['fleet/jobs.py Runner.work']);
+    // A parameter is not the local variable or the function that shares its name.
+    expect(jobs('passed_on')).toEqual([]);
   });
 
   test('an override names the original and never points a method at itself', async () => {

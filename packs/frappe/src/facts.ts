@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
-import { Facts, literal, type Literal } from '../../support/src/facts.ts';
+import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
 import { DottedPathResolver } from './hooks.ts';
 
 export function runFrappeFacts(db: GraphDb, root: string) {
   const facts = new Facts(db,'frappe'); const resolver=new DottedPathResolver(db);
-  const calls = facts.calls(['enqueue','useCall','createResource','createListResource','call','xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
+  const calls = facts.calls(['enqueue','enqueue_doc','useCall','createResource','createListResource','call','xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
   const documents=new Map<string,string>();
   const eventTargets=db.db.prepare("SELECT id,name FROM entities WHERE framework='frappe' AND kind='doc_event' ORDER BY name").all() as {id:string;name:string}[];
   for(const call of calls) {
@@ -20,9 +20,13 @@ export function runFrappeFacts(db: GraphDb, root: string) {
     }
     // frappe.enqueue( 'app.module.fn' | fn, ... ): the job runs that function later.
     if(receiver==='frappe' && call.name==='enqueue') {
-      const job=call.args[0];const dotted=literal(job);
-      const target=dotted?resolver.resolve(dotted):job?.kind==='expr'&&/^[A-Za-z_]\w*$/.test(String(job.value))?(()=>{const id=facts.lookup(String(job.value),call.path);return id?{id,confidence:0.9}:null;})():null;
+      const target=jobTarget(argument(call,0,'method'),call,facts,resolver,root);
       if(target&&target.confidence>=0.5)facts.edge(call.owner,target.id,'calls_method',target.confidence,{path:call.path,line:call.line,enqueued:true});
+    }
+    // frappe.enqueue_doc( 'Task', name, 'close' ): a method of the DocType's controller.
+    if(receiver==='frappe' && call.name==='enqueue_doc') {
+      const target=db.db.prepare("SELECT m.id FROM entities en JOIN symbols c ON c.id=en.defined_by JOIN symbols m ON m.file_id=c.file_id AND m.qname=c.qname||'.'||? WHERE en.framework='frappe' AND en.kind='doctype' AND en.name=?").get(literal(argument(call,2,'method')),literal(argument(call,0,'doctype'))) as {id:string}|undefined;
+      if(target)facts.edge(call.owner,target.id,'calls_method',0.9,{path:call.path,line:call.line,enqueued:true});
     }
     // frappe-ui on the frontend: call( 'app.module.fn' | CONSTANT, ... ) and
     // useCall / createResource / createListResource( { url } ).
@@ -82,6 +86,47 @@ function serverMethod(written: string, resolver: DottedPathResolver, db: GraphDb
     return row.length === 1 ? { id: row[0]!.id, confidence: 0.9 } : null;
   }
   return /^[A-Za-z_][\w.]*\.[A-Za-z_]\w*$/.test(path) ? resolver.resolve(path) : null;
+}
+
+/** A Python argument by keyword, `method="app.fn"`, or by position. */
+function argument(call: Call, index: number, keyword: string): Literal | undefined {
+  const written = call.args.map((arg) => new RegExp(`^${keyword}\\s*=\\s*(.*)$`, 's').exec(String(arg.value))?.[1]).find(Boolean);
+  if (!written) return call.args[index];
+  const quoted = /^("""|'''|"|')(.*)\1$/s.exec(written);
+  return quoted ? { kind: 'string', value: quoted[2] } : { kind: 'expr', value: written };
+}
+
+/** The function a job names: a dotted path or a constant holding one, `self.method`, or a function here or in an imported module. */
+function jobTarget(job: Literal | undefined, call: Call, facts: Facts, resolver: DottedPathResolver, root: string): { id: string; confidence: number } | null {
+  if (!job) return null;
+  const dotted = literal(job);
+  if (dotted) return resolver.resolve(dotted);
+  const name = String(job.value);
+  if (!/^[A-Za-z_][\w.]*$/.test(name)) return null;
+  const [head, ...rest] = name.split('.') as [string, ...string[]];
+  const owner = facts.db.db.prepare('SELECT qname, signature FROM symbols WHERE id = ?').get(call.owner) as { qname: string; signature: string | null };
+  // A parameter hides whatever else has its name.
+  if (head !== 'self' && new RegExp(`[(,]\\s*\\**${head}\\b`).test(owner.signature ?? '')) return null;
+  const from = facts.db.db.prepare("SELECT b.source_module AS module, b.target_qname AS name FROM bindings b JOIN scopes sc ON sc.id = b.scope_id JOIN files f ON f.id = sc.file_id WHERE f.path = ? AND b.local_name = ? AND b.kind = 'import'").get(call.path, head) as { module: string; name: string } | undefined;
+  if (from) {
+    // `from .jobs import close`: each dot is one folder up from this file.
+    from.module = from.module.replace(/^\.+/, (dots) => call.path.split('/').slice(0, -dots.length).join('.') + '.').replace(/\.$/, '');
+    const target = resolver.resolve([from.module, from.name, ...rest].join('.'));
+    if (target && target.confidence >= 0.8) return target;
+  }
+  const declared = from ? facts.files(`*${from.module.replaceAll('.', '/')}.py`)[0]?.path : call.path;
+  const held = declared ? moduleString(root, declared, from?.name ?? head) : null;
+  if (held) return resolver.resolve(held);
+  if (from) return null;
+  const here = facts.db.db.prepare("SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.path = ? AND s.qname = ? AND s.kind IN ('function', 'method')").get(call.path, name.replace(/^self(?=\.)/, owner.qname.split('.')[0]!)) as { id: string } | undefined;
+  return here ? { id: here.id, confidence: 0.9 } : null;
+}
+
+/** A string constant written at the top level of a Python file, not one inside a function. */
+function moduleString(root: string, path: string, name: string): string | null {
+  let source: string;
+  try { source = readFileSync(join(root, path), 'utf8'); } catch { return null; }
+  return new RegExp(`^${name}\\s*=\\s*(['"])([^'"]+)\\1`, 'm').exec(source)?.[2] ?? null;
 }
 
 /** A module-level `const NAME = 'value'` string in the same frontend file. */
