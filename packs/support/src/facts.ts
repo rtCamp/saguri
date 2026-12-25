@@ -9,10 +9,11 @@ export class Facts {
   entities = 0; edges = 0; notes: string[] = [];
   readonly constants: ConstantFolder;
   constructor(db: GraphDb, framework: string) { this.db = db; this.framework = framework; this.constants = new ConstantFolder(db, this.notes); }
+  /** Adds an entity. A bare mention, with no owner or meta, never clears what its definition stored. */
   entity(kind: string, name: string, owner: string | null = null, meta: Record<string, unknown> = {}): string {
     name=scanSecrets(name).source;
     const id = entityId(this.framework, kind, name);
-    this.db.db.run('INSERT INTO entities(id,framework,kind,name,defined_by,meta) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET defined_by=excluded.defined_by,meta=excluded.meta', [id, this.framework, kind, name, owner, scanSecrets(JSON.stringify(meta)).source]);
+    this.db.db.run('INSERT INTO entities(id,framework,kind,name,defined_by,meta) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET defined_by=excluded.defined_by,meta=excluded.meta WHERE excluded.defined_by IS NOT NULL OR excluded.meta<>\'{}\'', [id, this.framework, kind, name, owner, scanSecrets(JSON.stringify(meta)).source]);
     this.entities++; return id;
   }
   edge(src: string, dst: string, kind: string, confidence = 1, meta: Record<string, unknown> = {}): void {
