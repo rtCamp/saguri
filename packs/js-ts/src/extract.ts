@@ -848,12 +848,13 @@ function argumentMeta(call: Node | null): { meta: Record<string, unknown> } | Re
 
   // The count is evidence even when no argument is a literal. A spread makes it
   // unknown, and an unknown count must filter nothing, so it goes unrecorded.
-  const spread = args.namedChildren.some((a) => a.type === 'spread_element');
+  const given = args.namedChildren.filter((a) => a.type !== 'comment');
+  const spread = given.some((a) => a.type === 'spread_element');
   const argc = spread
     ? {}
-    : { argc: args.namedChildren.filter((a) => a.type !== 'comment').length };
+    : { argc: given.length };
 
-  const values = args.namedChildren.map((a) => {
+  const values = given.map((a) => {
     if (a.type === 'string') {
       const parts = a.namedChildren;
       if (parts.some((p) => p.type === 'template_substitution')) {
