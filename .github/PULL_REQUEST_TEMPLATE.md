@@ -1,6 +1,13 @@
 ## Summary
 
-<!-- Describe the problem and the resulting behavior. Link a related issue if applicable. -->
+<!-- Describe the problem and the resulting behavior. -->
+
+Closes #
+
+## Before and after
+
+<!-- Show the same command, or the same screen, before and after this change.
+     Write "N/A" if nothing changes for users. -->
 
 ## Validation
 

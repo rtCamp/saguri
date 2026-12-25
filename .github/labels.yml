@@ -1,13 +1,14 @@
 # Labels for rtCamp/saguri.
 #
-# Labels are repository settings, not files, so adding an entry here does not
-# create the label. A maintainer applies this list by running
+# Labels are repository settings, not files, so editing this list does not
+# change them on GitHub. A maintainer applies it by running
 # `gh label create <name> --color <color> --description <description> --force`
-# for each entry: missing labels are created and existing ones updated. That
-# never deletes a label, so removing an entry here does not remove it on GitHub.
+# for each entry, and `gh label delete <name>` for a removed one.
 #
 # The "Shared" sections follow rtCamp's framework repositories (for example
-# rtCamp/plugin-elementary). The sections after them belong to this repository.
+# rtCamp/wp-tooling); keep their names, colors and meaning. The sections after
+# them belong to this repository. Each issue gets a GitHub issue type and one
+# scope label. Add a shared label only when it says something more.
 # release-please writes the release notes from commit subjects, so these labels
 # are for triage only.
 
@@ -73,10 +74,38 @@
   color: "FBCA04"
   description: "Adds or removes a @deprecated symbol"
 
-# --- Shared: dependencies and outside contributors ---------------------------
-- name: "dependencies"
-  color: "0366d6"
-  description: "Pull requests that update a dependency file"
+# --- This repository: scope ----------------------------------------------------
+- name: "Scope: WordPress"
+  color: "0075CA"
+  description: "Hooks, REST, AJAX, database and blocks"
+- name: "Scope: Frappe"
+  color: "0075CA"
+  description: "Hooks, DocTypes, whitelisted methods, jobs and realtime"
+- name: "Scope: Languages"
+  color: "0075CA"
+  description: "Parsing PHP, JavaScript, TypeScript, Vue, Python and configuration"
+- name: "Scope: Indexing"
+  color: "0075CA"
+  description: "Discovery, parse cache, incremental updates and reference resolution"
+- name: "Scope: Queries"
+  color: "0075CA"
+  description: "Commands, flows, search and output"
+- name: "Scope: Agent"
+  color: "0075CA"
+  description: "sgr install, the generated skill and the Claude Code hook"
+- name: "Scope: Docs"
+  color: "0075CA"
+  description: "Documentation"
+- name: "Scope: CI"
+  color: "0075CA"
+  description: "Workflows, release automation and the setup action"
+
+# --- This repository: status -------------------------------------------------
+- name: "Status: Needs Info"
+  color: "FEF2C0"
+  description: "Waiting for more details from the reporter"
+
+# --- Outside contributors ----------------------------------------------------
 - name: "good first issue"
   color: "7057ff"
   description: "Good for newcomers"
@@ -84,31 +113,16 @@
   color: "008672"
   description: "Extra attention is needed"
 
-# --- This repository: scope -----------------------------------------------
-- name: "Scope: Indexing"
-  color: "0075CA"
-  description: "Discovery, parsing, parse cache and incremental writes"
-- name: "Scope: Resolution"
-  color: "0075CA"
-  description: "Reference resolution, confidence and framework hops"
-- name: "Scope: Queries"
-  color: "0075CA"
-  description: "brief, refs, trace, path, impact, search and output budgets"
-- name: "Scope: Flows"
-  color: "0075CA"
-  description: "Execution flows, flow families and communities"
-- name: "Scope: Packs"
-  color: "0075CA"
-  description: "Language and framework packs (PHP, JS/TS, Python, WordPress, Frappe, config)"
-- name: "Scope: Agent"
-  color: "0075CA"
-  description: "sgr install, the generated skill and the Claude Code hook"
-- name: "Scope: CI"
-  color: "0075CA"
-  description: "Workflows, release automation and the setup action"
-- name: "Scope: Docs"
-  color: "FEF2C0"
-  description: "Documentation"
+# --- Added by tools ----------------------------------------------------------
+- name: "dependencies"
+  color: "0366d6"
+  description: "Pull requests that update a dependency file"
+- name: "github_actions"
+  color: "000000"
+  description: "Pull requests that update GitHub Actions code"
+- name: "javascript"
+  color: "168700"
+  description: "Pull requests that update javascript code"
 
 # release-please adds "autorelease: pending" to its release pull request and
 # finds the merged one to tag by it, then swaps it for "autorelease: tagged".

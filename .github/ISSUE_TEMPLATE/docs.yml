@@ -1,0 +1,27 @@
+name: Documentation
+description: Something in the docs is wrong, missing or hard to follow.
+type: Task
+labels:
+  - "Scope: Docs"
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thanks for helping improve the docs. Please search
+        [existing issues](https://github.com/rtCamp/saguri/issues?q=is%3Aissue)
+        first. For a small fix, you can open a pull request directly;
+        [CONTRIBUTING.md](https://github.com/rtCamp/saguri/blob/main/CONTRIBUTING.md)
+        explains how.
+  - type: textarea
+    id: what
+    attributes:
+      label: What is wrong or missing?
+      description: Link the page.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should the page say or explain?
+    validations:
+      required: true
