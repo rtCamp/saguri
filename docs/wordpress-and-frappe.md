@@ -55,7 +55,7 @@ The graph also records the accounting API host, the script handle and its depend
 | --- | --- |
 | `add_action`, `add_filter`, `remove_*` with priority and every callback form | Hook `listens` / `removes` edges |
 | `do_action`, `apply_filters` and their variants, including docblocks above them | Hook `fires` edges; pattern names like `save_post_{$type}` match at reduced confidence |
-| `register_rest_route` (callbacks and permission callbacks), also in a loop over a list a method returns, and `apiFetch` paths | A REST route entity, and a cross-language `calls_route` edge from the JavaScript caller to the PHP callback for the same path and HTTP method |
+| `register_rest_route` (callbacks and permission callbacks), also in a loop over a list a method returns, and the paths `apiFetch` and `fetch` request, written in place or built from constants and templates | A REST route entity, and a cross-language `calls_route` edge from the JavaScript caller to the PHP callback for the same path and HTTP method |
 | `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks |
 | `WP_CLI::add_command`, `wp_schedule_event` | CLI command and cron event entities; cron listeners become entry points |
 | `get_option`, `update_post_meta`, transients, `$wpdb` tables | `reads` / `writes` edges to option, meta, transient and table entities |

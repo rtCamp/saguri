@@ -9,7 +9,7 @@ import type {
   ExtractedSymbol,
   Node,
 } from '@saguri/parse';
-import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@saguri/parse';
+import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf, walk } from '@saguri/parse';
 
 import type { ScopeKind } from '@saguri/core';
 
@@ -475,6 +475,8 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
 
   ctx.symbols.push({
     scopeLocalId: outer, kind: 'variable', name, qname: qualify(ctx.container, name), ...pos,
+    // The written text of a constant string, so a framework pass can read a path or name built from it.
+    ...(value && ['string', 'template_string'].includes(value.type) && node.parent?.child(0)?.type === 'const' ? { meta: { value: value.text.slice(0, 512) } } : {}),
   });
 
   // `const q = new Q()` and `const q: Q = make()` both state what `q` is; and
@@ -604,11 +606,18 @@ function bindParameters(node: Node, ctx: Context): void {
   const docs=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===scope)?.doc);
   const params = field(node, 'parameters')
     ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
-  if (!params) return;
+  const single = field(node, 'parameter');
+  if (!params && !single) return;
 
-  for (const param of params.namedChildren) {
+  for (const param of params?.namedChildren ?? [single!]) {
     const pattern = field(param, 'pattern') ?? param.namedChildren.find((c) => c.type === 'identifier') ?? param;
-    if (pattern.type !== 'identifier') continue;
+    if (pattern.type !== 'identifier') {
+      // `({ id, url: path }) =>`: each name hides an outer one, though nothing states its type.
+      walk(pattern, (name) => {
+        if (name.type === 'identifier' || name.type === 'shorthand_property_identifier_pattern') ctx.bindings.push({ scopeLocalId: scope, localName: name.text, targetQname: null, kind: 'param' });
+      });
+      continue;
+    }
     const typeNode = field(param, 'type');
     const typeName = typeNode
       ? typeNode.namedChildren[0]?.text ?? typeNode.text.replace(/^:\s*/, '')

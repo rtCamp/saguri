@@ -44,6 +44,11 @@ const dispatched = (db: GraphDb, kind: string, name: string) =>
 const entryKinds = (db: GraphDb, qname: string) =>
   (db.db.prepare(`SELECT ep.kind FROM entry_points ep JOIN symbols s ON s.id = ep.symbol_id WHERE s.qname = ? ORDER BY ep.kind`).all(qname) as { kind: string }[]).map((r) => r.kind);
 
+/** `caller > callback` for every request linked to a REST callback. */
+const requested = (db: GraphDb) =>
+  (db.db.prepare(`SELECT a.name || ' > ' || b.name AS link FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
+     WHERE e.type = 'wordpress:calls_route' ORDER BY link`).all() as { link: string }[]).map((row) => row.link);
+
 describe('REST routes', () => {
   test('a [$this, method] callback links the route, and apiFetch reaches it', async () => {
     const { db } = await build({
@@ -70,6 +75,34 @@ export function loadItems() { return apiFetch( { path: '/acme/v1/items' } ); }`,
       const from = lookup(db, 'loadItems')!;
       const to = lookup(db, 'Acme\\Items_Controller::get_items')!;
       expect(shortestPath(db, from, to)).toBeTruthy();
+    } finally { db.close(); }
+  });
+
+  test('a request path built from constants and templates, or written as a /wp-json/ URL, reaches its callback', async () => {
+    const { db } = await build({
+      'acme.php': `<?php
+function acme_get_task() {}
+function acme_save_task() {}
+register_rest_route( 'acme/v1', '/tasks/(?P<id>\\d+)', array(
+  array( 'methods' => 'GET', 'callback' => 'acme_get_task' ),
+  array( 'methods' => 'POST', 'callback' => 'acme_save_task' ),
+) );`,
+      'paths.js': `export const BASE = '/acme/v1/tasks';`,
+      'tasks.js': `import apiFetch from '@wordpress/api-fetch';
+import { BASE } from './paths.js';
+const LOCAL = '/acme/v1/tasks';
+export function getTask( id ) { const path = \`\${ BASE }/\${ id }\`; return apiFetch( { path } ); }
+export function openTask( id ) { return apiFetch( { path: \`\${ LOCAL }/\${ id }\` } ); }
+export function loadTask( id ) { return fetch( \`/wp-json/acme/v1/tasks/\${ id }\` ); }
+export function saveTask( id ) { return fetch( \`https://example.com/wp-json/acme/v1/tasks/\${ id }\`, { method: 'POST' } ); }
+export function props( { LOCAL, id } ) { return apiFetch( { path: \`\${ LOCAL }/\${ id }\` } ); }
+export const arrow = LOCAL => apiFetch( { path: \`\${ LOCAL }/1\` } );
+export function parameter( LOCAL, id ) { return apiFetch( { path: \`\${ LOCAL }/\${ id }\` } ); }
+export function otherPath( id ) { const path = \`/acme/v1/people/\${ id }\`; return apiFetch( { path } ); }
+export function changingPath( id ) { let path = '/acme/v1/tasks/1'; path = id; return apiFetch( { path } ); }`,
+    });
+    try {
+      expect(requested(db)).toEqual(['getTask > acme_get_task', 'loadTask > acme_get_task', 'openTask > acme_get_task', 'saveTask > acme_save_task']);
     } finally { db.close(); }
   });
 
@@ -118,9 +151,7 @@ export function send( method ) { return apiFetch( { path: '/acme/v1/tasks', meth
 export function pass( options ) { return apiFetch( { path: '/acme/v1/tasks', ...options } ); }`,
     });
     try {
-      const links = db.db.prepare(`SELECT a.name || ' > ' || b.name AS link FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
-        WHERE e.type = 'wordpress:calls_route' ORDER BY link`).all() as { link: string }[];
-      expect(links.map((row) => row.link)).toEqual(['add > add_task', 'edit > edit_task', 'list > all_tasks',
+      expect(requested(db)).toEqual(['add > add_task', 'edit > edit_task', 'list > all_tasks',
         'pass > add_task', 'pass > all_tasks', 'pass > edit_task', 'send > add_task', 'send > all_tasks', 'send > edit_task']);
     } finally { db.close(); }
   });

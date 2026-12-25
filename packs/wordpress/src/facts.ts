@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
 import { classesOf, lateBoundStrings, localString, loopRowsOf, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
+import { scriptString } from '../../support/src/script-strings.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 import { resolveCallback, type CallbackTarget } from './hooks.ts';
@@ -125,6 +126,13 @@ function routeCalls(call: Call, root: string, facts: Facts): Call[] {
     const [, from, key] = /^(\$\w+)\[\s*['"](\w+)['"]\s*\]$/.exec(String(arg.value)) ?? [];
     return from === variable ? row.properties?.[key!] ?? arg : arg;
   }) }));
+}
+
+/** The method a request's options object names; null when a spread or a variable may name it. */
+function requestMethods(options: Literal | undefined): string[] | null {
+  if (!options) return ['GET'];
+  if (options.kind !== 'object' || Object.keys(options.value).some((key) => key.startsWith('...'))) return null;
+  return httpMethods(options.value.method);
 }
 
 /** A route with regex groups (`/acme/v1/items/(?P<id>\d+)`), each group one path segment. */
@@ -270,7 +278,7 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
+  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
   const routes: {path:string;callback:string;pattern:boolean;confidence:number;methods:string[]|null}[] = [];
   const requests: {path:string;owner:string;methods:string[]|null}[] = [];
   for (const call of facts.calls(names).flatMap((found) => found.name === 'register_rest_route' ? routeCalls(found, root, facts) : [found])) {
@@ -347,11 +355,13 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       } else facts.notes.push(`${call.path}:${call.line} register_rest_route: route is not statically known`);
     }
     if(call.name==='apiFetch') {
-      // A template literal path (`/acme/v1/items/${ id }`) is a request with a wildcard part.
-      const options=call.args[0], path=objectArg(options).path;
-      const written:Record<string,Literal>=options?.kind==='object'?options.value:{};
-      const methods=Object.keys(written).some((key)=>key.startsWith('...'))?null:httpMethods(written.method);
-      if(typeof path==='string')requests.push({path:path.startsWith('`')?path.slice(1,-1).replace(/\$\{[^}]*\}/g,'*'):path,owner:call.owner,methods});
+      const options=call.args[0];
+      const path=options?.kind==='object'?scriptString(db,options.value.path,call.scope):null;
+      if(path)requests.push({path,owner:call.owner,methods:requestMethods(options)});
+    }
+    if(call.name==='fetch' && call.receiver===null) {
+      const path=scriptString(db,call.args[0],call.scope)?.split('/wp-json')[1];
+      if(path)requests.push({path,owner:call.owner,methods:requestMethods(call.args[1])});
     }
     if(call.name==='add_shortcode'){
       const target=resolveTarget(call.args[1],call,facts);
