@@ -74,6 +74,9 @@ export interface EntityCall {
 export const ENTITY_CALLS: readonly EntityCall[] = [
   { fn: 'register_post_type', nameArg: 0, kind: 'post_type' },
   { fn: 'register_taxonomy', nameArg: 0, kind: 'taxonomy' },
+  { fn: 'register_post_status', nameArg: 0, kind: 'post_status' },
+  ...['register_meta', 'register_post_meta', 'register_term_meta'].map((fn) => ({ fn, nameArg: 1, kind: 'meta', callbacks: [{ arg: 2, keys: ['sanitize_callback', 'auth_callback'] }] })),
+  { fn: 'wp_register_ability', nameArg: 0, kind: 'ability', callbacks: [{ arg: 1, keys: ['execute_callback', 'permission_callback'] }] },
   { fn: 'add_shortcode', nameArg: 0, kind: 'shortcode' },
   { fn: 'register_block_type', nameArg: 0, kind: 'block', callbacks: [{ arg: 1, keys: ['render_callback'] }] },
   { fn: 'register_block_type_from_metadata', nameArg: 0, kind: 'block', callbacks: [{ arg: 1, keys: ['render_callback'] }] },

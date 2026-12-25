@@ -59,13 +59,14 @@ The graph also records the accounting API host, the script handle and its depend
 | AJAX requests from JavaScript, by the `action` they send | A `requests` edge from the caller to the `wp_ajax_*`, `admin_post_*` or `wc_ajax_*` hook, and on to its handler |
 | `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks and `render` files |
 | Settings sections and fields, `register_setting`, meta boxes, dashboard widgets, and activation, deactivation and uninstall hooks | Entities linked to the callbacks WordPress runs later |
-| `WP_CLI::add_command`, `wp_schedule_event` | CLI command and cron event entities; cron listeners become entry points |
-| `get_option`, `update_post_meta`, transients | `reads` / `writes` edges to option, meta and transient entities |
+| `WP_CLI::add_command`, `wp_schedule_event`, and the functions that unschedule events | CLI command and cron event entities; cron listeners become entry points |
+| Options, transients, and post, user, term, comment and site meta, including network and user options | `reads` / `writes` edges to option, meta and transient entities |
 | `get_meta`, `update_meta_data` and the like on WooCommerce orders, products and items | `reads` / `writes` edges to meta entities |
 | `$wpdb` queries, `prepare()` and `dbDelta()` | `reads` / `writes` edges to the tables the SQL names, without the site's prefix, also when the name comes from `$wpdb->prefix`, a variable, a property or a method |
 | `wp_register_script`, `wp_enqueue_*` | Script and style handles with their dependencies |
-| Post types, taxonomies, capabilities, `theme.json`, template hierarchy | Entities with their defining code |
-| `wp_remote_*` calls, header names | API host and header literals |
+| `register_post_meta`, `register_term_meta`, `register_meta`, `wp_register_ability` | Meta and ability entities linked to their callbacks |
+| Post types, post statuses, taxonomies, capabilities, `theme.json`, template hierarchy | Entities with their defining code |
+| `wp_remote_*` and `wp_safe_remote_*` calls, header names | API host and header literals |
 | Plugin and theme headers | An inventory of installed units, with name, version, author and ownership |
 
 **Names written as constants are resolved.** A hook, option, meta, cron, route or handle name written as `self::HOOK`, `static::HOOK`, `Foo::HOOK`, a namespaced `const` or a `define()` is folded to its string value, resolving names the way PHP does. So is `$this->name` when the class declares a string default and never reassigns it, and a concatenation whose every piece folds. A REST namespace or path with pieces that can't be read is kept as a `*` pattern route that still matches requests at reduced confidence.

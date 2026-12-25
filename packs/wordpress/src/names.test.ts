@@ -51,3 +51,36 @@ function typed( Acme_Report $order ) { $order->update_meta_data( '_acme_x' ); re
 function unknown( $request ) { return $request->get_meta( '_acme_x' ); }`)).toEqual([]);
   });
 });
+
+describe('data functions', () => {
+  test('user, term, comment and generic meta, and network, site and user options', async () => {
+    expect(await uses(`
+function meta( $id ) { delete_user_meta( $id, 'a' ); add_term_meta( $id, 'b', 1 ); delete_comment_meta( $id, 'c' ); get_metadata( 'post', $id, 'd', true ); update_metadata( 'user', $id, 'e', 1 ); }
+function options( $id ) { delete_site_option( 'f' ); get_network_option( null, 'g' ); update_blog_option( 2, 'h', 1 ); delete_site_transient( 'i' ); get_user_option( 'j' ); update_user_option( $id, 'k', 1 ); }`))
+      .toEqual(['meta reads meta d', 'meta writes meta a', 'meta writes meta b', 'meta writes meta c', 'meta writes meta e',
+        'options reads meta j', 'options reads option g', 'options writes meta k', 'options writes option f', 'options writes option h', 'options writes transient i']);
+  });
+
+  test('registered meta, post statuses and abilities, with their callbacks', async () => {
+    const found = await uses(`
+class Acme {
+  public function setup() {
+    register_post_meta( 'post', 'acme_note', array( 'sanitize_callback' => array( $this, 'clean' ), 'auth_callback' => array( $this, 'allowed' ) ) );
+    register_post_status( 'acme_done', array() );
+    wp_register_ability( 'acme/export', array( 'execute_callback' => array( $this, 'export' ), 'permission_callback' => array( $this, 'allowed' ) ) );
+  }
+  public function clean() {} public function allowed() {} public function export() {}
+}`);
+    expect(found).toEqual(['setup registers ability acme/export', 'setup registers meta acme_note', 'setup registers post_status acme_done']);
+    const { db } = open.at(-1)!;
+    expect((db.db.prepare("SELECT en.name || ' > ' || s.name AS link FROM edges e JOIN entities en ON en.id = e.src JOIN symbols s ON s.id = e.dst WHERE e.type = 'wp:dispatches' ORDER BY link").all() as { link: string }[]).map((row) => row.link))
+      .toEqual(['acme/export > allowed', 'acme/export > export', 'acme_note > allowed', 'acme_note > clean']);
+  });
+
+  test('cancelled events and safe remote requests', async () => {
+    expect(await uses(`
+function stop() { if ( wp_next_scheduled( 'acme_sync' ) ) { wp_clear_scheduled_hook( 'acme_sync' ); } as_unschedule_all_actions( 'acme_batch' ); }
+function call() { wp_safe_remote_get( 'https://api.example.com/v1' ); vip_safe_wp_remote_get( 'https://cdn.example.com/x' ); }`))
+      .toEqual(['call calls_api api_host api.example.com', 'call calls_api api_host cdn.example.com', 'stop checks action acme_sync', 'stop unschedules action acme_batch', 'stop unschedules action acme_sync']);
+  });
+});

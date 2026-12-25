@@ -11,14 +11,21 @@ import { linkRestRequests } from './requests.ts';
 import { Routes } from './routes.ts';
 import { linkObjectMeta, OBJECT_META_CALLS } from './woocommerce.ts';
 
+/** `get_`, `add_`, `update_` and `delete_` of each name, with the argument that holds the key. */
+function family(kind: string, index: number, names: string[]): Record<string, [string, number, string]> {
+  return Object.fromEntries(names.flatMap((name) => ['get', 'add', 'update', 'delete'].map((verb) => [`${verb}_${name}`, [kind, index, verb === 'get' ? 'reads' : 'writes']])));
+}
+
 const RULES: Record<string, [string, number, string]> = {
-  get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'],
+  get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], add_site_option:['option',0,'writes'], update_site_option:['option',0,'writes'], delete_site_option:['option',0,'writes'],
+  ...family('option', 1, ['blog_option', 'network_option']),
   get_theme_mod:['theme_mod',0,'reads'], set_theme_mod:['theme_mod',0,'writes'], remove_theme_mod:['theme_mod',0,'writes'],
-  get_transient:['transient',0,'reads'], set_transient:['transient',0,'writes'], delete_transient:['transient',0,'writes'], get_site_transient:['transient',0,'reads'], set_site_transient:['transient',0,'writes'],
-  get_post_meta:['meta',1,'reads'], update_post_meta:['meta',1,'writes'], add_post_meta:['meta',1,'writes'], delete_post_meta:['meta',1,'writes'], get_user_meta:['meta',1,'reads'], update_user_meta:['meta',1,'writes'], get_term_meta:['meta',1,'reads'], update_term_meta:['meta',1,'writes'], get_comment_meta:['meta',1,'reads'], update_comment_meta:['meta',1,'writes'],
+  get_transient:['transient',0,'reads'], set_transient:['transient',0,'writes'], delete_transient:['transient',0,'writes'], get_site_transient:['transient',0,'reads'], set_site_transient:['transient',0,'writes'], delete_site_transient:['transient',0,'writes'],
+  ...family('meta', 1, ['post_meta', 'user_meta', 'term_meta', 'comment_meta', 'site_meta']), ...family('meta', 2, ['metadata']), metadata_exists:['meta',2,'reads'],
+  get_user_option:['meta',0,'reads'], update_user_option:['meta',1,'writes'], delete_user_option:['meta',1,'writes'],
   current_user_can:['capability',0,'checks'], user_can:['capability',1,'checks'], add_cap:['capability',0,'writes'], remove_cap:['capability',0,'writes'],
   wp_register_script:['script',0,'registers'], wp_enqueue_script:['script',0,'enqueues'], wp_register_style:['style',0,'registers'], wp_enqueue_style:['style',0,'enqueues'],
-  add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'],
+  add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'], wp_get_ability:['ability',0,'reads'],
 };
 /**
  * `WP_CLI::add_command( 'tool', 'Tool_Command' )` with a class: WP-CLI makes
@@ -48,6 +55,16 @@ const SCHEDULERS: Record<string, number> = {
   wp_schedule_event: 2, wp_schedule_single_event: 1,
   as_schedule_single_action: 1, as_schedule_recurring_action: 2, as_schedule_cron_action: 2, as_enqueue_async_action: 0,
 };
+
+/** Functions that cancel a scheduled hook, or look one up, by the argument holding its name. */
+const SCHEDULED: Record<string, [number, string]> = {
+  wp_clear_scheduled_hook: [0, 'unschedules'], wp_unschedule_hook: [0, 'unschedules'], wp_unschedule_event: [1, 'unschedules'],
+  as_unschedule_action: [0, 'unschedules'], as_unschedule_all_actions: [0, 'unschedules'],
+  wp_next_scheduled: [0, 'checks'], wp_get_scheduled_event: [0, 'checks'], as_next_scheduled_action: [0, 'checks'], as_has_scheduled_action: [0, 'checks'],
+};
+
+/** Functions that send an HTTP request to the URL in their first argument. */
+const REMOTE = ['wp_remote_get', 'wp_remote_post', 'wp_remote_head', 'wp_remote_request', 'wp_safe_remote_get', 'wp_safe_remote_post', 'wp_safe_remote_head', 'wp_safe_remote_request', 'vip_safe_wp_remote_get'];
 
 /** Admin menu pages: the argument positions of the page slug and the render callback. */
 const ADMIN_PAGES: Record<string, { slug: number; callback: number }> = {
@@ -151,7 +168,7 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...DATABASE_CALLS,...OBJECT_META_CALLS];
+  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),...REMOTE,...Object.keys(SCHEDULED),'register_rest_route',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...DATABASE_CALLS,...OBJECT_META_CALLS];
   const routes = new Routes(facts, root);
   for (const call of facts.calls(names)) {
     const site = { path:call.path, line:call.line };
@@ -189,7 +206,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     if (ADMIN_PAGES[call.name] && call.receiver === null) adminPage(call, ADMIN_PAGES[call.name]!, facts, root);
     if (DATABASE_CALLS.includes(call.name)) linkTables(call, facts, root);
     if (OBJECT_META_CALLS.includes(call.name)) linkObjectMeta(call, facts, root);
-    if (call.name.startsWith('wp_remote_')) {
+    if (REMOTE.includes(call.name)) {
       const headers=call.args[1]?.properties?.headers?.properties;
       for(const name of Object.keys(headers??{}))facts.edge(call.owner,facts.entity('header',name),'writes',1,site);
       const url = literal(call.args[0]); if(url) { try { const host=new URL(url).host; facts.edge(call.owner,facts.entity('api_host',host),'calls_api',1,site); } catch {} }
@@ -216,6 +233,9 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     if(scheduled!==undefined && call.receiver===null){
       const name=literal(call.args[scheduled]);if(name){const hook=facts.entity('action',name);facts.edge(call.owner,hook,'schedules',1,site);}
     }
+    const cancelled = call.receiver === null ? SCHEDULED[call.name] : undefined;
+    const cancelledHook = cancelled ? literal(call.args[cancelled[0]]) : null;
+    if (cancelled && cancelledHook) facts.edge(call.owner, facts.entity('action', cancelledHook), cancelled[1], 1, site);
   }
   linkRestRequests(facts,root,routes.all);
   db.db.run("DELETE FROM aliases WHERE kind='wordpress:build'");
