@@ -122,6 +122,7 @@ app/doctype/invoice/invoice.json
 | DocType JSON | DocType and field entities, with Link, Table and Dynamic Link edges |
 | `@frappe.whitelist` methods and `frappe.call`, `frm.call`, frappe-ui and `frappe-react-sdk` calls | A cross-language `calls_method` edge from the client to the Python function |
 | Controllers by convention, client scripts, patches | Linked to their DocType |
+| `publish_realtime`, `frappe.realtime.on` and `useSocketEvent` | A realtime event entity joining the sender to its listeners |
 | `frappe.enqueue` and `frappe.enqueue_doc` | A `calls_method` edge to the function or controller method the job runs |
 | Controllers, and saving, submitting or deleting a document | Methods like `validate` and `on_update` handle that DocType's event, next to the `hooks.py` handlers, and the function that saves the document fires it |
 | `frappe.db`, `frappe.qb` and tables in raw SQL | `reads` / `writes` edges to DocTypes |
