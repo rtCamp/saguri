@@ -99,6 +99,10 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
 
   const resolver = new DottedPathResolver(db);
 
+  // The methods of a class and of its bases, the nearest one of each name.
+  const lifecycle = raw.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT ?, 0 UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type = 'extends' WHERE up.depth < 12)
+    SELECT m.id, m.name, MIN(up.depth) FROM up JOIN symbols c ON c.id = up.id JOIN symbols m ON m.file_id = c.file_id AND m.kind = 'method' AND m.qname = c.qname || '.' || m.name GROUP BY m.name`);
+
   // ------------------------------------------------------------- doctypes
   for (const file of doctypeFiles) {
     try {
@@ -119,7 +123,16 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
           .slice(0, 200),
       });
 
-      if (controller) addEdge(controller, entity, 'frappe:implements_doctype', 1.0);
+      if (controller) {
+        addEdge(controller, entity, 'frappe:implements_doctype', 1.0);
+        // Saving a document runs these on its controller, under the event name a hooks.py handler uses.
+        for (const method of lifecycle.all(controller) as { id: string; name: string }[]) {
+          if (!LIFECYCLE_EVENTS.has(method.name)) continue;
+          const event = addEntity('doc_event', `${schema.name}:${method.name}`, null, { doctype: schema.name, event: method.name, aliases: [method.name, schema.name, `${schema.name} ${method.name}`], lifecycle: true, wildcard: false, path: file.path });
+          addEdge(entity, event, 'frappe:fires', 1.0);
+          addEdge(event, method.id, 'frappe:dispatches', 1.0, { role: 'controller' });
+        }
+      }
 
       // Link fields to the DocTypes they point at.
       for (const f of fields as Record<string, unknown>[]) {
