@@ -208,12 +208,19 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
       }
     }
 
-    // override_whitelisted_methods: { original: replacement }
+    // override_whitelisted_methods: { original: replacement }. The original is
+    // usually in an app that is not indexed, so it is an entity of its own.
     for (const [original, replacement] of Object.entries(dict(assignments.override_whitelisted_methods))) {
       if (typeof replacement !== 'string') continue;
-      const from = resolver.resolve(original);
       const to = resolver.resolve(replacement);
-      if (from && to) addEdge(from.id, to.id, 'frappe:overrides', Math.min(from.confidence, to.confidence));
+      if (!to || to.confidence < 0.5) {
+        result.notes.push(`${file.path}: override_whitelisted_methods ${original} -> ${replacement} unresolved`);
+        continue;
+      }
+      const override = addEntity('method_override', original, null, { path: file.path, handler: replacement, aliases: ['override_whitelisted_methods'] });
+      addEdge(override, to.id, 'frappe:dispatches', to.confidence, { handler: replacement });
+      const from = resolver.resolve(original);
+      if (from && from.confidence >= 0.5 && from.id !== to.id) addEdge(from.id, to.id, 'frappe:overrides', Math.min(from.confidence, to.confidence));
     }
 
     // Every other key, including ones only another app reads: any dotted path

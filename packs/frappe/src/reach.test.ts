@@ -166,6 +166,7 @@ after_migrate = ["fleet.setup.sync_roles", "fleet.setup.sync_fields"]
 before_request = "fleet.setup.check_request"
 trip_summary_formatter = {"Trip": "fleet.setup.describe_trip"}
 other_app_setting = {"handler": "elsewhere.api.get"}
+override_whitelisted_methods = {"garage.api.get": "fleet.api.get"}
 `,
   'api.py': `
 def get():
@@ -189,6 +190,14 @@ def describe_trip(trip):
 def garage():
     pass
 `,
+  'fleet/api.py': `
+import frappe
+
+@frappe.whitelist()
+def get(name):
+    pass
+
+`,
 };
 
 test('an app at the root of the repository keeps to its own paths', async () => {
@@ -209,5 +218,12 @@ describe('Frappe wiring that is not written in place', () => {
     expect(resolveHook(db, 'other_app_setting')).toEqual([]);
     // An app name is not a handler, even when a function has that name.
     expect(handlers(db, 'required_apps')).toEqual([]);
+  });
+
+  test('an override names the original and never points a method at itself', async () => {
+    const db = await build(FLEET);
+    const target = db.db.prepare("SELECT f.path FROM entities en JOIN edges e ON e.src = en.id JOIN symbols s ON s.id = e.dst JOIN files f ON f.id = s.file_id WHERE en.kind = 'method_override' AND en.name = 'garage.api.get'").all() as { path: string }[];
+    expect(target.map((r) => r.path)).toEqual(['fleet/api.py']);
+    expect(db.db.prepare("SELECT count(*) c FROM edges WHERE type = 'frappe:overrides'").get()).toEqual({ c: 0 });
   });
 });
