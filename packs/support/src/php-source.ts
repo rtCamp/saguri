@@ -144,18 +144,16 @@ export function nearestMethod(raw: { prepare(sql: string): any }, classQname: st
 }
 
 /**
- * `[ $this, 'm' ]` stored under `key` in the body of `ownerId`, whether as
- * `'key' => [ $this, 'm' ]` or `$args['key'] = [ $this, 'm' ]` before the
- * array is passed on. The method name, or null.
+ * The method `[ $this, 'm' ]` names under `key` of a local options array,
+ * whether as `$args = [ 'key' => [ $this, 'm' ] ]` or
+ * `$args['key'] = [ $this, 'm' ]`. Null when several are assigned.
  */
-export function thisCallbackUnder(raw: { prepare(sql: string): any }, root: string, ownerId: string, key: string): string | null {
-  const owner = raw.prepare('SELECT s.inline_source source, s.line_start, s.line_end, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?').get(ownerId) as { source: string | null; line_start: number; line_end: number; path: string } | undefined;
-  if (!owner) return null;
-  let source = owner.source;
-  if (!source) { try { source = readFileSync(join(root, owner.path), 'utf8').split('\n').slice(owner.line_start - 1, owner.line_end).join('\n'); } catch { return null; } }
-  const quoted = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?:\\[\\s*['"]${quoted}['"]\\s*\\]\\s*=|['"]${quoted}['"]\\s*=>)\\s*(?:\\[|array\\s*\\()\\s*\\$this\\s*,\\s*['"]([A-Za-z_]\\w*)['"]`).exec(source);
-  return match ? match[1]! : null;
+export function thisCallbackUnder(raw: { prepare(sql: string): any }, root: string, ownerId: string, variable: string, key: string): string | null {
+  const source = /^\$\w+$/.test(variable) ? bodyOf(raw, root, ownerId) : null;
+  if (!source) return null;
+  const name = `\\${variable}\\s*`, quoted = `['"]${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]\\s*`;
+  const methods = new Set([...source.matchAll(new RegExp(`${name}(?:\\[\\s*${quoted}\\]\\s*=|=[^;]*?${quoted}=>)\\s*(?:\\[|array\\s*\\()\\s*\\$this\\s*,\\s*['"]([A-Za-z_]\\w*)['"]`, 'g'))].map((match) => match[1]!));
+  return methods.size === 1 ? [...methods][0]! : null;
 }
 
 /**

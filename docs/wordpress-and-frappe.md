@@ -57,7 +57,8 @@ The graph also records the accounting API host, the script handle and its depend
 | `do_action`, `apply_filters` and their variants, including docblocks above them | Hook `fires` edges; pattern names like `save_post_{$type}` match at reduced confidence |
 | `register_rest_route` (callbacks and permission callbacks), also when the routes are rows of a list, and requests from `apiFetch`, `fetch`, jQuery, axios and RTK Query | A REST route entity, and a cross-language `calls_route` edge from the JavaScript caller to the PHP callback for the same path and HTTP method |
 | AJAX requests from JavaScript, by the `action` they send | A `requests` edge from the caller to the `wp_ajax_*`, `admin_post_*` or `wc_ajax_*` hook, and on to its handler |
-| `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks |
+| `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks and `render` files |
+| Settings sections and fields, `register_setting`, meta boxes, dashboard widgets, and activation, deactivation and uninstall hooks | Entities linked to the callbacks WordPress runs later |
 | `WP_CLI::add_command`, `wp_schedule_event` | CLI command and cron event entities; cron listeners become entry points |
 | `get_option`, `update_post_meta`, transients | `reads` / `writes` edges to option, meta and transient entities |
 | `$wpdb` queries, `prepare()` and `dbDelta()` | `reads` / `writes` edges to the tables the SQL names, without the site's prefix, also when the name comes from `$wpdb->prefix`, a variable, a property or a method |

@@ -33,8 +33,8 @@ async function build(files: Record<string, string>) {
   }
   await index({ root, db, registry });
   resolve({ db });
-  runHookPass(db);
   runWordPressFacts(db, root);
+  runHookPass(db);
   runLoaderPass(db);
   return db;
 }
@@ -93,6 +93,58 @@ final class Options {
 ` });
     expect(findEntity(db, { kind: 'setting' }).items.map((s) => s.name).sort()).toEqual(['acme_count', 'acme_title']);
     expect(findEntity(db, { name: 'acme/hero', kind: 'block' }).items[0]!.handlers?.map((h) => h.qname)).toEqual(['Hero::render']);
+  });
+
+  test('callbacks handed to settings, meta boxes, widgets and lifecycle hooks', async () => {
+    const db = await build({ 'admin.php': `<?php
+class Admin {
+	public function setup() {
+		add_settings_section( 'acme_main', 'Main', array( $this, 'section' ), 'acme' );
+		add_settings_field( 'acme_key', 'Key', 'acme_field', 'acme', 'acme_main' );
+		register_setting( 'acme', 'acme_key', array( 'sanitize_callback' => array( $this, 'clean' ) ) );
+		register_setting( 'acme', 'acme_old', 'acme_clean_old' );
+		$args = array( 'type' => 'string', 'sanitize_callback' => array( $this, 'clean_later' ) );
+		register_setting( 'acme', 'acme_later', $args );
+		add_meta_box( 'acme_box', 'Tasks', array( 'Admin', 'box' ), 'post' );
+		wp_add_dashboard_widget( 'acme_widget', 'Tasks', array( $this, 'widget' ), array( $this, 'widget_form' ) );
+		register_activation_hook( __FILE__, array( $this, 'activate' ) );
+		register_uninstall_hook( __FILE__, 'acme_uninstall' );
+		add_meta_box( 'acme_guess', 'Guess', $callback, 'post' );
+	}
+	public function section() {} public function clean() {} public function clean_later() {} public static function box() {}
+	public function widget() {} public function widget_form() {} public function activate() {}
+}
+function acme_field() {} function acme_clean_old() {} function acme_uninstall() {}
+` });
+    const handlers = (kind: string, name: string) => findEntity(db, { name, kind }).items[0]?.handlers?.map((h) => h.qname);
+    expect(handlers('settings_section', 'acme_main')).toEqual(['Admin::section']);
+    expect(handlers('setting', 'acme_key')).toEqual(['Admin::clean', 'acme_field']);
+    expect(handlers('setting', 'acme_old')).toEqual(['acme_clean_old']);
+    expect(handlers('setting', 'acme_later')).toEqual(['Admin::clean_later']);
+    expect(handlers('meta_box', 'acme_box')).toEqual(['Admin::box']);
+    expect(handlers('meta_box', 'acme_guess') ?? []).toEqual([]);
+    expect(handlers('dashboard_widget', 'acme_widget')).toEqual(['Admin::widget', 'Admin::widget_form']);
+    expect(handlers('lifecycle', 'Admin::activate')).toEqual(['Admin::activate']);
+    expect(handlers('lifecycle', 'acme_uninstall')).toEqual(['acme_uninstall']);
+  });
+
+  test('a block registered by its folder reaches its render callback and its render file', async () => {
+    const db = await build({
+      'blocks.php': `<?php
+register_block_type( __DIR__ . '/blocks/hero' );
+register_block_type( __DIR__ . '/build/card', array( 'render_callback' => 'acme_card' ) );
+register_block_type( ACME_DIR . 'blocks/quote/block.json', array( 'render_callback' => 'acme_quote' ) );
+function acme_card() {} function acme_quote() {}
+`,
+      'blocks/hero/block.json': '{ "name": "acme/hero", "render": "file:./render.php" }',
+      'blocks/hero/render.php': '<?php acme_card();',
+      'src/card/block.json': '{ "name": "acme/card" }',
+      'blocks/quote/block.json': '{ "name": "acme/quote" }',
+    });
+    const handlers = (name: string) => findEntity(db, { name, kind: 'block' }).items[0]!.handlers?.map((h) => h.qname);
+    expect(handlers('acme/hero')).toEqual(['blocks/hero/render.php']);
+    expect(handlers('acme/card')).toEqual(['acme_card']);
+    expect(handlers('acme/quote')).toEqual(['acme_quote']);
   });
 
   test('a WP-CLI table built from a class list names each command and its handler', async () => {

@@ -2,6 +2,7 @@ import { parseDoc } from '@saguri/parse';
 import { readFileSync } from 'node:fs';
 import { type GraphDb, entityId } from '@saguri/core';
 import { ConstantFolder, type Literal } from '../../support/src/facts.ts';
+import { blockAt, blockFolders } from './blocks.ts';
 import { classesOf, lateBoundStrings, loopKeysOf, nearestMethod, thisCallbackUnder } from '../../support/src/php-source.ts';
 
 /**
@@ -60,6 +61,8 @@ export interface EntityCall {
   kind: string;
   /** Extra literal arguments worth keeping, by index and label. */
   extra?: Record<number, string>;
+  /** Callbacks WordPress runs later: an argument, or keys of an options array in it. */
+  callbacks?: { arg: number; keys?: string[] }[];
 }
 
 /**
@@ -72,19 +75,24 @@ export const ENTITY_CALLS: readonly EntityCall[] = [
   { fn: 'register_post_type', nameArg: 0, kind: 'post_type' },
   { fn: 'register_taxonomy', nameArg: 0, kind: 'taxonomy' },
   { fn: 'add_shortcode', nameArg: 0, kind: 'shortcode' },
-  { fn: 'register_block_type', nameArg: 0, kind: 'block' },
-  { fn: 'register_setting', nameArg: 1, kind: 'setting' },
+  { fn: 'register_block_type', nameArg: 0, kind: 'block', callbacks: [{ arg: 1, keys: ['render_callback'] }] },
+  { fn: 'register_block_type_from_metadata', nameArg: 0, kind: 'block', callbacks: [{ arg: 1, keys: ['render_callback'] }] },
+  // The third argument was the sanitize callback itself before it was an options array.
+  { fn: 'register_setting', nameArg: 1, kind: 'setting', callbacks: [{ arg: 2 }, { arg: 2, keys: ['sanitize_callback'] }] },
+  { fn: 'add_settings_section', nameArg: 0, kind: 'settings_section', extra: { 3: 'page' }, callbacks: [{ arg: 2 }] },
   // A settings page field: its id is the option the page edits.
-  { fn: 'add_settings_field', nameArg: 0, kind: 'setting', extra: { 3: 'page' } },
-  { fn: 'add_meta_box', nameArg: 0, kind: 'meta_box' },
+  { fn: 'add_settings_field', nameArg: 0, kind: 'setting', extra: { 3: 'page' }, callbacks: [{ arg: 2 }] },
+  { fn: 'add_meta_box', nameArg: 0, kind: 'meta_box', callbacks: [{ arg: 2 }] },
+  { fn: 'wp_add_dashboard_widget', nameArg: 0, kind: 'dashboard_widget', callbacks: [{ arg: 2 }, { arg: 3 }] },
   { fn: 'wp_register_script', nameArg: 0, kind: 'script' },
   { fn: 'wp_enqueue_script', nameArg: 0, kind: 'script' },
   { fn: 'wp_register_style', nameArg: 0, kind: 'style' },
   { fn: 'wp_enqueue_style', nameArg: 0, kind: 'style' },
   { fn: 'wp_schedule_event', nameArg: 2, kind: 'cron_event' },
   { fn: 'wp_schedule_single_event', nameArg: 1, kind: 'cron_event' },
-  { fn: 'register_activation_hook', nameArg: 1, kind: 'lifecycle' },
-  { fn: 'register_deactivation_hook', nameArg: 1, kind: 'lifecycle' },
+  { fn: 'register_activation_hook', nameArg: 1, kind: 'lifecycle', callbacks: [{ arg: 1 }] },
+  { fn: 'register_deactivation_hook', nameArg: 1, kind: 'lifecycle', callbacks: [{ arg: 1 }] },
+  { fn: 'register_uninstall_hook', nameArg: 1, kind: 'lifecycle', callbacks: [{ arg: 1 }] },
 ];
 
 const FRAMEWORK = 'wordpress';
@@ -190,6 +198,7 @@ export function runHookPass(db: GraphDb): HookPassResult {
        meta = excluded.meta`,
   );
 
+  const folders = blockFolders(raw);
   const seenEntities = new Set<string>();
   const addEntity = (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => {
     const id = entityId(FRAMEWORK, kind, name);
@@ -264,20 +273,11 @@ export function runHookPass(db: GraphDb): HookPassResult {
       : keyed.length
         ? keyed.map((key) => settled.map((arg, index) => index === nameIndex ? { kind: 'string', value: key } as Arg : arg))
         : [settled];
-    for (const variant of variants) {
+    for (const [index, variant] of variants.entries()) {
       if (hook) {
         handleHook(row, variant, hook, owner, addEntity, addEdge, raw, result);
       } else if (entity) {
-        handleEntity(row, variant, entity, owner, addEntity, addEdge, result);
-      }
-    }
-    // A block registered from a base class renders through the subclass:
-    // `$args['render_callback'] = [ $this, 'render' ]` in `register_block()`.
-    if (entity?.kind === 'block' && named.length) {
-      const method = thisCallbackUnder(raw, db.info.root, owner, 'render_callback');
-      for (const name of method ? named : []) {
-        const target = nearestMethod(raw, name.classQname, method!);
-        if (target) addEdge(entityId(FRAMEWORK, 'block', name.value), target, 'wp:dispatches', 0.9 * name.confidence, { role: 'render_callback', call_sites: [{ path: row.path, line: row.line, col: row.col, off: row.off }] });
+        handleEntity(row, variant, entity, owner, named[index]?.classQname ?? null, addEntity, addEdge, db, folders, result);
       }
     }
   }
@@ -618,16 +618,54 @@ function enclosingClass(row: CallbackSite, raw: GraphDb['db']): string | null {
   return found.kind === 'class' || found.kind === 'trait' || found.kind === 'enum' ? found.qname : null;
 }
 
+/** A callback nested in an options array, whose parts are stored one by one, in the shape `resolveCallback` reads. */
+export function callable(arg: Literal | undefined): Literal | undefined {
+  if (arg?.kind !== 'array' || !Array.isArray(arg.value) || arg.value.length !== 2) return arg;
+  const parts = arg.value.map((part: unknown) => typeof part === 'string' ? part : (part as Literal)?.kind === 'string' || (part as Literal)?.kind === 'expr' ? String((part as Literal & { class?: string }).class ?? (part as Literal).value) : null);
+  return parts.every((part) => part !== null) ? { kind: 'array', value: parts } : arg;
+}
+
+/**
+ * The functions an entity's registration hands to WordPress to run later. In
+ * a base class that registers one entity per subclass, `$this` is the subclass.
+ */
+function callbacksOf(row: RefRow, args: Arg[], spec: EntityCall, owner: string, runtimeClass: string | null, db: GraphDb): { role: string | null; target: CallbackTarget }[] {
+  const out: { role: string | null; target: CallbackTarget }[] = [];
+  for (const { arg, keys } of spec.callbacks ?? []) {
+    const value = args[arg] as Literal | undefined;
+    if (!value) continue;
+    for (const key of keys ?? [null]) {
+      // `$args['render_callback'] = [ $this, 'render' ];` before the call.
+      const earlier = key && value.kind === 'expr' ? thisCallbackUnder(db.db, db.info.root, owner, String(value.value), key) : null;
+      const written = earlier ? { kind: 'array', value: ['$this', earlier] } : key ? callable(value.properties?.[key]) : Object.keys(value.properties ?? {}).length ? undefined : value;
+      const own = runtimeClass && Array.isArray(written?.value) && written.value[0] === '$this' ? nearestMethod(db.db, runtimeClass, String(written.value[1])) : null;
+      const target = own ? { id: own, confidence: 0.9 } : written ? resolveCallback(written as Arg, row, db.db) : null;
+      if (target && target.confidence >= 0.5) out.push({ role: key, target });
+    }
+  }
+  return out;
+}
+
 function handleEntity(
   row: RefRow,
   args: Arg[],
   spec: EntityCall,
   owner: string,
+  runtimeClass: string | null,
   addEntity: (kind: string, name: string, definedBy: string | null, meta: Record<string, unknown>) => string,
   addEdge: (src: string, dst: string, type: string, confidence: number, meta: Record<string, unknown>) => void,
+  db: GraphDb,
+  folders: Map<string, string>,
   result: HookPassResult,
 ): void {
-  const nameArg = args[spec.nameArg];
+  const written = args[spec.nameArg];
+  const callbacks = callbacksOf(row, args, spec, owner, runtimeClass, db);
+  for (const { target } of callbacks) db.db.run('INSERT OR IGNORE INTO entry_points VALUES(?,?)', [target.id, `wordpress:${spec.kind}`]);
+  // A lifecycle callback has no name of its own: `[ $this, 'activate' ]` is named by the method it is.
+  const handler = spec.kind === 'lifecycle' && written?.kind !== 'string' && callbacks[0]
+    ? (db.db.prepare('SELECT qname FROM symbols WHERE id = ?').get(callbacks[0].target.id) as { qname: string }).qname : null;
+  const block = spec.kind === 'block' && written?.kind !== 'string' ? blockAt(written as Literal | undefined, row.path, folders) : null;
+  const nameArg: Arg | undefined = handler ?? block ? { kind: 'string', value: (handler ?? block)! } : written;
   if (!nameArg || nameArg.kind !== 'string') {
     if (nameArg) result.notes.push(`${row.path}:${row.line} ${row.name}: name is not a literal`);
     return;
@@ -639,9 +677,14 @@ function handleEntity(
     if (extra && (extra.kind === 'string' || extra.kind === 'int')) meta[label] = extra.value;
   }
 
-  const entity = addEntity(spec.kind, nameArg.value, owner, meta);
+  // A block found by its folder keeps what its block.json says.
+  const entity = block ? entityId(FRAMEWORK, spec.kind, block) : addEntity(spec.kind, nameArg.value, owner, meta);
   // Below 1 only for a `static::` constant, which a subclass may redeclare.
   addEdge(owner, entity, 'wp:registers', nameArg.confidence ?? 1.0, {
     call_sites: [{ path: row.path, line: row.line, col: row.col, off: row.off }],
   });
+  const site = { path: row.path, line: row.line, col: row.col, off: row.off };
+  for (const { role, target } of callbacks) {
+    addEdge(entity, target.id, 'wp:dispatches', target.confidence * (nameArg.confidence ?? 1), { ...(role ? { role } : {}), call_sites: [site], registrations: [{ target_id: target.id, target_confidence: target.confidence, site }] });
+  }
 }

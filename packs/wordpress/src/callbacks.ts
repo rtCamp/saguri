@@ -1,6 +1,6 @@
 import { literal, type Call, type Facts, type Literal } from '../../support/src/facts.ts';
 import { classesOf, nearestMethod } from '../../support/src/php-source.ts';
-import { resolveCallback, type CallbackTarget } from './hooks.ts';
+import { callable, resolveCallback, type CallbackTarget } from './hooks.ts';
 
 export function objectArg(arg: Literal | undefined): Record<string, unknown> {
   if (arg?.properties) return Object.fromEntries(Object.entries(arg.properties).map(([key,value])=>[key,literal(value) ?? value.value]));
@@ -9,17 +9,6 @@ export function objectArg(arg: Literal | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const match of arg.value.matchAll(/['"]?(\w+)['"]?\s*(?:=>|:)\s*(['"])(.*?)\2/g)) out[match[1]!] = match[3];
   return out;
-}
-
-/**
- * A callback argument in the shape the hook resolver reads. A callback nested
- * in an options array is stored element by element (`[{expr $this}, {string
- * get_items}]`); a top-level one is already `['$this', 'get_items']`.
- */
-function callable(arg: Literal | undefined): Literal | undefined {
-  if (arg?.kind !== 'array' || !Array.isArray(arg.value) || arg.value.length !== 2) return arg;
-  const parts = arg.value.map((part: unknown) => typeof part === 'string' ? part : (part as Literal)?.kind === 'string' || (part as Literal)?.kind === 'expr' ? String((part as Literal & { class?: string }).class ?? (part as Literal).value) : null);
-  return parts.every((part) => part !== null) ? { kind: 'array', value: parts } : arg;
 }
 
 /**
