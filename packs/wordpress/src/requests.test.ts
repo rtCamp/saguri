@@ -86,3 +86,79 @@ export function pass( options ) { return apiFetch( { path: '/acme/v1/tasks', ...
     expect(methods).toEqual([['GET', 'POST'], ['DELETE', 'GET', 'PATCH', 'PUT']]);
   });
 });
+
+/** `METHODS path > callback` for every callback of every route. */
+const routes = (db: GraphDb) =>
+  (db.db.prepare(`SELECT en.name, s.name AS callback, json_extract(en.meta, '$.methods') AS methods, ROUND(e.confidence, 2) AS confidence FROM entities en
+     JOIN edges e ON e.src = en.id AND e.type = 'wordpress:dispatches' JOIN symbols s ON s.id = e.dst WHERE en.kind = 'rest_route' ORDER BY en.name, s.name`).all() as { name: string; callback: string; methods: string }[])
+    .map((row) => `${JSON.parse(row.methods).join('|')} ${row.name} > ${row.callback}`);
+
+describe('REST routes kept in a list', () => {
+  test('rows a method returns become one route each', async () => {
+    const db = await build({
+      'routes.php': `<?php
+class Acme_Routes {
+  const BASE = 'acme/v1';
+  public function routes() {
+    return array(
+      array( 'route' => '/tasks', 'args' => array( 'methods' => 'GET', 'callback' => array( $this, 'tasks' ) ) ),
+      array( 'route' => '/people', 'args' => array( 'methods' => 'POST', 'callback' => array( $this, 'people' ), 'permission_callback' => '__return_true' ) ),
+    );
+  }
+  public function register() {
+    foreach ( $this->routes() as $route ) {
+      register_rest_route( self::BASE, $route['route'], $route['args'] );
+    }
+  }
+  public function tasks() {}
+  public function people() {}
+}`,
+      'app.js': `import apiFetch from '@wordpress/api-fetch';
+export function load() { return apiFetch( { path: '/acme/v1/tasks' } ); }`,
+    });
+    expect(routes(db)).toEqual(['POST /acme/v1/people > people', 'GET /acme/v1/tasks > tasks']);
+    expect(requested(db)).toEqual(['load > tasks']);
+  });
+
+  test('a base class registers the rows each of its subclasses declares', async () => {
+    const db = await build({
+      'base.php': `<?php
+abstract class Acme_Base {
+  abstract protected function get_routes();
+  public function register() {
+    foreach ( $this->get_routes() as $path => $args ) {
+      register_rest_route( 'acme/v1', $path, $args );
+    }
+  }
+}`,
+      'tasks.php': `<?php
+class Acme_Tasks extends Acme_Base {
+  protected function get_routes() {
+    return [ '/tasks' => [ 'methods' => 'GET', 'callback' => [ $this, 'show' ] ] ];
+  }
+  public function show() {}
+}`,
+      'notes.php': `<?php
+class Acme_Notes extends Acme_Base {
+  protected function get_routes() {
+    return [ '/notes' => [ 'methods' => 'POST', 'callback' => [ $this, 'save' ] ] ];
+  }
+  public function save() {}
+}`,
+    });
+    expect(routes(db)).toEqual(['POST /acme/v1/notes > save', 'GET /acme/v1/tasks > show']);
+  });
+
+  test('rows that are not read stay one unknown route', async () => {
+    const db = await build({
+      'routes.php': `<?php
+function acme_register( $routes ) {
+  foreach ( $routes as $route ) {
+    register_rest_route( 'acme/v1', $route['route'], $route['args'] );
+  }
+}`,
+    });
+    const names = (db.db.prepare("SELECT name FROM entities WHERE kind = 'rest_route'").all() as { name: string }[]).map((row) => row.name);
+    expect(names).toEqual(['/acme/v1/*']);
+  });
+});

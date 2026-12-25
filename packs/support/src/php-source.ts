@@ -179,3 +179,22 @@ export function loopKeysOf(raw: { prepare(sql: string): any }, root: string, own
   if (!Array.isArray(keys)) return [];
   return folder.fold(keys).flatMap((key) => key?.kind === 'string' && typeof key.value === 'string' ? [key.value] : []);
 }
+
+/** The source of a function or method, from its first line to its last. */
+export function bodyOf(raw: { prepare(sql: string): any }, root: string, id: string): string | null {
+  const row = raw.prepare('SELECT s.line_start, s.line_end, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?').get(id) as { line_start: number; line_end: number; path: string } | undefined;
+  if (!row) return null;
+  try { return readFileSync(join(root, row.path), 'utf8').split('\n').slice(row.line_start - 1, row.line_end).join('\n'); } catch { return null; }
+}
+
+/** The methods of these names in the class `ownerId` is written in, in the classes built on it, and in what it inherits. */
+export function familyMethods(raw: { prepare(sql: string): any }, ownerId: string, names: string[]): string[] {
+  if (!names.length) return [];
+  const step = (from: string, to: string) => `SELECT e.${to} FROM fam JOIN edges e ON e.${from} = fam.id AND e.type IN ('extends','implements') AND e.confidence >= 0.5`;
+  const walk = (from: string, to: string) => raw.prepare(`WITH RECURSIVE fam(id) AS (
+      SELECT c.id FROM symbols m JOIN symbols c ON c.qname = substr(m.qname, 1, length(m.qname) - length(m.name) - 2) AND c.kind IN ('class','trait','enum') WHERE m.id = ?
+      UNION ${step(from, to)})
+    SELECT DISTINCT m.id FROM fam JOIN symbols c ON c.id = fam.id JOIN symbols m ON m.kind = 'method' AND m.name IN (${names.map(() => '?').join(',')}) AND m.qname = c.qname || '::' || m.name ORDER BY m.id`)
+    .all(ownerId, ...names) as { id: string }[];
+  return [...new Set([...walk('dst', 'src'), ...walk('src', 'dst')].map((row) => row.id))].filter((id) => id !== ownerId);
+}

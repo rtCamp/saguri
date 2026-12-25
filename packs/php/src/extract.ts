@@ -259,6 +259,7 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       // 'callback' => [ $this, 'm' ] ] )`), is handed to that call: a
       // registration, which the callee or a framework pass reads, not a call.
       if (!insideArguments(node)) callableArrayRef(node, ctx);
+      recordCallbackRows(node, ctx);
       break;
     case 'return_statement': {
       const value = node.namedChildren[0];
@@ -1501,6 +1502,29 @@ function recordReturnedKeys(array: Node, ctx: Context): void {
   meta.returnsKeys = [...((meta.returnsKeys as unknown[]) ?? []), ...keys].slice(0, 50);
 }
 
+/**
+ * Rows of registrations a method builds as data
+ * (`[ [ 'route' => '/x', 'callback' => [ $this, 'show' ] ], ... ]`), for a loop
+ * elsewhere that hands each row to a registering call. Rows are told by a
+ * `callback` key somewhere inside them.
+ */
+function recordCallbackRows(array: Node, ctx: Context): void {
+  if (!ctx.callable || array.parent?.type === 'array_element_initializer') return;
+  if (insideArguments(array) && !MERGES.test(array.parent?.parent?.parent?.text.slice(0, 20) ?? '')) return;
+  if (!CALLBACK_KEY.test(array.text)) return;
+  const elements = array.namedChildren.filter((child) => child.type === 'array_element_initializer');
+  const isRow = elements.some((element) => element.namedChildren.length === 2 && /callback$/i.test(stringLiteral(element.namedChildren[0]!) ?? ''));
+  const rows = (isRow ? [{ key: null, value: array }] : elements.map((element) => ({
+    key: element.namedChildren.length === 2 ? element.namedChildren[0]! : null, value: element.namedChildren.at(-1)!,
+  }))).filter(({ value }) => value.type === 'array_creation_expression' && CALLBACK_KEY.test(value.text))
+    .map(({ key, value }) => ({ ...argumentLiteral(value, ctx), line: value.startPosition.row + 1, ...(key ? { key: argumentLiteral(key, ctx) } : {}) }));
+  if (!rows.length) return;
+  const meta = ctx.callable.meta ?? (ctx.callable.meta = {});
+  meta.callbackRows = [...((meta.callbackRows as unknown[]) ?? []), ...rows].slice(0, 200);
+}
+const CALLBACK_KEY = /callback['"]\s*=>/i;
+const MERGES = /^\\?array_(?:merge|push)\b/;
+
 /** Whether a node sits in a call's argument list, stopping at the enclosing statement. */
 function insideArguments(node: Node): boolean {
   for (let current = node.parent; current; current = current.parent) {
@@ -2102,5 +2126,8 @@ function argumentLiteral(node: Node, ctx: Context, depth = 0): Record<string, un
     return {kind:'array',value:values,properties};
   }
   const cls = classReference(node, ctx);
-  return {kind:'expr',value:node.text.slice(0,512),...(cls ? {class:cls} : {})};
+  // The text stays beside what a pass can fold: a constant, or a concatenation.
+  const constant = cls ? null : constantReference(node, ctx);
+  const concat = constant ? (/^(?:true|false|null)$/i.test(node.text) ? null : [constant]) : cls ? null : concatParts(node, ctx);
+  return {kind:'expr',value:node.text.slice(0,512),...(cls ? {class:cls} : {}),...(concat ? {concat} : {})};
 }

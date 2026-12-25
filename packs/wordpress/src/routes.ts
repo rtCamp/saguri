@@ -1,5 +1,5 @@
 import { literal, type Call, type Facts, type Literal } from '../../support/src/facts.ts';
-import { localString } from '../../support/src/php-source.ts';
+import { bodyOf, familyMethods, localString } from '../../support/src/php-source.ts';
 import { callbackFromObject, objectArg } from './callbacks.ts';
 import type { CallbackTarget } from './hooks.ts';
 
@@ -56,6 +56,44 @@ function methodsOf(option: Literal, facts: Facts): string[] | null {
   return each.every((names) => names !== null) ? each.flat() as string[] : null;
 }
 
+/**
+ * The calls a loop makes when it registers rows built elsewhere:
+ * `foreach ( $this->get_routes() as $route ) register_rest_route( $route['namespace'], ... )`.
+ * One call per row, written where the row is, so `$this` in its callbacks is
+ * the class that declares it. Empty when the arguments do not come from a row.
+ */
+function rowCalls(call: Call, facts: Facts, root: string): Call[] {
+  const names = new Set(call.args.slice(0, 3).flatMap((arg) => /^\$(\w+)/.exec(String(arg?.value ?? ''))?.[1] ?? []));
+  names.delete('this');
+  if (!names.size) return [];
+  const raw = facts.db.db;
+  const body = bodyOf(raw, root, call.owner);
+  const loop = [...(body?.matchAll(/\bas\s+(?:\$(\w+)\s*=>\s*)?\$(\w+)\s*\)/g) ?? [])].find((m) => names.has(m[2]!) || names.has(m[1] ?? ''));
+  if (!body || !loop) return [];
+  const [, keyName, rowName] = loop;
+  const fill = (arg: Literal | undefined, row: Literal & { key?: Literal }): Literal | undefined => {
+    const text = String(arg?.value ?? '').trim();
+    if (arg?.kind === 'expr') {
+      if (keyName && text === `$${keyName}`) return row.key;
+      if (text === `$${rowName}`) return row;
+      const member = new RegExp(`^\\$${rowName}\\[\\s*['"](\\w+)['"]\\s*\\]$`).exec(text);
+      if (member) return row.properties?.[member[1]!];
+    }
+    return Array.isArray(arg?.concat) ? { ...arg, concat: arg.concat.map((part) => fill(part, row) ?? part) } : arg;
+  };
+  const called = [...body.matchAll(/(?:\$this->|\bstatic::|\bself::)(\w+)\s*\(/g)].map((m) => m[1]!);
+  const out: Call[] = [];
+  for (const method of [call.owner, ...familyMethods(raw, call.owner, called)]) {
+    const found = raw.prepare("SELECT f.path, json_extract(s.meta, '$.callbackRows') AS rows FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?").get(method) as { path: string; rows: string | null } | undefined;
+    for (const row of found?.rows ? JSON.parse(found.rows) as (Literal & { key?: Literal })[] : []) {
+      const args = call.args.slice(0, 3).map((arg) => fill(arg, row));
+      if (!args[0] || !args[1] || !args[2]) continue;
+      out.push({ ...call, owner: method, path: found!.path, line: row.line ?? call.line, args: args.map((arg) => facts.constants.foldOne(arg!)) });
+    }
+  }
+  return out;
+}
+
 /** Every callback of every `register_rest_route` call, one entity per route. */
 export class Routes {
   readonly all: Route[] = [];
@@ -64,8 +102,14 @@ export class Routes {
   readonly #methods = new Map<string, Set<string>>();
   constructor(facts: Facts, root: string) { this.#facts = facts; this.#root = root; }
 
-  /** The namespace and path joined, with every callback and permission callback of every option set linked to it. */
   add(call: Call): void {
+    const rows = literal(call.args[1]) === null ? rowCalls(call, this.#facts, this.#root) : [];
+    if (!rows.length) return this.#register(call, 1);
+    for (const row of rows) this.#register(row, 0.95);
+  }
+
+  /** The namespace and path joined, with every callback and permission callback of every option set linked to it. */
+  #register(call: Call, certainty: number): void {
     const facts = this.#facts, site = { path: call.path, line: call.line };
     const local = (variable: string) => localString(facts.db.db, this.#root, call.owner, variable);
     const namespace = routePart(call.args[0], local), route = routePart(call.args[1], local);
@@ -76,7 +120,7 @@ export class Routes {
     }
     const path = `/${namespace.text.replace(/^\/+|\/+$/g, '')}/${route.text.replace(/^\/+/, '')}`;
     const pattern = namespace.pattern || route.pattern;
-    const written = Math.min(namespace.confidence, route.confidence);
+    const written = Math.min(namespace.confidence, route.confidence) * certainty;
     const confidence = written * (pattern ? 0.7 : 1);
     const methods = this.#methods.get(path) ?? new Set<string>();
     this.#methods.set(path, methods);
