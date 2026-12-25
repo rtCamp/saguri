@@ -167,6 +167,7 @@ before_request = "fleet.setup.check_request"
 trip_summary_formatter = {"Trip": "fleet.setup.describe_trip"}
 other_app_setting = {"handler": "elsewhere.api.get"}
 override_whitelisted_methods = {"garage.api.get": "fleet.api.get"}
+doc_events = {"Trip": {"on_update": "fleet.setup.trip_changed"}}
 `,
   'api.py': `
 def get():
@@ -189,6 +190,9 @@ def describe_trip(trip):
 
 def garage():
     pass
+
+def trip_changed(doc, method=None):
+    pass
 `,
   'fleet/api.py': `
 import frappe
@@ -197,6 +201,29 @@ import frappe
 def get(name):
     pass
 
+`,
+  'fleet/ops/doctype/trip/trip.json': JSON.stringify({ doctype: 'DocType', name: 'Trip', module: 'Ops', fields: [] }),
+  'fleet/ops/doctype/trip/trip.py': `
+from fleet.base import Tracked
+
+class Trip(Tracked):
+    def on_update(self):
+        pass
+`,
+  'fleet/base.py': `
+class Tracked:
+    def validate(self):
+        pass
+
+    def on_update(self):
+        pass
+`,
+  'fleet/jobs.py': `
+import frappe
+
+def store(name):
+    trip = frappe.new_doc("Trip")
+    trip.insert()
 `,
 };
 
@@ -218,6 +245,13 @@ describe('Frappe wiring that is not written in place', () => {
     expect(resolveHook(db, 'other_app_setting')).toEqual([]);
     // An app name is not a handler, even when a function has that name.
     expect(handlers(db, 'required_apps')).toEqual([]);
+  });
+
+  test('saving a document reaches its controller, inherited methods included', async () => {
+    const db = await build(FLEET);
+    expect(handlers(db, 'Trip:on_update')).toEqual(['Trip.on_update', 'trip_changed']);
+    expect(handlers(db, 'Trip:validate')).toEqual(['Tracked.validate']);
+    expect(resolveHook(db, 'Trip:validate')[0]!.firedBy.map((site) => site.qname)).toEqual(['store']);
   });
 
   test('an override names the original and never points a method at itself', async () => {

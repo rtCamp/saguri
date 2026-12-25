@@ -93,7 +93,8 @@ sgr hook Invoice:on_submit
 
 ```
 frappe doc_event Invoice:on_submit
-Handlers: 1 of 1
+Handlers: 2 of 2
+  app/doctype/invoice/invoice.py:3 Invoice.on_submit id=7514a18c priority=10 confidence=1 resolution=local
   app/api.py:13 on_invoice_submit id=4a515feb priority=10 confidence=1 resolution=local
 Fired by: 0 of 0
 Removals: 0
@@ -121,6 +122,7 @@ app/doctype/invoice/invoice.json
 | DocType JSON | DocType and field entities, with Link, Table and Dynamic Link edges |
 | `@frappe.whitelist` methods and `frappe.call` / `frm.call` | A cross-language `calls_method` edge from the client to the Python function |
 | Controllers by convention, client scripts, patches | Linked to their DocType |
+| Controllers, and saving, submitting or deleting a document | Methods like `validate` and `on_update` handle that DocType's event, next to the `hooks.py` handlers, and the function that saves the document fires it |
 | `frappe.db` and `frappe.qb` access | `reads` / `writes` edges to DocTypes |
 | Override chains across apps | Followed through `override_*` and `extend_doctype_class` |
 

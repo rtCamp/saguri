@@ -51,7 +51,7 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       }
     }
     const doctype=documents.get(`${call.path}:${call.owner}:${receiver}`);
-    const events=({save:['before_validate','validate','before_save','on_update'],insert:['before_insert','before_validate','validate','before_save','after_insert','on_update'],submit:['before_submit','on_submit'],cancel:['before_cancel','on_cancel'],delete:['on_trash','after_delete']} as Record<string,string[]>)[call.name];
+    const events=({save:['before_validate','validate','before_save','on_update'],insert:['before_insert','before_validate','validate','before_save','after_insert','on_update'],submit:['before_validate','validate','before_submit','on_update','on_submit'],cancel:['before_cancel','on_cancel'],delete:['on_trash','after_delete']} as Record<string,string[]>)[call.name];
     if(doctype&&events)for(const entity of eventTargets){const [target,event]=entity.name.split(':');if((target===doctype||target==='*')&&events.includes(event!))facts.edge(call.owner,entity.id,'doc_event',target==='*'?0.6:0.8,{condition:'document operation succeeds; hooks depend on installed apps',path:call.path,line:call.line});}
     if(receiver==='frappe.ui.form' && call.name==='on'){const name=literal(call.args[0]);if(name){facts.entity('client_script',call.path,call.owner,{doctype:name});facts.entry(call.owner,'client_handler');}}
   }
