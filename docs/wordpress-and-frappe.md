@@ -117,12 +117,14 @@ app/doctype/invoice/invoice.json
 
 | Wiring | Becomes |
 | --- | --- |
-| `hooks.py`, read as data | Doc events (including `*`), scheduler events, `override_*`, `extend_doctype_class`, fixtures, permissions, `doctype_js` and website routes |
+| `hooks.py`, read as data | Doc events (including `*`), scheduler events, `override_*` and `extend_doctype_class`. Any other key, such as `after_migrate`, `before_request` or one that only another app reads, links to the functions it names |
 | DocType JSON | DocType and field entities, with Link, Table and Dynamic Link edges |
 | `@frappe.whitelist` methods and `frappe.call` / `frm.call` | A cross-language `calls_method` edge from the client to the Python function |
 | Controllers by convention, client scripts, patches | Linked to their DocType |
 | `frappe.db` and `frappe.qb` access | `reads` / `writes` edges to DocTypes |
 | Override chains across apps | Followed through `override_*` and `extend_doctype_class` |
+
+**Apps outside the index stay outside.** A path into an app you haven't indexed, such as `frappe.client.get`, is left unresolved, not matched to a local function with the same last name. To follow wiring between apps, index the bench's `apps` folder.
 
 ## What neither pack can see
 
