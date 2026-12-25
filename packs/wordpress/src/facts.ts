@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
-import { classesOf, lateBoundStrings, localString, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
+import { lateBoundStrings, localString, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
-import { resolveCallback, type CallbackTarget } from './hooks.ts';
+import { callbackFromObject, objectArg, resolveTarget } from './callbacks.ts';
+import { linkRestRequests, requestAt, type Request } from './requests.ts';
+import { Routes } from './routes.ts';
 
 const RULES: Record<string, [string, number, string]> = {
   get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'],
@@ -16,102 +18,6 @@ const RULES: Record<string, [string, number, string]> = {
   wp_register_script:['script',0,'registers'], wp_enqueue_script:['script',0,'enqueues'], wp_register_style:['style',0,'registers'], wp_enqueue_style:['style',0,'enqueues'],
   add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'],
 };
-function objectArg(arg: Literal | undefined): Record<string, unknown> {
-  if (arg?.properties) return Object.fromEntries(Object.entries(arg.properties).map(([key,value])=>[key,literal(value) ?? value.value]));
-  if (arg?.kind === 'object') return Object.fromEntries(Object.entries(arg.value as Record<string,Literal>).map(([key,value])=>[key,literal(value) ?? value.value]));
-  if (arg?.kind !== 'expr' || typeof arg.value !== 'string') return {};
-  const out: Record<string, unknown> = {};
-  for (const match of arg.value.matchAll(/['"]?(\w+)['"]?\s*(?:=>|:)\s*(['"])(.*?)\2/g)) out[match[1]!] = match[3];
-  return out;
-}
-/**
- * A callback argument in the shape the hook resolver reads. A callback nested
- * in an options array is stored element by element (`[{expr $this}, {string
- * get_items}]`); a top-level one is already `['$this', 'get_items']`.
- */
-function callable(arg: Literal | undefined): Literal | undefined {
-  if (arg?.kind !== 'array' || !Array.isArray(arg.value) || arg.value.length !== 2) return arg;
-  const parts = arg.value.map((part: unknown) => typeof part === 'string' ? part : (part as Literal)?.kind === 'string' || (part as Literal)?.kind === 'expr' ? String((part as Literal & { class?: string }).class ?? (part as Literal).value) : null);
-  return parts.every((part) => part !== null) ? { kind: 'array', value: parts } : arg;
-}
-
-/**
- * Resolves a callback the way hook callbacks resolve -- `[$this, 'method']`
- * against the class the call is written in, `'Class::method'`, a function
- * name, or a closure -- and falls back to a plain name lookup.
- */
-function resolveTarget(arg: Literal | undefined, call: Call, facts: Facts): CallbackTarget | null {
-  const shaped = callable(arg);
-  if (!shaped) return null;
-  const site = facts.db.db.prepare('SELECT f.id AS file_id, s.qname AS owner_qname FROM files f LEFT JOIN symbols s ON s.id = ? WHERE f.path = ?').get(call.owner, call.path) as { file_id: number; owner_qname: string | null } | undefined;
-  // Below 0.5 the resolver is guessing between same-named functions: not
-  // enough to mark one of them as an entry point.
-  const hit = site ? resolveCallback(shaped as never, { ...site, owner: call.owner }, facts.db.db) : null;
-  if (hit && hit.confidence >= 0.5) return hit;
-  // `array( $handler, 'callback' )` on a local object: the class it was built from.
-  const value = (shaped as Literal).value;
-  if (Array.isArray(value) && value.length === 2 && /^\$\w+$/.test(String(value[0])) && value[0] !== '$this') {
-    const classes = classesOf(facts.db.db, facts.db.info.root, call.owner, { kind: 'expr', value: String(value[0]) });
-    const targets = [...new Set(classes.map((cls) => nearestMethod(facts.db.db, cls, String(value[1]))).filter((id): id is string => !!id))];
-    if (targets.length === 1) return { id: targets[0]!, confidence: 0.85 };
-  }
-  const loose = facts.callback(shaped, call);
-  return loose ? { id: loose, confidence: 1 } : null;
-}
-
-function callbackFromObject(arg: Literal | undefined, key: string, call: Call, facts: Facts): CallbackTarget | null {
-  const nested = arg?.properties?.[key] ?? (arg?.kind === 'object' ? arg.value?.[key] : undefined);
-  if (nested) return resolveTarget(nested, call, facts);
-  const value = objectArg(arg)[key];
-  if (typeof value === 'string') { const id = facts.lookup(value, call.path); return id ? { id, confidence: 1 } : null; }
-  const text = String(arg?.value ?? '');
-  const match = text.match(new RegExp(`['"]?${key}['"]?\\s*(?:=>|:)\\s*([A-Za-z_][\\w:]*)`));
-  const id = match ? facts.lookup(match[1]!,call.path) : null;
-  return id ? { id, confidence: 1 } : null;
-}
-
-/**
- * A route's namespace or path. A literal (or a folded constant, property or
- * concatenation) is exact; a concatenation with pieces that cannot be read is
- * a pattern, `*` standing for each unknown piece.
- */
-function routePart(arg: Literal | undefined, local?: (variable: string) => string | null): { text: string; pattern: boolean; confidence: number } | null {
-  const exact = literal(arg);
-  if (exact !== null) return { text: exact, pattern: false, confidence: arg!.confidence ?? 1 };
-  // `$namespace = 'acme/v' . $version;` assigned once in the same method.
-  const variable = arg?.kind === 'expr' && typeof arg.value === 'string' && /^\$\w+$/.test(arg.value) && local ? local(arg.value) : null;
-  if (variable) return { text: variable, pattern: false, confidence: 0.95 };
-  // Anything else written there (a variable, an unfolded constant, a call)
-  // is one unknown piece.
-  const pieces = Array.isArray(arg?.concat) ? arg.concat.map((part) => literal(part) ?? '*')
-    : arg?.kind === 'pattern' ? (arg as { segments?: string[]; prefix?: string }).segments ?? [String((arg as { prefix?: string }).prefix ?? ''), '*']
-    : arg ? ['*'] : null;
-  const text = pieces?.join('').replace(/\*+/g, '*');
-  return text ? { text, pattern: true, confidence: 1 } : null;
-}
-
-/**
- * The option sets of a route: one array of options, or a list of them (one
- * per method), as `register_rest_route` accepts both.
- */
-function routeOptions(arg: Literal | undefined): Literal[] {
-  if (arg?.properties && Object.keys(arg.properties).some((key) => key !== 'schema' && key !== 'args')) return [arg];
-  const items = (arg as { items?: Literal[] } | undefined)?.items;
-  return Array.isArray(items) ? items.filter((item) => item?.kind === 'array') : arg ? [arg] : [];
-}
-
-/** A route with regex groups (`/acme/v1/items/(?P<id>\d+)`), each group one path segment. */
-function routeGroups(path: string): RegExp | null {
-  if (!path.includes('(')) return null;
-  const parts = path.split(/\(\?P<\w+>[^)]*\)|\([^)]*\)/);
-  return new RegExp('^' + parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]+') + '$');
-}
-
-/** `/acme/v1/items/(?P<id>\d+)` or a `*` pattern route, as a matcher for request paths. */
-function routeMatcher(route: { path: string; pattern: boolean }): RegExp | null {
-  if (!route.pattern) return null;
-  return new RegExp('^' + route.path.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
-}
 /**
  * `WP_CLI::add_command( 'tool', 'Tool_Command' )` with a class: WP-CLI makes
  * each public method a subcommand, `wp tool list-providers` for
@@ -244,8 +150,8 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
   const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
-  const routes: {path:string;callback:string;pattern:boolean;confidence:number}[] = [];
-  const requests: {path:string;owner:string}[] = [];
+  const routes = new Routes(facts, root);
+  const requests: Request[] = [];
   for (const call of facts.calls(names)) {
     const site = { path:call.path, line:call.line };
     // `$wp_customize->add_setting( 'name', [ 'type' => 'theme_mod', 'sanitize_callback' => ... ] )`:
@@ -294,36 +200,8 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       const url = literal(call.args[0]); if(url) { try { const host=new URL(url).host; facts.edge(call.owner,facts.entity('api_host',host),'calls_api',1,site); } catch {} }
     }
     if (call.name === 'header') { const value=literal(call.args[0]); if(value) facts.edge(call.owner,facts.entity('header',value.split(':')[0]!),'writes',1,site); }
-    if (call.name === 'register_rest_route') {
-      // One route, one entity: the namespace and path joined, with every
-      // callback and permission callback of every option set linked to it.
-      const local=(variable:string)=>localString(facts.db.db,root,call.owner,variable);
-      const namespace=routePart(call.args[0],local), route=routePart(call.args[1],local);
-      // A pattern needs something literal to match on: `/*/*` names nothing.
-      const known=!!namespace && !!route && /[^/*]/.test(namespace.text+route.text);
-      if(namespace && route && known){
-        const path=`/${namespace.text.replace(/^\/+|\/+$/g,'')}/${route.text.replace(/^\/+/, '')}`;
-        const pattern=namespace.pattern||route.pattern;
-        const confidence=Math.min(namespace.confidence,route.confidence)*(pattern?0.7:1);
-        const options=routeOptions(call.args[2]);
-        const callbacks:CallbackTarget[]=[], permissions:CallbackTarget[]=[];
-        const methods=new Set<string>();
-        for(const option of options){
-          const callback=callbackFromObject(option,'callback',call,facts); if(callback)callbacks.push(callback);
-          const permission=callbackFromObject(option,'permission_callback',call,facts); if(permission)permissions.push(permission);
-          const method=literal(option.properties?.methods); if(method)for(const name of method.split(/[\s,]+/))if(name)methods.add(name.toUpperCase());
-        }
-        const entity=facts.entity('rest_route',path,callbacks[0]?.id??null,{...site, ...objectArg(call.args[2]), namespace:namespace.text, route:route.text, ...(pattern?{pattern:true}:{}), ...(methods.size?{methods:[...methods].sort()}:{})});
-        facts.edge(call.owner,entity,'registers',confidence,site);
-        for(const callback of callbacks){facts.edge(entity,callback.id,'dispatches',callback.confidence*confidence);facts.entry(callback.id,'rest_route');routes.push({path,callback:callback.id,pattern,confidence:Math.min(namespace.confidence,route.confidence)});}
-        for(const permission of permissions){facts.edge(entity,permission.id,'dispatches',permission.confidence*confidence,{role:'permission_callback'});facts.entry(permission.id,'rest_route');}
-      } else facts.notes.push(`${call.path}:${call.line} register_rest_route: route is not statically known`);
-    }
-    if(call.name==='apiFetch') {
-      // A template literal path (`/acme/v1/items/${ id }`) is a request with a wildcard part.
-      const path=objectArg(call.args[0]).path;
-      if(typeof path==='string')requests.push({path:path.startsWith('`')?path.slice(1,-1).replace(/\$\{[^}]*\}/g,'*'):path,owner:call.owner});
-    }
+    if (call.name === 'register_rest_route') routes.add(call);
+    if (call.name === 'apiFetch') { const request = requestAt(call, root); if (request) requests.push(request); }
     if(call.name==='add_shortcode'){
       const target=resolveTarget(call.args[1],call,facts);
       if(target){
@@ -345,15 +223,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       const name=literal(call.args[scheduled]);if(name){const hook=facts.entity('action',name);facts.edge(call.owner,hook,'schedules',1,site);}
     }
   }
-  for(const request of requests)for(const route of routes){
-    const path=request.path.split('?')[0]!;
-    const wildcard=path.includes('*');
-    // A wildcard part of the request stands for one path segment; a route's
-    // `(?P<id>\d+)` group accepts one.
-    const probe=wildcard?path.replace(/\*/g,'0'):path;
-    const matcher=routeMatcher(route)??routeGroups(route.path);
-    if(matcher?matcher.test(probe):probe===route.path)facts.edge(request.owner,route.callback,'calls_route',(route.pattern||wildcard?0.6:0.95)*route.confidence);
-  }
+  linkRestRequests(facts,requests,routes.all);
   db.db.run("DELETE FROM aliases WHERE kind='wordpress:build'");
   runFrontendFacts(facts,root);
   for(const file of facts.files('*block.json')) {

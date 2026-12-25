@@ -2,7 +2,7 @@ import { entityId, type GraphDb } from '@saguri/core';
 import { scanSecrets } from '../../../packages/indexer/src/secrets.ts';
 
 export interface Literal { kind: string; value?: any; line?: number; properties?: Record<string, Literal>; target?: string; raw?: string; late?: boolean; parent?: boolean; fallback?: string; trait?: boolean; constant?: string; confidence?: number; concat?: Literal[]; }
-export interface Call { id: number; name: string; receiver: string | null; args: Literal[]; path: string; line: number; owner: string; meta: Record<string, any>; }
+export interface Call { id: number; name: string; receiver: string | null; args: Literal[]; path: string; line: number; off: number; owner: string; meta: Record<string, any>; }
 export class Facts {
   readonly db: GraphDb;
   readonly framework: string;
@@ -40,7 +40,7 @@ export class Facts {
       SELECT DISTINCT scope_id,scope_id,0 FROM refs WHERE name IN (${names.map(() => '?').join(',')}) AND scope_id IS NOT NULL
       UNION ALL SELECT o.scope_id,s.parent_id,o.depth+1 FROM owners o JOIN scopes s ON s.id=o.cur WHERE s.parent_id IS NOT NULL AND o.depth<64
     ), nearest AS (SELECT o.scope_id, sc.symbol_id, MIN(o.depth) depth FROM owners o JOIN scopes sc ON sc.id=o.cur WHERE sc.symbol_id IS NOT NULL GROUP BY o.scope_id)
-    SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names, ...names) as any[];
+    SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,r.off,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names, ...names) as any[];
     return rows.map((row) => { const meta = JSON.parse(row.meta); return { ...row, meta, args: this.constants.fold(meta.args ?? []) }; });
   }
   /** Files a pack reads for facts; test fixtures (a block.json under tests/) are not the product's. */
