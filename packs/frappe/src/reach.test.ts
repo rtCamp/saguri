@@ -204,6 +204,34 @@ import frappe
 def get(name):
     pass
 
+@frappe.whitelist()
+def close_trip(name):
+    pass
+
+@frappe.whitelist()
+def reopen_trip(name):
+    pass
+`,
+  'web/names.ts': `export const API = 'fleet.api'\n`,
+  'web/trips.tsx': `
+import { useFrappeGetCall, useFrappePostCall } from 'frappe-react-sdk'
+import { API } from './names'
+export function useTrip(name: string) { return useFrappeGetCall(\`\${API}.get\`, { name }) }
+export function useToggle(open: boolean) {
+  return useFrappePostCall(open
+    ? 'fleet.api.close_trip'
+    : 'fleet.api.reopen_trip')
+}
+export function useReplaced() { return useFrappeGetCall('garage.api.get') }
+export function useProps({ API }: { API: string }) { return useFrappeGetCall(\`\${API}.get\`) }
+export const useArrow = API => useFrappeGetCall(\`\${API}.get\`)
+export function useParameter(API: string) { return useFrappeGetCall(\`\${API}.get\`) }
+export function useForeign() { return useFrappeGetCall('frappe.client.helper') }
+export function useUnknown(method: string) { return useFrappeGetCall(\`fleet.api.\${method}\`) }
+`,
+  'fleet/public/js/trip.js': `
+const CLOSE = 'fleet.api.close_trip';
+export function closeTrip(frm) { return frm.call({ method: CLOSE }); }
 `,
   'fleet/ops/doctype/trip/trip.json': JSON.stringify({ doctype: 'DocType', name: 'Trip', module: 'Ops', fields: [] }),
   'fleet/ops/doctype/trip/trip.py': `
@@ -299,6 +327,12 @@ describe('Frappe wiring that is not written in place', () => {
     expect(handlers(db, 'Trip:on_update')).toEqual(['Trip.on_update', 'trip_changed']);
     expect(handlers(db, 'Trip:validate')).toEqual(['Tracked.validate']);
     expect(resolveHook(db, 'Trip:validate')[0]!.firedBy.map((site) => site.qname)).toEqual(['store']);
+  });
+
+  test('frontend calls reach Python through templates, constants, conditions and overrides', async () => {
+    const db = await build(FLEET);
+    const calls = (db.db.prepare("SELECT s.name || ' > ' || d.name AS link FROM edges e JOIN symbols d ON d.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.lang <> 'python' AND e.type = 'frappe:calls_method' ORDER BY 1").all() as { link: string }[]).map((r) => r.link);
+    expect(calls).toEqual(['closeTrip > close_trip', 'useReplaced > get', 'useToggle > close_trip', 'useToggle > reopen_trip', 'useTrip > get']);
   });
 
   test('jobs are found by constant, import, module, keyword and method', async () => {
