@@ -264,7 +264,7 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       const value = node.namedChildren[0];
       const classes = value?.type === 'array_creation_expression' ? onlyClassNames(value) : [];
       if (classes.length > 0) classListRefs(classes, ctx, 'return');
-      if (value?.type === 'array_creation_expression') recordReturnedKeys(value, ctx);
+      if (value?.type === 'array_creation_expression') { recordReturnedKeys(value, ctx); recordReturnedRows(value, ctx); }
       break;
     }
     case 'object_creation_expression':
@@ -1499,6 +1499,20 @@ function recordReturnedKeys(array: Node, ctx: Context): void {
   if (!keys.length) return;
   const meta = ctx.callable.meta ?? (ctx.callable.meta = {});
   meta.returnsKeys = [...((meta.returnsKeys as unknown[]) ?? []), ...keys].slice(0, 50);
+}
+
+/**
+ * The rows of a returned list of registrations
+ * (`array( array( 'route' => '/x', 'args' => array( 'callback' => ... ) ), ... )`),
+ * for a pass that follows a loop over the method's result. Other lists are not
+ * kept, so a method returning plain data does not grow the graph.
+ */
+function recordReturnedRows(array: Node, ctx: Context): void {
+  if (!ctx.callable) return;
+  const rows = array.namedChildren.map((element) => element.namedChildren[0])
+    .filter((row) => row?.type === 'array_creation_expression' && /callback['"]\s*=>/.test(row.text))
+    .map((row) => argumentLiteral(row!, ctx));
+  if (rows.length) (ctx.callable.meta ??= {}).returnsRows = rows;
 }
 
 /** Whether a node sits in a call's argument list, stopping at the enclosing statement. */

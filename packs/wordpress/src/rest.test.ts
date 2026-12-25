@@ -73,6 +73,32 @@ export function loadItems() { return apiFetch( { path: '/acme/v1/items' } ); }`,
     } finally { db.close(); }
   });
 
+  test('routes returned as a list and registered in a loop each keep their own callback', async () => {
+    const { db } = await build({
+      'routes.php': `<?php
+class Acme_Routes {
+  public function routes() {
+    return array(
+      array( 'route' => '/tasks', 'args' => array( 'methods' => 'GET', 'callback' => array( $this, 'list_tasks' ) ) ),
+      array( 'route' => '/people', 'args' => array( 'methods' => 'GET', 'callback' => array( $this, 'list_people' ) ) ),
+    );
+  }
+  public function register() {
+    foreach ( $this->routes() as $route ) {
+      register_rest_route( 'acme/v1', $route['route'], $route['args'] );
+    }
+  }
+  public function list_tasks() {}
+  public function list_people() {}
+}`,
+    });
+    try {
+      expect(routes(db).map((route) => route.name)).toEqual(['/acme/v1/people', '/acme/v1/tasks']);
+      expect(dispatched(db, 'rest_route', '/acme/v1/tasks')).toEqual(['Acme_Routes::list_tasks']);
+      expect(dispatched(db, 'rest_route', '/acme/v1/people')).toEqual(['Acme_Routes::list_people']);
+    } finally { db.close(); }
+  });
+
   test('a request reaches the callback of its own HTTP method, and every callback when its method is unknown', async () => {
     const { db } = await build({
       'tasks.php': `<?php

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
-import { classesOf, lateBoundStrings, localString, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
+import { classesOf, lateBoundStrings, localString, loopRowsOf, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 import { resolveCallback, type CallbackTarget } from './hooks.ts';
@@ -111,6 +111,20 @@ function httpMethods(arg: Literal | undefined): string[] | null {
     return each.includes(null) ? null : each.flat() as string[];
   }
   return literal(arg)?.toUpperCase().split(/[\s,]+/) ?? REST_METHODS[/\bWP_REST_Server::(\w+)$/.exec(String(arg.value))?.[1] ?? ''] ?? null;
+}
+
+/**
+ * `foreach ( $this->routes() as $route ) register_rest_route( 'acme/v1', $route['route'], $route['args'] )`:
+ * one call per row of the returned list, or the call as written when it is not in such a loop.
+ */
+function routeCalls(call: Call, root: string, facts: Facts): Call[] {
+  const variable = /^(\$\w+)\[/.exec(String(call.args[1]?.value))?.[1];
+  const rows = variable ? loopRowsOf(facts.db.db, root, call.owner, variable) : [];
+  if (!rows.length) return [call];
+  return rows.map((row) => ({ ...call, args: call.args.map((arg) => {
+    const [, from, key] = /^(\$\w+)\[\s*['"](\w+)['"]\s*\]$/.exec(String(arg.value)) ?? [];
+    return from === variable ? row.properties?.[key!] ?? arg : arg;
+  }) }));
 }
 
 /** A route with regex groups (`/acme/v1/items/(?P<id>\d+)`), each group one path segment. */
@@ -259,7 +273,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
   const routes: {path:string;callback:string;pattern:boolean;confidence:number;methods:string[]|null}[] = [];
   const requests: {path:string;owner:string;methods:string[]|null}[] = [];
-  for (const call of facts.calls(names)) {
+  for (const call of facts.calls(names).flatMap((found) => found.name === 'register_rest_route' ? routeCalls(found, root, facts) : [found])) {
     const site = { path:call.path, line:call.line };
     // `$wp_customize->add_setting( 'name', [ 'type' => 'theme_mod', 'sanitize_callback' => ... ] )`:
     // a Customizer setting, stored as a theme mod unless its type says option.
