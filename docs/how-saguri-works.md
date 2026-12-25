@@ -109,7 +109,7 @@ All language and framework knowledge lives in packs, so adding a framework never
 
 | Pack | What it understands |
 | --- | --- |
-| PHP | Namespaces, `use`, traits, docblock types, Composer autoloading |
+| PHP | Namespaces, `use`, traits, docblock types, Composer autoloading, and shared `get_instance()` methods, followed to the constructor of the class they are called on |
 | JS / TS | ES modules and CommonJS, re-exports, `tsconfig` path aliases, workspace packages, JSX |
 | Python | Packages, relative imports, third-party imports as dependencies |
 | WordPress | Hooks with priorities (including names written as constants), REST routes, post types, taxonomies, blocks, shortcodes, WP-CLI commands, cron events, options, meta keys, script handles, `$wpdb` tables, `theme.json` |
