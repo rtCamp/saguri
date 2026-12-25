@@ -1,8 +1,9 @@
 import { parseDoc } from '@saguri/parse';
 import { readFileSync } from 'node:fs';
 import { type GraphDb, entityId } from '@saguri/core';
-import { ConstantFolder, type Literal } from '../../support/src/facts.ts';
+import { ConstantFolder, Facts, type Call, type Literal } from '../../support/src/facts.ts';
 import { classesOf, lateBoundStrings, loopKeysOf, nearestMethod, thisCallbackUnder } from '../../support/src/php-source.ts';
+import { scriptString } from '../../support/src/script-strings.ts';
 
 /**
  * The WordPress hook graph.
@@ -282,6 +283,17 @@ export function runHookPass(db: GraphDb): HookPassResult {
     }
   }
 
+  // Only a hook some handler listens for is linked: the action name alone does
+  // not say which of these a request reaches.
+  const listened = raw.prepare("SELECT 1 FROM edges WHERE dst=? AND type='wp:listens' LIMIT 1");
+  for (const call of new Facts(db, FRAMEWORK).calls(['post', 'get', 'ajax'])) {
+    if (call.receiver !== 'jQuery' && call.receiver !== '$') continue;
+    for (const name of ajaxHooks(db, call)) {
+      const id = entityId(FRAMEWORK, 'action', name);
+      if (listened.get(id)) addEdge(call.owner, id, 'wp:fires', 0.9, { call_sites: [{ path: call.path, line: call.line }] });
+    }
+  }
+
   // A lexical add/remove pair is evidence of a temporary registration, not a
   // claim that both calls execute on every runtime path.
   for (const edge of raw.prepare("SELECT src,dst,meta FROM edges WHERE type='wp:listens'").all() as {src:string;dst:string;meta:string}[]) {
@@ -325,6 +337,14 @@ export function runHookPass(db: GraphDb): HookPassResult {
   }
   raw.exec(`DROP TABLE IF EXISTS _owner`);
   return result;
+}
+
+/** The hooks a jQuery request may fire: `admin-ajax.php` and `admin-post.php` build theirs from the `action` sent. */
+function ajaxHooks(db: GraphDb, call: Call): string[] {
+  const data = call.name === 'ajax' ? call.args[0]?.value?.data : call.args[1];
+  const action = data?.kind === 'object' ? scriptString(db, data.value.action, call.scope) : null;
+  if (!action || action.includes('*')) return [];
+  return ['wp_ajax_', 'wp_ajax_nopriv_', 'admin_post_', 'admin_post_nopriv_'].map((prefix) => prefix + action);
 }
 
 function parseArgs(meta: string): Arg[] {
