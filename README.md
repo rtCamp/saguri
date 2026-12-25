@@ -41,6 +41,7 @@ sgr refs save_invoice --callers --repo /path/to/project
 - **Languages:** JavaScript, TypeScript, TSX and Vue `<script>` blocks, PHP and Python, parsed with pinned native Tree-sitter grammars. npm and Composer manifests and lockfiles, GitHub workflow files and PHPUnit configs are recorded as configuration facts.
 - **Framework hops:** WordPress hooks (`add_action`/`do_action` and filters), REST routes and their callbacks, cron events, WP-CLI commands, blocks, options and meta; Frappe `frappe.call` methods, `hooks.py` doc events and scheduler jobs, and DocType wiring. `path` and `trace` follow these hops across languages, for example JavaScript → REST route → PHP → hook listener.
 - **Flows and clusters:** indexing stores execution flows from entry points and groups them into flow families and graph communities.
+- **Diagrams:** `--format mermaid` draws `path`, `trace`, `impact` and `flow` as [Mermaid flowcharts](docs/commands.md#diagrams) you can paste into a pull request.
 - **Offline and deterministic:** no network access at query time, no model calls, no embeddings. Every edge carries a confidence; ambiguity is labelled rather than guessed.
 - **Token budgets:** query output is bounded. `--budget` caps estimated tokens, long results return a cursor, and `show` returns a whole small body or an outline of a large one.
 

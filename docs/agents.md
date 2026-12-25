@@ -66,6 +66,7 @@ The skill teaches these habits; they are worth knowing if you write your own ins
 - **Batch independent lookups.** Each extra round trip costs an agent the whole conversation again.
 - **Read large functions in parts** with `source --find` or `source --lines`, rather than the whole body.
 - **Prefer `--compact`** for graph queries when confidence and call sites matter.
+- **Use `--format mermaid` to show people a graph.** `path`, `trace`, `impact` and `flow` can answer with a [diagram](commands.md#diagrams) for a pull request or an issue.
 - **Use plain text search for plain text.** Literal strings, log messages and config values outside code are faster to find with grep.
 
 Every response stays well under 10,000 tokens, and truncation is always explicit: a long result prints a cursor to continue from.

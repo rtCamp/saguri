@@ -26,8 +26,9 @@ Every command and its options. `sgr help` prints the same list. Examples use the
 | `--compact` | Structured rows with repeated fields stored once; best for `refs`, `trace`, `path`, `hook` and `flow` |
 | `--budget <tokens>` | Cap the response at roughly this many tokens |
 | `--cursor <value>` | Continue a truncated result from the cursor it printed |
+| `--format mermaid` | Draw the result as a diagram, for `path`, `trace`, `impact` and `flow`. See [Diagrams](#diagrams) |
 
-Choose `--json` or `--compact`, not both. Plain text stays compact: paths print once, duplicate signatures are dropped. A symbol can be named by its name, its qualified name or the short value after `id=` in earlier output.
+Choose one of `--json`, `--compact` and `--format mermaid`. Plain text stays compact: paths print once, duplicate signatures are dropped. A symbol can be named by its name, its qualified name or the short value after `id=` in earlier output.
 
 ## Find and read code
 
@@ -155,6 +156,33 @@ sgr flow [--symbol <entry>] [--limit n]
 ```
 
 Stored execution flows, which Saguri builds at index time from every entry point (hook listeners, REST callbacks, CLI commands, cron events and more). `--symbol` with `--compact` or `--json` shows the steps of one entry point's flows, with depth and confidence; plain text prints only the flow IDs.
+
+### Diagrams
+
+`--format mermaid` prints a [Mermaid](https://mermaid.js.org/) flowchart instead of text, for `path`, `trace`, `impact` and `flow --symbol <entry>`. GitHub, GitLab and most Markdown tools draw it when you paste it into a `mermaid` code block.
+
+```sh
+sgr path submitInvoice notify_accounting --format mermaid
+```
+
+```mermaid
+flowchart LR
+  n0["submitInvoice<br/>invoice.js:3"]
+  n1["invoice_endpoint<br/>plugin.php:15"]
+  n0 -->|"wordpress:calls_route 0.95"| n1
+  n2["save_invoice<br/>plugin.php:6"]
+  n1 -->|"calls 0.87"| n2
+  n3(["action invoice_saved"])
+  n2 -->|"wp:fires 0.87"| n3
+  n4["notify_accounting<br/>plugin.php:11"]
+  n3 -->|"wp:dispatches 0.79"| n4
+```
+
+- Arrows point the way the code runs, so `impact` and `trace --up` lead into the symbol you asked about. Each arrow carries the edge kind and the confidence so far.
+- Boxes are code, rounded boxes are framework entities such as hooks and routes, and boxes with double sides are outside the index.
+- `trace`, `impact` and `flow` draw how each node was first reached, not every edge between the nodes.
+- `impact` also draws overrides and subclasses, with dashed arrows. It adds the hooks in between, which the text output leaves out.
+- `--budget` caps the diagram too. When something is cut, a box in the diagram says so.
 
 ## Framework facts
 

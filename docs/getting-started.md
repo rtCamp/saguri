@@ -83,7 +83,7 @@ sgr path submitInvoice notify_accounting
   -wp:dispatches 0.79-> function notify_accounting plugin.php:11 id=b31e1b8d
 ```
 
-The JavaScript call reaches the REST callback, which fires the action, which dispatches to its listener. Each hop shows its edge kind and confidence.
+The JavaScript call reaches the REST callback, which fires the action, which dispatches to its listener. Each hop shows its edge kind and confidence. Add `--format mermaid` to get the same path [as a diagram](commands.md#diagrams).
 
 **See who fires and listens to a hook:**
 

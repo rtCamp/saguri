@@ -21,4 +21,4 @@ Each call costs a full round trip, so fewer, batched calls beat many small ones.
 
 In the answer, keep the concrete facts the evidence established: for each function on the explained path, what it returns or produces (a closure, response object or ID kind) and any record it writes with exact fields or IDs, even if not asked. Drop narration before these when shortening. For unusual inputs, follow the exact operations the code performs, such as a call or an instanceof check, and the error they raise.
 
-Output: `--compact` for graph results (refs, trace, path, impact, hook, flow); `--json` for full records; `--budget` caps tokens; `--cursor` continues truncated results.
+Output: `--compact` for graph results (refs, trace, path, impact, hook, flow); `--json` for full records; `--format mermaid` for a path, trace, impact or flow diagram to show people; `--budget` caps tokens; `--cursor` continues truncated results.
