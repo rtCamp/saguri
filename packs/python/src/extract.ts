@@ -671,7 +671,7 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
     if (a.type === 'string') {
       const interpolated = a.namedChildren.some((p) => p.type === 'interpolation');
       const first = a.namedChildren.find((p) => p.type === 'string_content');
-      if (interpolated) return { kind: 'pattern', prefix: first?.text ?? '', raw: a.text.slice(0, 120) };
+      if (interpolated) return { kind: 'pattern', prefix: first?.text ?? '', raw: a.text.slice(0, 512) };
       return { kind: 'string', value: first?.text ?? '' };
     }
     if (a.type === 'integer') return { kind: 'int', value: Number(a.text) };
@@ -683,7 +683,7 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
           e.namedChildren.find((p) => p.type === 'string_content')?.text ?? e.text),
       };
     }
-    return { kind: 'expr', value: a.text.slice(0, 120) };
+    return { kind: 'expr', value: a.text.slice(0, 512) };
   });
 
   return { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } };

@@ -285,6 +285,21 @@ def schedule(name):
     frappe.enqueue_doc("Trip", name, "recount")
     frappe.enqueue(name)
 
+def close_routes(name):
+    frappe.db.sql("""
+        UPDATE \`tabRoute\` r JOIN \`tabStop\` s ON s.parent = r.name SET r.open = 0
+    """)
+    frappe.db.sql(f"DELETE FROM \`tabTrip Log\` WHERE trip = {name}")
+    return frappe.db.sql("SELECT name FROM \`tabRoute\`")
+
+def reset_routes(name):
+    frappe.db.sql(query="/* all stops */ UPDATE \`tabStop\` SET open = 0")
+    frappe.db.sql(rf"DELETE FROM \`tabRoute\` WHERE name = {name}")
+    frappe.db.sql("""
+        -- the log is rebuilt later
+        TRUNCATE \`tabTrip Log\`
+    """)
+
 def unrelated():
     job = "fleet.jobs.close"
     return job
@@ -333,6 +348,13 @@ describe('Frappe wiring that is not written in place', () => {
     const db = await build(FLEET);
     const calls = (db.db.prepare("SELECT s.name || ' > ' || d.name AS link FROM edges e JOIN symbols d ON d.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.lang <> 'python' AND e.type = 'frappe:calls_method' ORDER BY 1").all() as { link: string }[]).map((r) => r.link);
     expect(calls).toEqual(['closeTrip > close_trip', 'useReplaced > get', 'useToggle > close_trip', 'useToggle > reopen_trip', 'useTrip > get']);
+  });
+
+  test('raw SQL writes the table it changes and reads the others', async () => {
+    const db = await build(FLEET);
+    const tables = (from: string) => (db.db.prepare("SELECT substr(e.type, 8) || ' ' || en.name AS use FROM edges e JOIN entities en ON en.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.qname = ? ORDER BY 1").all(from) as { use: string }[]).map((r) => r.use);
+    expect(tables('close_routes')).toEqual(['reads Route', 'reads Stop', 'writes Route', 'writes Trip Log']);
+    expect(tables('reset_routes')).toEqual(['writes Route', 'writes Stop', 'writes Trip Log']);
   });
 
   test('jobs are found by constant, import, module, keyword and method', async () => {

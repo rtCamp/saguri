@@ -7,7 +7,7 @@ import { DottedPathResolver } from './hooks.ts';
 
 export function runFrappeFacts(db: GraphDb, root: string) {
   const facts = new Facts(db,'frappe'); const resolver=new DottedPathResolver(db);
-  const calls = facts.calls(['enqueue','enqueue_doc',...REQUESTS,'xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
+  const calls = facts.calls(['enqueue','enqueue_doc',...REQUESTS,'xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','sql','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
   const documents=new Map<string,string>();
   const eventTargets=db.db.prepare("SELECT id,name FROM entities WHERE framework='frappe' AND kind='doc_event' ORDER BY name").all() as {id:string;name:string}[];
   for(const call of calls) {
@@ -53,6 +53,14 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       const doctype=literal(call.args[0]);if(doctype){const node=facts.entity('doctype',doctype);const writes=['set_value','delete_doc','new_doc','into'].includes(call.name);facts.edge(call.owner,node,writes?'writes':'reads',1,{path:call.path,line:call.line});
         if(['get_doc','new_doc'].includes(call.name)&&typeof call.meta.assigns==='string')documents.set(`${call.path}:${call.owner}:${call.meta.assigns}`,doctype);
       }
+    }
+    // frappe.db.sql( 'UPDATE `tabTask` t JOIN `tabProject` p ...' ): only the first table of a changing statement is written.
+    if(receiver==='frappe.db' && call.name==='sql') {
+      const query=argument(call,0,'query');
+      const sql=String(query?.raw??query?.value??'');
+      const verb=/\b(?:select|insert|replace|update|delete|truncate)\b/i.exec(sql.replace(/--.*/g,''))?.[0];
+      const changes=verb&&!/select/i.test(verb);
+      for(const [index,table] of [...new Set([...sql.matchAll(/`tab([^`{}%]+)`/g)].map((match)=>match[1]!))].entries())facts.edge(call.owner,facts.entity('doctype',table),changes&&index===0?'writes':'reads',1,{path:call.path,line:call.line});
     }
     const doctype=documents.get(`${call.path}:${call.owner}:${receiver}`);
     const events=({save:['before_validate','validate','before_save','on_update'],insert:['before_insert','before_validate','validate','before_save','after_insert','on_update'],submit:['before_validate','validate','before_submit','on_update','on_submit'],cancel:['before_cancel','on_cancel'],delete:['on_trash','after_delete']} as Record<string,string[]>)[call.name];
