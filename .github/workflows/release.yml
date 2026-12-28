@@ -236,6 +236,7 @@ jobs:
     runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
+      actions: write
       contents: write
     steps:
       - name: Publish the draft release
@@ -243,3 +244,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
+
+      - name: Publish the documentation
+        run: gh workflow run documentation.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
