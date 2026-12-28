@@ -1,12 +1,11 @@
 import { parseDoc, docDrift } from '../../parse/src/docs.ts';
-import { scanSecrets } from './secrets.ts';
 import type { Statement } from '../../core/src/sqlite.ts';
 
-import { type GraphDb, symbolId } from '@saguri/core';
+import { type GraphDb, symbolId, scanSecrets } from '@saguri/core';
 import type { ExtractResult, ExtractedSymbol } from '@saguri/parse';
 import { Impact, resolutionShape } from './impact.ts';
 
-export interface FileWriteInput {
+interface FileWriteInput {
   path: string;
   lang: string;
   contentHash: string;

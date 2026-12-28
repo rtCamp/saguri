@@ -1,6 +1,6 @@
 import { indexGraph, type GraphIndexOptions } from '@saguri/engine';
 
-export function graphOptions(flags: ReadonlyMap<string, string | true>): GraphIndexOptions {
+function graphOptions(flags: ReadonlyMap<string, string | true>): GraphIndexOptions {
   if (flags.has('source-sha') && typeof flags.get('source-sha') !== 'string')
     throw new Error('--source-sha requires a commit SHA');
   return {

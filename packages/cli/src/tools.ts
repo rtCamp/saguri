@@ -16,7 +16,7 @@ import { MERMAID_COMMANDS } from './mermaid.ts';
  */
 
 /** Flags that mean something to the CLI itself, whatever tool is running. */
-export const GLOBAL_FLAGS: readonly string[] = [
+const GLOBAL_FLAGS: readonly string[] = [
   'json',
   'compact',
   'local',

@@ -126,9 +126,6 @@ export class ParserSet {
     if (!parser) throw new Error(`no grammar loaded for language "${id}"`);
     return parser;
   }
-  has(id: string): boolean {
-    return this.#parsers.has(id);
-  }
   close(): void {
     for (const parser of this.#parsers.values()) parser.delete();
     this.#parsers.clear();

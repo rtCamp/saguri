@@ -1,5 +1,4 @@
-import { entityId, type GraphDb } from '@saguri/core';
-import { scanSecrets } from '../../../packages/indexer/src/secrets.ts';
+import { entityId, type GraphDb, scanSecrets } from '@saguri/core';
 
 export interface Literal {
   kind: string;

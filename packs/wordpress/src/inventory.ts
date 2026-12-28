@@ -1,7 +1,6 @@
 import { basename, dirname } from 'node:path';
-import { entityId, type GraphDb } from '@saguri/core';
+import { entityId, type GraphDb, scanSecrets } from '@saguri/core';
 import { readInventoryHeader, type SkippedFile } from '@saguri/indexer';
-import { scanSecrets } from '../../../packages/indexer/src/secrets.ts';
 
 /** Installed units are keyed by path, so equal display names never collapse. */
 export function runWordPressInventory(

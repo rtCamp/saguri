@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
 import { scriptString } from '../../support/src/script-strings.ts';
-import { DottedPathResolver } from './hooks.ts';
+import { DottedPathResolver } from './dotted-path.ts';
 
 /** Calls on `frappe` or `frappe.db` whose first argument names a DocType. */
 const DOCTYPE_CALLS = [

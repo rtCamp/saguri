@@ -22,7 +22,7 @@ export const SKILL: string = SKILL_TEXT;
  */
 const TARGETS = ['.claude/skills', '.agents'] as const;
 
-export interface InstallOptions {
+interface InstallOptions {
   /** Write under $HOME rather than the repository. */
   user?: boolean;
   /** One explicit directory, instead of the known targets. */

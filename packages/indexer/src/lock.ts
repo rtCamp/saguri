@@ -1,7 +1,7 @@
 import { closeSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stateDirectory } from '@saguri/core';
-export const LOCK_EXIT_CODE = 73;
+const LOCK_EXIT_CODE = 73;
 export class IndexLocked extends Error {
   readonly exitCode = LOCK_EXIT_CODE;
 }

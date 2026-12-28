@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { fileContentHash, scanSecrets, type GraphDb } from '@saguri/core';
-import { getSymbol, lookup } from './index.ts';
+import { getSymbol, lookup } from './symbols.ts';
 
 /** The indexed version of a declaration, refusing stale or external files; secrets redacted. */
 function declarationSource(db: GraphDb, symbol: string) {

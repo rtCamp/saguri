@@ -1,6 +1,6 @@
 import type { GraphDb } from '@saguri/core';
 import { Facts } from '../../support/src/facts.ts';
-import { DottedPathResolver } from './hooks.ts';
+import { DottedPathResolver } from './dotted-path.ts';
 export interface ClassContribution {
   path: string;
   app: string;

@@ -1,10 +1,9 @@
 import { ParseCache, versionStamp } from './cache.ts';
-import { scanSecrets } from './secrets.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate as yieldToWorkers } from 'node:timers/promises';
 
-import { type GraphDb, fileContentHash, withoutLocalPaths } from '@saguri/core';
+import { type GraphDb, fileContentHash, withoutLocalPaths, scanSecrets } from '@saguri/core';
 import { FileParser, ParserPool, type ParseOutcome } from '@saguri/parse';
 import type { Registry, ProvenanceRule } from '@saguri/registry';
 

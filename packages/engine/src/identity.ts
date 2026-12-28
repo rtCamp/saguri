@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { fileContentHash, type GraphDb } from '@saguri/core';
 import { gitHead } from '../../indexer/src/git.ts';
 
-export interface GitObservation {
+interface GitObservation {
   head: string | null;
   clean: boolean | null;
   state: string | null;
@@ -72,7 +72,7 @@ export function validateSourceSha(value: string | undefined): string | undefined
 }
 
 /** Hash only indexed source identity, independent of filesystem root and times. */
-export function indexedContentHash(db: GraphDb): string {
+function indexedContentHash(db: GraphDb): string {
   return fileContentHash(
     JSON.stringify(db.db.prepare('SELECT path,content_hash FROM files ORDER BY path').all()),
   );

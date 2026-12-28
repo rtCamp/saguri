@@ -181,14 +181,6 @@ export interface PassResult {
   notes?: string[];
 }
 
-export interface PassContext {
-  /** The open database. Typed loosely so the registry does not depend on core. */
-  readonly db: { db: unknown };
-  /** Repository root, for packs that must read non-source files such as
-   *  configuration or schema definitions. */
-  readonly root: string;
-}
-
 export interface PassPack {
   readonly id: string;
   /** Pass ids that must run before this one. */

@@ -33,7 +33,7 @@ interface State {
   hookCommand: string | null;
   hookEvents?: string[];
 }
-export interface InstallOptions {
+interface InstallOptions {
   root: string;
   skill?: boolean;
   instructions?: boolean;

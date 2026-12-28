@@ -26,7 +26,7 @@ import { scriptString } from '../../support/src/script-strings.ts';
  * stored on each reference during extraction, so nothing here re-parses source.
  */
 
-export interface HookCall {
+interface HookCall {
   /** Function whose call this is, e.g. `add_action`. */
   fn: string;
   /** Index of the argument holding the hook name. */
@@ -61,7 +61,7 @@ export const HOOK_CALLS: readonly HookCall[] = [
   { fn: 'remove_filter', nameArg: 0, callbackArg: 1, priorityArg: 2, kind: 'filter', role: 'removes' },
 ];
 
-export interface EntityCall {
+interface EntityCall {
   fn: string;
   nameArg: number;
   kind: string;
@@ -132,7 +132,7 @@ interface RefRow {
   receiver: string | null;
 }
 
-export interface HookPassResult {
+interface HookPassResult {
   entities: number;
   edges: number;
   notes: string[];
@@ -697,7 +697,7 @@ export interface CallbackTarget {
 }
 
 /** Where a callback was registered: the file, and the symbol the call is written in. */
-export interface CallbackSite {
+interface CallbackSite {
   file_id: number;
   owner: string | null;
   owner_qname: string | null;

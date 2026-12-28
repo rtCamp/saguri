@@ -26,7 +26,7 @@ const NEVER_INDEX = new Set(['.git', '.saguri', '.codegraph']);
 /** A path segment discovery skips unless a rule names it. */
 const isSkippedSegment = (segment: string) => ALWAYS_SKIP.has(segment) || segment === 'build';
 
-export interface DiscoverOptions {
+interface DiscoverOptions {
   root: string;
   /** Lowercase, dot-prefixed. Files with other extensions are skipped. */
   extensions: readonly string[];
@@ -44,7 +44,7 @@ export interface DiscoverOptions {
   include?: readonly string[];
 }
 
-export interface Discovered {
+interface Discovered {
   paths: string[];
   /** Matched an extraPattern but no language claims them. */
   auxiliary: string[];
@@ -332,7 +332,7 @@ function walk(dir: string, root: string, out: string[] = []): string[] {
   return out;
 }
 
-export interface FileStat {
+interface FileStat {
   path: string;
   size: number;
   mtime: number;
