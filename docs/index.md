@@ -20,7 +20,7 @@ sgr path submitInvoice notify_accounting
   -wp:dispatches 0.79-> function notify_accounting plugin.php:11 id=b31e1b8d
 ```
 
-Each hop shows how it was made and how confident Saguri is in it. Grep loses the trail at the first `apiFetch` or `do_action`; Saguri follows it.
+Each hop shows how it was made and how confident Saguri is in it. Grep loses the trail at the first `apiFetch` or `do_action`; Saguri follows it. With `--format mermaid` the same answer comes back [as a diagram](commands.md#diagrams).
 
 ## Try it
 

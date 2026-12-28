@@ -1,5 +1,10 @@
 import type { GraphDb } from '@saguri/core';
 
+/** The function or class a scope is written in, nearest first. */
+const OWNER_OF = `WITH RECURSIVE up(id, symbol_id, depth) AS (SELECT id, symbol_id, 0 FROM scopes WHERE id = ?
+      UNION ALL SELECT s.id, s.symbol_id, up.depth + 1 FROM up JOIN scopes s ON s.id = (SELECT parent_id FROM scopes WHERE id = up.id) WHERE up.symbol_id IS NULL AND up.depth < 32)
+    SELECT symbol_id FROM up WHERE symbol_id IS NOT NULL ORDER BY depth LIMIT 1`;
+
 /** The edge a loader hands over: caller -> each listed class's implementation. */
 export const LOADS = 'php:loads';
 
@@ -22,9 +27,7 @@ export const LOADS = 'php:loads';
  */
 export function runLoaderPass(db: GraphDb): { edges: number; notes: string[] } {
   const raw = db.db;
-  const owner = raw.prepare(`WITH RECURSIVE up(id, symbol_id, depth) AS (SELECT id, symbol_id, 0 FROM scopes WHERE id = ?
-      UNION ALL SELECT s.id, s.symbol_id, up.depth + 1 FROM up JOIN scopes s ON s.id = (SELECT parent_id FROM scopes WHERE id = up.id) WHERE up.symbol_id IS NULL AND up.depth < 32)
-    SELECT symbol_id FROM up WHERE symbol_id IS NOT NULL ORDER BY depth LIMIT 1`);
+  const owner = raw.prepare(OWNER_OF);
   const ownerOf = (scope: number | null) => scope === null ? null : (owner.get(scope) as { symbol_id: string } | undefined)?.symbol_id ?? null;
 
   // Loaders: methods that call an interface method on a variable receiver.
@@ -114,9 +117,7 @@ export function runVirtualPass(db: GraphDb): number {
   const rows = raw.prepare(`SELECT r.scope_id scope, r.meta, f.path, r.line FROM refs r JOIN files f ON f.id = r.file_id
      WHERE r.role = 'call' AND r.receiver GLOB '$*' AND json_extract(r.meta, '$.candidates') IS NOT NULL AND (r.resolved_symbol IS NULL OR r.confidence < 0.5)`).all() as { scope: number; meta: string; path: string; line: number }[];
   if (!rows.length) return 0;
-  const owner = raw.prepare(`WITH RECURSIVE up(id, symbol_id, depth) AS (SELECT id, symbol_id, 0 FROM scopes WHERE id = ?
-      UNION ALL SELECT s.id, s.symbol_id, up.depth + 1 FROM up JOIN scopes s ON s.id = (SELECT parent_id FROM scopes WHERE id = up.id) WHERE up.symbol_id IS NULL AND up.depth < 32)
-    SELECT symbol_id FROM up WHERE symbol_id IS NOT NULL ORDER BY depth LIMIT 1`);
+  const owner = raw.prepare(OWNER_OF);
   const method = raw.prepare("SELECT name, substr(qname, 1, length(qname) - length(name) - 2) owner FROM symbols WHERE id = ? AND kind = 'method'");
   const ancestors = raw.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT (SELECT id FROM symbols WHERE qname = ? AND kind IN ('class','interface','trait','enum') LIMIT 1), 0
       UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type IN ('extends','implements') AND e.confidence >= 0.5 WHERE up.depth < 12)
@@ -169,6 +170,40 @@ export function runClosurePass(db: GraphDb): number {
   return edges;
 }
 
+/** The edge from a caller of `Report::get_instance()` to the constructor of `Report`. */
+export const CONSTRUCTS = 'php:constructs';
+
+/**
+ * `Report::get_instance()`, where a trait or base class declares the method
+ * and it runs `new static()`: the class it creates is the one it is called on,
+ * so only the call says whose constructor runs. A class name that two such
+ * classes share is left out.
+ */
+export function runSingletonPass(db: GraphDb): number {
+  const raw = db.db;
+  const calls = raw.prepare(`WITH creates AS MATERIALIZED (
+      SELECT DISTINCT m.id, substr(m.qname, 1, length(m.qname) - length(m.name) - 2) owner FROM refs n
+        JOIN symbols m ON m.file_id = n.file_id AND m.kind = 'method' AND n.off BETWEEN m.off_start AND m.off_end WHERE n.role = 'new' AND n.name = 'static')
+    SELECT r.scope_id scope, r.receiver, creates.owner, f.path, r.line FROM creates JOIN refs r ON r.resolved_symbol = creates.id JOIN files f ON f.id = r.file_id
+     WHERE r.role = 'call' AND r.confidence >= 0.5 AND r.receiver NOT LIKE '%$%'`).all() as { scope: number; receiver: string; owner: string; path: string; line: number }[];
+  const caller = raw.prepare(OWNER_OF);
+  // The nearest constructor of each class of this name that inherits from `owner`.
+  const constructors = raw.prepare(`WITH RECURSIVE up(cls, id, depth) AS (SELECT id, id, 0 FROM symbols WHERE name = ? AND kind = 'class'
+      UNION SELECT up.cls, e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type IN ('extends','implements') AND e.confidence >= 0.5 WHERE up.depth < 12)
+    SELECT m.id, MIN(up.depth) FROM up JOIN symbols c ON c.id = up.id JOIN symbols m ON m.qname = c.qname || '::__construct'
+     WHERE up.cls IN (SELECT up.cls FROM up JOIN symbols o ON o.id = up.id WHERE o.qname = ?) GROUP BY up.cls`);
+  const insert = raw.prepare(`INSERT INTO edges (src, dst, type, confidence, weight, meta) VALUES (?, ?, '${CONSTRUCTS}', 0.86, 1, ?) ON CONFLICT(src, dst, type) DO NOTHING`);
+  let edges = 0;
+  for (const call of calls) {
+    const found = constructors.all(call.receiver.split('\\').pop()!, call.owner) as { id: string }[];
+    const from = (caller.get(call.scope) as { symbol_id: string } | undefined)?.symbol_id;
+    if (found.length !== 1 || !from) continue;
+    insert.run(from, found[0]!.id, JSON.stringify({ call_sites: [{ path: call.path, line: call.line }] }));
+    edges++;
+  }
+  return edges;
+}
+
 /** PHP built-ins that call a callable they are handed, by the argument positions that hold it. */
 const STRING_CALLABLES: Record<string, number[]> = {
   ob_start: [0], call_user_func: [0], call_user_func_array: [0], forward_static_call: [0], forward_static_call_array: [0],
@@ -194,9 +229,7 @@ export function runCallbackPass(db: GraphDb): number {
      WHERE r.role = 'call' AND f.lang = 'php' AND json_extract(r.meta, '$.platform') IS NULL
        AND (r.meta LIKE '%"kind":"array"%' OR (r.receiver IS NULL AND lower(r.name) IN (${builtins.map(() => '?').join(',')})))`).all(...builtins) as { scope: number; name: string; receiver: string | null; meta: string; path: string; line: number }[];
   const fn = raw.prepare("SELECT id, qname FROM symbols WHERE kind = 'function' AND (qname = ? OR name = ?) ORDER BY qname = ? DESC LIMIT 2");
-  const owner = raw.prepare(`WITH RECURSIVE up(id, symbol_id, depth) AS (SELECT id, symbol_id, 0 FROM scopes WHERE id = ?
-      UNION ALL SELECT s.id, s.symbol_id, up.depth + 1 FROM up JOIN scopes s ON s.id = (SELECT parent_id FROM scopes WHERE id = up.id) WHERE up.symbol_id IS NULL AND up.depth < 32)
-    SELECT symbol_id FROM up WHERE symbol_id IS NOT NULL ORDER BY depth LIMIT 1`);
+  const owner = raw.prepare(OWNER_OF);
   const info = raw.prepare('SELECT qname, name, kind FROM symbols WHERE id = ?');
   const nearest = raw.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT id, 0 FROM symbols WHERE qname = ? AND kind IN ('class','trait','enum')
       UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type = 'extends' AND e.confidence >= 0.5 WHERE up.depth < 12)

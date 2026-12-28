@@ -41,6 +41,7 @@ sgr refs save_invoice --callers --repo /path/to/project
 - **Languages:** JavaScript, TypeScript, TSX and Vue `<script>` blocks, PHP and Python, parsed with pinned native Tree-sitter grammars. npm and Composer manifests and lockfiles, GitHub workflow files and PHPUnit configs are recorded as configuration facts.
 - **Framework hops:** WordPress hooks (`add_action`/`do_action` and filters), REST routes and their callbacks, cron events, WP-CLI commands, blocks, options and meta; Frappe `frappe.call` methods, `hooks.py` doc events and scheduler jobs, and DocType wiring. `path` and `trace` follow these hops across languages, for example JavaScript → REST route → PHP → hook listener.
 - **Flows and clusters:** indexing stores execution flows from entry points and groups them into flow families and graph communities.
+- **Diagrams:** `--format mermaid` draws `path`, `trace`, `impact` and `flow` as [Mermaid flowcharts](docs/commands.md#diagrams) you can paste into a pull request.
 - **Offline and deterministic:** no network access at query time, no model calls, no embeddings. Every edge carries a confidence; ambiguity is labelled rather than guessed.
 - **Token budgets:** query output is bounded. `--budget` caps estimated tokens, long results return a cursor, and `show` returns a whole small body or an outline of a large one.
 
@@ -69,7 +70,7 @@ Saguri talks to agents through its CLI, so it works in any harness that can run 
 sgr install /path/to/project
 ```
 
-This writes the generated Saguri skill to `.claude/skills/` and `.agents/`, adds a marked instruction block to `CLAUDE.md` or `AGENTS.md`, and adds a nonblocking Claude Code prompt hook that nudges structural questions toward `sgr`. `--no-skill`, `--no-instructions` and `--no-hook` skip each part; `--pre-tool` adds an optional broad-search nudge. `--local` sets Saguri up for one developer without changing anything the repository tracks: no instruction block, the hook goes in `.claude/settings.local.json`, and every path Saguri writes (`.saguri/` included) is listed in `.git/info/exclude` rather than `.gitignore`. Settings are parsed as JSONC and backed up before they are edited.
+This writes the generated Saguri skill to `.claude/skills/` and `.agents/`, adds a marked instruction block to `CLAUDE.md` or `AGENTS.md`, and adds a nonblocking Claude Code prompt hook that nudges structural questions toward `sgr`. `--no-skill`, `--no-instructions` and `--no-hook` skip each part; `--pre-tool` adds an optional broad-search nudge. `--local` sets Saguri up for one developer without changing anything the repository tracks: no instruction block, the hook goes in `.claude/settings.local.json`, and every path Saguri writes (`.saguri/` included) is listed in `.git/info/exclude` rather than `.gitignore`. Settings are parsed as JSONC and merged, never overwritten.
 
 ```sh
 sgr uninstall /path/to/project

@@ -55,13 +55,16 @@ The graph also records the accounting API host, the script handle and its depend
 | --- | --- |
 | `add_action`, `add_filter`, `remove_*` with priority and every callback form | Hook `listens` / `removes` edges |
 | `do_action`, `apply_filters` and their variants, including docblocks above them | Hook `fires` edges; pattern names like `save_post_{$type}` match at reduced confidence |
-| `register_rest_route` (callbacks and permission callbacks) and `apiFetch` paths | A REST route entity, and a cross-language `calls_route` edge from the JavaScript caller to the PHP callback |
-| `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks |
-| `WP_CLI::add_command`, `wp_schedule_event` | CLI command and cron event entities; cron listeners become entry points |
-| `get_option`, `update_post_meta`, transients, `$wpdb` tables | `reads` / `writes` edges to option, meta, transient and table entities |
+| `register_rest_route` (callbacks and permission callbacks), also in a loop over a list a method returns, and the paths `apiFetch` and `fetch` request, written in place or built from constants and templates | A REST route entity, and a cross-language `calls_route` edge from the JavaScript caller to the PHP callback for the same path and HTTP method |
+| `jQuery.post`, `jQuery.get` and `jQuery.ajax` with an `action` | The JavaScript caller fires the `wp_ajax_*` or `admin_post_*` hook |
+| `block.json`, shortcodes, block render callbacks | Block and shortcode entities linked to their callbacks and `render` files |
+| Settings sections and fields, `register_setting`, meta boxes, dashboard widgets, and activation, deactivation and uninstall hooks | Entities linked to the callbacks WordPress runs later |
+| `WP_CLI::add_command`, `wp_schedule_event`, and the functions that unschedule events | CLI command and cron event entities; cron listeners become entry points |
+| Options, transients, and post, user, term and comment meta, including network and user options | `reads` / `writes` edges to option, meta and transient entities |
+| `$wpdb` queries, `$wpdb->prepare()` and `dbDelta()` | `reads` / `writes` edges to the tables the SQL names, without the site's prefix |
 | `wp_register_script`, `wp_enqueue_*` | Script and style handles with their dependencies |
-| Post types, taxonomies, capabilities, `theme.json`, template hierarchy | Entities with their defining code |
-| `wp_remote_*` calls, header names | API host and header literals |
+| Post types, post statuses, abilities, taxonomies, capabilities, `theme.json`, template hierarchy | Entities with their defining code |
+| `wp_remote_*` and `wp_safe_remote_*` calls, header names | API host and header literals |
 | Plugin and theme headers | An inventory of installed units, with name, version, author and ownership |
 
 **Names written as constants are resolved.** A hook, option, meta, cron, route or handle name written as `self::HOOK`, `static::HOOK`, `Foo::HOOK`, a namespaced `const` or a `define()` is folded to its string value, resolving names the way PHP does. So is `$this->name` when the class declares a string default and never reassigns it, and a concatenation whose every piece folds. A REST namespace or path with pieces that can't be read is kept as a `*` pattern route that still matches `apiFetch` calls at reduced confidence.
@@ -93,7 +96,8 @@ sgr hook Invoice:on_submit
 
 ```
 frappe doc_event Invoice:on_submit
-Handlers: 1 of 1
+Handlers: 2 of 2
+  app/doctype/invoice/invoice.py:3 Invoice.on_submit id=7514a18c priority=10 confidence=1 resolution=local
   app/api.py:13 on_invoice_submit id=4a515feb priority=10 confidence=1 resolution=local
 Fired by: 0 of 0
 Removals: 0
@@ -117,12 +121,17 @@ app/doctype/invoice/invoice.json
 
 | Wiring | Becomes |
 | --- | --- |
-| `hooks.py`, read as data | Doc events (including `*`), scheduler events, `override_*`, `extend_doctype_class`, fixtures, permissions, `doctype_js` and website routes |
+| `hooks.py`, read as data | Doc events (including `*`), scheduler events, `override_*` and `extend_doctype_class`. Any other key, such as `after_migrate`, `before_request` or one that only another app reads, links to the functions it names |
 | DocType JSON | DocType and field entities, with Link, Table and Dynamic Link edges |
-| `@frappe.whitelist` methods and `frappe.call` / `frm.call` | A cross-language `calls_method` edge from the client to the Python function |
+| `@frappe.whitelist` methods and `frappe.call`, `frm.call`, frappe-ui and `frappe-react-sdk` calls | A cross-language `calls_method` edge from the client to the Python function |
 | Controllers by convention, client scripts, patches | Linked to their DocType |
-| `frappe.db` and `frappe.qb` access | `reads` / `writes` edges to DocTypes |
+| `publish_realtime`, `frappe.realtime.on` and `useSocketEvent` | A realtime event entity joining the sender to its listeners |
+| `frappe.enqueue` and `frappe.enqueue_doc` | A `calls_method` edge to the function or controller method the job runs |
+| Controllers, and saving, submitting or deleting a document | Methods like `validate` and `on_update` handle that DocType's event, next to the `hooks.py` handlers, and the function that saves the document fires it |
+| `frappe.db`, `frappe.qb` and tables in raw SQL | `reads` / `writes` edges to DocTypes |
 | Override chains across apps | Followed through `override_*` and `extend_doctype_class` |
+
+**Apps outside the index stay outside.** A path into an app you haven't indexed, such as `frappe.client.get`, is left unresolved, not matched to a local function with the same last name. To follow wiring between apps, index the bench's `apps` folder.
 
 ## What neither pack can see
 

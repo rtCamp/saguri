@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, renameSync, existsSync, readFileSync } from '
 import { join, matchesGlob } from 'node:path';
 import type { GraphIndexOptions } from './types.ts';
 import { updateFlows, clusterGraph } from '@saguri/flow';
-import { GraphDb, publishCanonical } from '@saguri/core';
+import { GraphDb, publishCanonical, withoutLocalPaths } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
 import { index, discoverIndexInputs, effectiveProvenanceRules, provenanceSignature } from '@saguri/indexer';
 import { acquireIndexLock } from '../../indexer/src/lock.ts';
@@ -34,6 +34,8 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
       db.close();db=null;
     }
     db=GraphDb.open({root,local:true});
+    // 1.0.0 stored the absolute root; VACUUM also clears it from free pages.
+    if(db.getMeta('root')!==null){db.db.run("DELETE FROM meta WHERE key='root'");db.db.exec('VACUUM');}
     const pipelineChanged=db.getMeta('ingest_complete')!==stamp.pipeline;
     for(const kind of registry.edgeKinds()){if(kind.control)db.db.run('INSERT OR REPLACE INTO control_kinds VALUES(?,?)',[kind.id,kind.weight]);if(kind.role)db.db.run('INSERT OR REPLACE INTO edge_roles VALUES(?,?)',[kind.id,kind.role]);}
     if(options.clustersOnly){
@@ -81,7 +83,7 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
     const identity=snapshotIdentity(db,{before,after:observeGit(root),verified:verifiedFiles.verified&&sameInputs&&ownershipStable&&!discovered.truncated&&!report.failed.length&&!report.truncated,indexedAt:status(db).indexedAt,pipelineStamp:stamp.pipeline,...(sourceSha?{sourceSha}:{}),...(previous?.snapshot_identity?{previous:previous.snapshot_identity}:{})});
     const replayed=new Set(passes.map((pass)=>pass.id));
     const retainedDiagnostics=(Array.isArray(previous?.diagnostics)?previous.diagnostics:[]).filter((diagnostic:{pass_id?:string})=>diagnostic.pass_id&&!replayed.has(diagnostic.pass_id));
-    const diagnostics=[...retainedDiagnostics,...passes.flatMap((pass)=>Array.isArray(pass.notes)&&pass.notes.length?[{pass_id:pass.id,notes:pass.notes,...(Array.isArray(pass.diagnostics)?{details:pass.diagnostics}:{})}]:[])].sort((a,b)=>a.pass_id.localeCompare(b.pass_id));
+    const diagnostics=withoutLocalPaths([...retainedDiagnostics,...passes.flatMap((pass)=>Array.isArray(pass.notes)&&pass.notes.length?[{pass_id:pass.id,notes:pass.notes,...(Array.isArray(pass.diagnostics)?{details:pass.diagnostics}:{})}]:[])].sort((a,b)=>a.pass_id.localeCompare(b.pass_id)),root);
     const snapshot=writeStatus(db,root,registry,identity,{changed_during_index:verifiedFiles.changed,discovery_changed:!sameInputs,provenance_changed_during_index:!ownershipStable,inventory_changed_during_index:!inventoryStable,diagnostics});
     if(!options.skipResolve&&!options.skipPasses&&!report.failed.length&&!report.truncated&&identity.snapshot_verified)db.setMeta('ingest_complete',stamp.pipeline);
     if(options.canonical){db.setMeta('storage_format','canonical');publishCanonical(db);phase('canonical');}else{db.close();phase('publish');}db=null;
@@ -96,7 +98,10 @@ function writeStatus(db:GraphDb,root:string,registry:ReturnType<typeof buildRegi
   const snapshotIdentity=identity??old?.snapshot_identity??null;
   const indexedHead=identity?identity.git_head:old?.indexed_head??null;
   const snapshot={...status(db),skipped_by_rule:JSON.parse(db.getMeta('skipped_by_rule')??'{"files":0,"by_pattern":{}}'),indexed_head:indexedHead,source_sha:snapshotIdentity?.source_sha??null,clean:snapshotIdentity?.clean??null,snapshot_identity:snapshotIdentity,checked_at:Date.now(),references:confidenceSplit(db),unresolved:unresolvedBreakdown(db,registry.vocabularyByLanguage()),stamp:db.getMeta('stamp'),clusters_stale:db.getMeta('clusters_stale')==='true',flows_truncated:db.getMeta('flows_truncated')==='true',flows_truncation:JSON.parse(db.getMeta('flows_truncation')??'null'),verification:JSON.parse(db.getMeta('verification')??'{}'),diagnostics:old?.diagnostics??[],freshness:'snapshot at last index; use --verify to inspect disk changes',...extra};
-  const directory=join(root,'.saguri');mkdirSync(directory,{recursive:true});const path=join(directory,'status.json');writeFileSync(`${path}.tmp`,JSON.stringify(snapshot));renameSync(`${path}.tmp`,path);return snapshot;
+  const directory=join(root,'.saguri');mkdirSync(directory,{recursive:true});const path=join(directory,'status.json');
+  // Stored relative: `sgr status` fills in the project root it was asked about.
+  const stored={...snapshot,root:'.',snapshot_identity:snapshotIdentity&&{...snapshotIdentity,repo_root:'.'}};
+  writeFileSync(`${path}.tmp`,JSON.stringify(stored));renameSync(`${path}.tmp`,path);return snapshot;
 }
 
 export type { GraphIndexOptions } from './types.ts';

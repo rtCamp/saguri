@@ -1,4 +1,5 @@
 import type { ToolDef } from '@saguri/tools';
+import { MERMAID_COMMANDS } from './mermaid.ts';
 
 /**
  * The task-shaped tools as CLI subcommands.
@@ -15,7 +16,7 @@ import type { ToolDef } from '@saguri/tools';
  */
 
 /** Flags that mean something to the CLI itself, whatever tool is running. */
-export const GLOBAL_FLAGS: readonly string[] = ['json', 'compact', 'local', 'repo', 'help', 'h', 'budget', 'cursor', 'body'];
+export const GLOBAL_FLAGS: readonly string[] = ['json', 'compact', 'local', 'repo', 'help', 'h', 'budget', 'cursor', 'body', 'format'];
 
 interface Property {
   type?: string;
@@ -147,5 +148,6 @@ export function help(tool: ToolDef): string {
     lines.push(`  ${label.padEnd(18)} ${spec.description ?? ''}`);
   }
   lines.push('', 'Default: compact text. --compact: complete records in JSON tables. --json: conventional JSON records. Choose one flag.');
+  if (MERMAID_COMMANDS.includes(tool.name)) lines.push('--format mermaid: a Mermaid flowchart instead.');
   return `${lines.join('\n')}\n`;
 }

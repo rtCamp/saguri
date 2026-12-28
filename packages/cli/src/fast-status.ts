@@ -8,6 +8,7 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
   const path=join(root,'.saguri','status.json');
   if(!existsSync(path)){process.stderr.write(`no index for ${root}; run sgr index ${root}\n`);return 1;}
   const result=JSON.parse(readFileSync(path,'utf8'));
+  result.root=root;if(result.snapshot_identity)result.snapshot_identity.repo_root=root;
   Object.assign(result,commitsSince(root,result.indexed_head??null));
   result.stale ||= result.commits_since_index !== 0 || result.history_diverged;
   const usagePath=join(root,'.saguri','usage.json');

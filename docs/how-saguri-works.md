@@ -109,11 +109,11 @@ All language and framework knowledge lives in packs, so adding a framework never
 
 | Pack | What it understands |
 | --- | --- |
-| PHP | Namespaces, `use`, traits, docblock types, Composer autoloading |
+| PHP | Namespaces, `use`, traits, docblock types, Composer autoloading, and shared `get_instance()` methods, followed to the constructor of the class they are called on |
 | JS / TS | ES modules and CommonJS, re-exports, `tsconfig` path aliases, workspace packages, JSX |
 | Python | Packages, relative imports, third-party imports as dependencies |
 | WordPress | Hooks with priorities (including names written as constants), REST routes, post types, taxonomies, blocks, shortcodes, WP-CLI commands, cron events, options, meta keys, script handles, `$wpdb` tables, `theme.json` |
-| Frappe | `hooks.py`, DocTypes with their fields and links, controllers, whitelisted methods and their JS callers, client scripts, patches |
+| Frappe | `hooks.py`, DocTypes with their fields and links, controllers and their lifecycle methods, whitelisted methods and their JS and React callers, background jobs, realtime events, client scripts, patches |
 | Config | CI workflows, Composer and npm manifests, vendored plugins as packages |
 
 [WordPress and Frappe](wordpress-and-frappe.md) shows these packs on the demos.

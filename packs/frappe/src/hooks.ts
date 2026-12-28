@@ -33,6 +33,11 @@ export const LIFECYCLE_EVENTS = new Set([
   'on_update_after_submit', 'on_change', 'before_print', 'autoname',
 ]);
 
+/** hooks.py keys read with their own shape. Every other key is a list, dict or string of paths. */
+const SHAPED_HOOKS = new Set(['doc_events', 'scheduler_events', 'override_whitelisted_methods', 'override_doctype_class']);
+/** Keys Frappe itself defines: worth an entity even when no handler is in this repository. */
+const KNOWN_HOOKS = new Set(['fixtures','permission_query_conditions','has_permission','doctype_js','app_include_js','website_route_rules','jinja','required_apps','extend_doctype_class','before_install','after_install','before_migrate','after_migrate']);
+
 export interface FrappePassResult {
   entities: number;
   edges: number;
@@ -94,6 +99,10 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
 
   const resolver = new DottedPathResolver(db);
 
+  // The methods of a class and of its bases, the nearest one of each name.
+  const lifecycle = raw.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT ?, 0 UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type = 'extends' WHERE up.depth < 12)
+    SELECT m.id, m.name, MIN(up.depth) FROM up JOIN symbols c ON c.id = up.id JOIN symbols m ON m.file_id = c.file_id AND m.kind = 'method' AND m.qname = c.qname || '.' || m.name GROUP BY m.name`);
+
   // ------------------------------------------------------------- doctypes
   for (const file of doctypeFiles) {
     try {
@@ -114,7 +123,16 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
           .slice(0, 200),
       });
 
-      if (controller) addEdge(controller, entity, 'frappe:implements_doctype', 1.0);
+      if (controller) {
+        addEdge(controller, entity, 'frappe:implements_doctype', 1.0);
+        // Saving a document runs these on its controller, under the event name a hooks.py handler uses.
+        for (const method of lifecycle.all(controller) as { id: string; name: string }[]) {
+          if (!LIFECYCLE_EVENTS.has(method.name)) continue;
+          const event = addEntity('doc_event', `${schema.name}:${method.name}`, null, { doctype: schema.name, event: method.name, aliases: [method.name, schema.name, `${schema.name} ${method.name}`], lifecycle: true, wildcard: false, path: file.path });
+          addEdge(entity, event, 'frappe:fires', 1.0);
+          addEdge(event, method.id, 'frappe:dispatches', 1.0, { role: 'controller' });
+        }
+      }
 
       // Link fields to the DocTypes they point at.
       for (const f of fields as Record<string, unknown>[]) {
@@ -143,15 +161,15 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
     }
 
     const assignments = parseModuleAssignments(parser!, file.path, source);
-    const overrideMap=assignments.override_doctype_class??{};
-    const extensionMap=assignments.extend_doctype_class??{};
+    const overrideMap=dict(assignments.override_doctype_class);
+    const extensionMap=dict(assignments.extend_doctype_class);
     for(const doctype of new Set([...Object.keys(overrideMap),...Object.keys(extensionMap)])) {
       const override=overrideMap[doctype];
       contributions.push({path:file.path,app:file.path.split('/').at(-2)??'',doctype,...(typeof override==='string'?{override}:{}),extensions:toList(extensionMap[doctype])});
     }
 
     // doc_events: { DocType: { event: handler | [handlers] } }
-    for (const [doctype, events] of Object.entries(assignments.doc_events ?? {})) {
+    for (const [doctype, events] of Object.entries(dict(assignments.doc_events))) {
       if (typeof events !== 'object' || events === null || Array.isArray(events)) continue;
       for (const [event, handlers] of Object.entries(events as Record<string, unknown>)) {
         const name = `${doctype}:${event}`;
@@ -184,7 +202,7 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
     }
 
     // scheduler_events: { frequency: [handlers] } with a nested cron map.
-    for (const [frequency, value] of Object.entries(assignments.scheduler_events ?? {})) {
+    for (const [frequency, value] of Object.entries(dict(assignments.scheduler_events))) {
       const groups: [string, unknown][] =
         frequency === 'cron' && typeof value === 'object' && value !== null && !Array.isArray(value)
           ? Object.entries(value as Record<string, unknown>).map(([expr, v]) => [`cron:${expr}`, v])
@@ -203,32 +221,42 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
       }
     }
 
-    // override_whitelisted_methods: { original: replacement }
-    for (const [original, replacement] of Object.entries(assignments.override_whitelisted_methods ?? {})) {
+    // override_whitelisted_methods: { original: replacement }. The original is
+    // usually in an app that is not indexed, so it is an entity of its own.
+    for (const [original, replacement] of Object.entries(dict(assignments.override_whitelisted_methods))) {
       if (typeof replacement !== 'string') continue;
-      const from = resolver.resolve(original);
       const to = resolver.resolve(replacement);
-      if (from && to) addEdge(from.id, to.id, 'frappe:overrides', Math.min(from.confidence, to.confidence));
+      if (!to || to.confidence < 0.5) {
+        result.notes.push(`${file.path}: override_whitelisted_methods ${original} -> ${replacement} unresolved`);
+        continue;
+      }
+      const override = addEntity('method_override', original, null, { path: file.path, handler: replacement, aliases: ['override_whitelisted_methods'] });
+      addEdge(override, to.id, 'frappe:dispatches', to.confidence, { handler: replacement });
+      const from = resolver.resolve(original);
+      if (from && from.confidence >= 0.5 && from.id !== to.id) addEdge(from.id, to.id, 'frappe:overrides', Math.min(from.confidence, to.confidence));
     }
 
+    // Every other key, including ones only another app reads: any dotted path
+    // in it that names a function here is a handler.
     const facts = new Facts(db, FRAMEWORK);
-    for (const key of ['fixtures','permission_query_conditions','has_permission','doctype_js','app_include_js','website_route_rules','jinja','required_apps','extend_doctype_class','before_install','after_install','before_migrate','after_migrate']) {
-      const value = assignments[key];
-      if (value === undefined) continue;
+    for (const [key, value] of Object.entries(assignments)) {
+      if (SHAPED_HOOKS.has(key)) continue;
+      const known = KNOWN_HOOKS.has(key);
+      const handlers = strings(value).filter((item) => item.includes('.')).flatMap((item) => {
+        const target = resolver.resolve(item);
+        return target && target.confidence >= (known ? 0.5 : 0.8) ? [{ item, target }] : [];
+      });
+      if (!known && !handlers.length) continue;
       const node = facts.entity(key, file.path + ':' + key, null, {value, path:file.path, aliases:[key]});
-      const visit = (item: unknown) => {
-        if (typeof item === 'string') {
-          const target = resolver.resolve(item);
-          if (target && target.confidence >= 0.5) { facts.edge(node,target.id,key === 'extend_doctype_class' ? 'extends' : 'dispatches', target.confidence); facts.entry(target.id,key); }
-        } else if (Array.isArray(item)) item.forEach(visit);
-        else if (item && typeof item === 'object') Object.values(item).forEach(visit);
-      };
-      visit(value);
+      for (const { item, target } of handlers) {
+        facts.edge(node, target.id, key === 'extend_doctype_class' ? 'extends' : 'dispatches', target.confidence, { handler: item });
+        facts.entry(target.id, key);
+      }
     }
     result.entities += facts.entities; result.edges += facts.edges;
 
     // override_doctype_class: { DocType: dotted.Class }
-    for (const [doctype, klass] of Object.entries(assignments.override_doctype_class ?? {})) {
+    for (const [doctype, klass] of Object.entries(overrideMap)) {
       if (typeof klass !== 'string') continue;
       const target = resolver.resolve(klass);
       if (target) {
@@ -276,6 +304,16 @@ function dedupe(files: AuxFile[]): AuxFile[] {
   return [...byPath.values()];
 }
 
+function dict(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/** Every string inside a hook's value, however it is nested. */
+function strings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(strings) : [];
+}
+
 function toList(value: unknown): string[] {
   if (typeof value === 'string') return [value];
   if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
@@ -292,6 +330,8 @@ function toList(value: unknown): string[] {
 export class DottedPathResolver {
   readonly #byPathAndName: Map<string, string>;
   readonly #byName: Map<string, string[]>;
+  /** Package names this repository holds, so a path into any other app is known to be elsewhere. */
+  readonly #packages = new Set<string>();
 
   constructor(db: GraphDb) {
     this.#byPathAndName = new Map();
@@ -307,17 +347,26 @@ export class DottedPathResolver {
 
     for (const row of rows) {
       const module = row.path.replace(/\.py$/, '').replace(/\/__init__$/, '').replaceAll('/', '.');
+      this.#packages.add(module.split('.')[0]!);
       this.#byPathAndName.set(`${module}.${row.qname}`, row.id);
       this.#byPathAndName.set(`${module}.${row.name}`, row.id);
       const list = this.#byName.get(row.name);
       if (list) list.push(row.id);
       else this.#byName.set(row.name, [row.id]);
     }
+    for (const { path } of db.db.query<{ path: string }, []>("SELECT path FROM files WHERE path LIKE '%/hooks.py' OR path = 'hooks.py'").all()) {
+      // At the root, the repository is the app itself and only `app_name` says what it is called.
+      const app = path.split('/').at(-2) ?? /^app_name\s*=\s*['"](\w+)/m.exec(readFileSync(join(db.info.root, path), 'utf8'))?.[1];
+      if (app) this.#packages.add(app);
+    }
   }
 
   resolve(dotted: string): { id: string; confidence: number } | null {
     const exact = this.#byPathAndName.get(dotted);
     if (exact) return { id: exact, confidence: 1.0 };
+
+    // `frappe.client.get` is not whichever local function is called `get`.
+    if (dotted.includes('.') && !this.#packages.has(dotted.split('.')[0]!)) return null;
 
     const matches=new Set<string>();
     for (const [key,id] of this.#byPathAndName) if(key.endsWith(`.${dotted}`)||dotted.endsWith(`.${key}`))matches.add(id);
@@ -342,7 +391,7 @@ export class DottedPathResolver {
 // ---------------------------------------------------------------------------
 
 /**
- * Module-level dict assignments in hooks.py, as plain JSON.
+ * Module-level assignments in hooks.py, as plain JSON.
  *
  * Parsed with the Python grammar rather than by regex: these are nested
  * structures with comments interleaved, and a regex would quietly mis-read them.
@@ -351,15 +400,15 @@ export function parseModuleAssignments(
   parser: FileParser,
   path: string,
   source: string,
-): Record<string, Record<string, unknown>> {
-  const out: Record<string, Record<string, unknown>> = {};
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
   parser.withTree({ path, source, languageId: 'python' }, (root) => {
     collect(root, out);
   });
   return out;
 }
 
-function collect(root: Node, out: Record<string, Record<string, unknown>>): void {
+function collect(root: Node, out: Record<string, unknown>): void {
   for (const statement of root.namedChildren) {
     if (statement.type !== 'expression_statement') continue;
     const assignment = statement.namedChildren[0];
@@ -368,12 +417,9 @@ function collect(root: Node, out: Record<string, Record<string, unknown>>): void
     const left = field(assignment, 'left');
     const right = field(assignment, 'right');
     if (!left || !right || left.type !== 'identifier') continue;
-    if (right.type !== 'dictionary') continue;
 
     const value = literalOf(right);
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      out[left.text] = value as Record<string, unknown>;
-    }
+    if (value !== null) out[left.text] = value;
   }
 }
 

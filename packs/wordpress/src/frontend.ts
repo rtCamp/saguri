@@ -124,6 +124,8 @@ export function runAssetAliases(facts: Facts, root: string): void {
       const source=sourceFor(output)??(files.has(output)?output:null);
       if(!source){facts.notes.push(`${file.path}: ${value} source unresolved`);continue;}
       alias(output,source,{block:data.name,field:key});
+      const template=key==='render'?db.db.prepare("SELECT s.id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.path=? AND s.kind='file'").get(source) as {id:string}|undefined:undefined;
+      if(template){facts.edge(block,template.id,'dispatches',1,{role:'render'});facts.entry(template.id,'block_render');}
       db.db.run('UPDATE entities SET meta=json_set(meta,?,?) WHERE id=?',[`$.source_${key}`,source,block]);
     }
   }

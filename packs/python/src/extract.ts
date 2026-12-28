@@ -661,16 +661,17 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
 
   // The count is evidence even when no argument is a literal. A splat makes it
   // unknown, and an unknown count must filter nothing, so it goes unrecorded.
-  const splat = args.namedChildren.some((a) => a.type === 'list_splat' || a.type === 'dictionary_splat');
+  const given = args.namedChildren.filter((a) => a.type !== 'comment');
+  const splat = given.some((a) => a.type === 'list_splat' || a.type === 'dictionary_splat');
   const argc = splat
     ? {}
-    : { argc: args.namedChildren.filter((a) => a.type !== 'comment').length };
+    : { argc: given.length };
 
-  const values = args.namedChildren.map((a) => {
+  const values = given.map((a) => {
     if (a.type === 'string') {
       const interpolated = a.namedChildren.some((p) => p.type === 'interpolation');
       const first = a.namedChildren.find((p) => p.type === 'string_content');
-      if (interpolated) return { kind: 'pattern', prefix: first?.text ?? '', raw: a.text.slice(0, 120) };
+      if (interpolated) return { kind: 'pattern', prefix: first?.text ?? '', raw: a.text.slice(0, 512) };
       return { kind: 'string', value: first?.text ?? '' };
     }
     if (a.type === 'integer') return { kind: 'int', value: Number(a.text) };
@@ -682,7 +683,7 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
           e.namedChildren.find((p) => p.type === 'string_content')?.text ?? e.text),
       };
     }
-    return { kind: 'expr', value: a.text.slice(0, 120) };
+    return { kind: 'expr', value: a.text.slice(0, 512) };
   });
 
   return { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } };

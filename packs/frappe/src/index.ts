@@ -25,7 +25,7 @@ export default definePack({
   ],
 
   edgeKinds: [
-    ...['calls_method','doc_event','extends'].map((id) => ({id:`frappe:${id}`,label:id,weight:8,control:true,color:'#7c3aed',description:id,...(id==='calls_method'?{role:'calls' as const}:{})})),
+    ...['calls_method','doc_event','extends'].map((id) => ({id:`frappe:${id}`,label:id,weight:8,control:true,color:'#7c3aed',description:id,...(id==='calls_method'?{role:'calls' as const}:id==='doc_event'?{role:'fires' as const}:{})})),
     ...['reads','writes'].map((id) => ({id:`frappe:${id}`,label:id,weight:3,control:false,color:'#059669',description:id})),
     { id: 'frappe:fires', label: 'fires', weight: 7, control: true, color: '#0891b2',
       description: 'A DocType fires one of its lifecycle events.' },

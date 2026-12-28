@@ -44,6 +44,11 @@ const dispatched = (db: GraphDb, kind: string, name: string) =>
 const entryKinds = (db: GraphDb, qname: string) =>
   (db.db.prepare(`SELECT ep.kind FROM entry_points ep JOIN symbols s ON s.id = ep.symbol_id WHERE s.qname = ? ORDER BY ep.kind`).all(qname) as { kind: string }[]).map((r) => r.kind);
 
+/** `caller > callback` for every request linked to a REST callback. */
+const requested = (db: GraphDb) =>
+  (db.db.prepare(`SELECT a.name || ' > ' || b.name AS link FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
+     WHERE e.type = 'wordpress:calls_route' ORDER BY link`).all() as { link: string }[]).map((row) => row.link);
+
 describe('REST routes', () => {
   test('a [$this, method] callback links the route, and apiFetch reaches it', async () => {
     const { db } = await build({
@@ -70,6 +75,84 @@ export function loadItems() { return apiFetch( { path: '/acme/v1/items' } ); }`,
       const from = lookup(db, 'loadItems')!;
       const to = lookup(db, 'Acme\\Items_Controller::get_items')!;
       expect(shortestPath(db, from, to)).toBeTruthy();
+    } finally { db.close(); }
+  });
+
+  test('a request path built from constants and templates, or written as a /wp-json/ URL, reaches its callback', async () => {
+    const { db } = await build({
+      'acme.php': `<?php
+function acme_get_task() {}
+function acme_save_task() {}
+register_rest_route( 'acme/v1', '/tasks/(?P<id>\\d+)', array(
+  array( 'methods' => 'GET', 'callback' => 'acme_get_task' ),
+  array( 'methods' => 'POST', 'callback' => 'acme_save_task' ),
+) );`,
+      'paths.js': `export const BASE = '/acme/v1/tasks';`,
+      'tasks.js': `import apiFetch from '@wordpress/api-fetch';
+import { BASE } from './paths.js';
+const LOCAL = '/acme/v1/tasks';
+export function getTask( id ) { const path = \`\${ BASE }/\${ id }\`; return apiFetch( { path } ); }
+export function openTask( id ) { return apiFetch( { path: \`\${ LOCAL }/\${ id }\` } ); }
+export function loadTask( id ) { return fetch( \`/wp-json/acme/v1/tasks/\${ id }\` ); }
+export function saveTask( id ) { return fetch( \`https://example.com/wp-json/acme/v1/tasks/\${ id }\`, { method: 'POST' } ); }
+export function props( { LOCAL, id } ) { return apiFetch( { path: \`\${ LOCAL }/\${ id }\` } ); }
+export const arrow = LOCAL => apiFetch( { path: \`\${ LOCAL }/1\` } );
+export function parameter( LOCAL, id ) { return apiFetch( { path: \`\${ LOCAL }/\${ id }\` } ); }
+export function otherPath( id ) { const path = \`/acme/v1/people/\${ id }\`; return apiFetch( { path } ); }
+export function changingPath( id ) { let path = '/acme/v1/tasks/1'; path = id; return apiFetch( { path } ); }`,
+    });
+    try {
+      expect(requested(db)).toEqual(['getTask > acme_get_task', 'loadTask > acme_get_task', 'openTask > acme_get_task', 'saveTask > acme_save_task']);
+    } finally { db.close(); }
+  });
+
+  test('routes returned as a list and registered in a loop each keep their own callback', async () => {
+    const { db } = await build({
+      'routes.php': `<?php
+class Acme_Routes {
+  public function routes() {
+    return array(
+      array( 'route' => '/tasks', 'args' => array( 'methods' => 'GET', 'callback' => array( $this, 'list_tasks' ) ) ),
+      array( 'route' => '/people', 'args' => array( 'methods' => 'GET', 'callback' => array( $this, 'list_people' ) ) ),
+    );
+  }
+  public function register() {
+    foreach ( $this->routes() as $route ) {
+      register_rest_route( 'acme/v1', $route['route'], $route['args'] );
+    }
+  }
+  public function list_tasks() {}
+  public function list_people() {}
+}`,
+    });
+    try {
+      expect(routes(db).map((route) => route.name)).toEqual(['/acme/v1/people', '/acme/v1/tasks']);
+      expect(dispatched(db, 'rest_route', '/acme/v1/tasks')).toEqual(['Acme_Routes::list_tasks']);
+      expect(dispatched(db, 'rest_route', '/acme/v1/people')).toEqual(['Acme_Routes::list_people']);
+    } finally { db.close(); }
+  });
+
+  test('a request reaches the callback of its own HTTP method, and every callback when its method is unknown', async () => {
+    const { db } = await build({
+      'tasks.php': `<?php
+function all_tasks() {}
+function add_task() {}
+function edit_task() {}
+register_rest_route( 'acme/v1', '/tasks', array(
+  array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'all_tasks' ),
+  array( 'methods' => 'POST', 'callback' => 'add_task' ),
+  array( 'methods' => array( 'PUT', 'PATCH' ), 'callback' => 'edit_task' ),
+) );`,
+      'tasks.js': `import apiFetch from '@wordpress/api-fetch';
+export function list() { return apiFetch( { path: '/acme/v1/tasks' } ); }
+export function add( data ) { return apiFetch( { path: '/acme/v1/tasks', method: 'POST', data } ); }
+export function edit( data ) { return apiFetch( { path: '/acme/v1/tasks', method: 'PUT', data } ); }
+export function send( method ) { return apiFetch( { path: '/acme/v1/tasks', method } ); }
+export function pass( options ) { return apiFetch( { path: '/acme/v1/tasks', ...options } ); }`,
+    });
+    try {
+      expect(requested(db)).toEqual(['add > add_task', 'edit > edit_task', 'list > all_tasks',
+        'pass > add_task', 'pass > all_tasks', 'pass > edit_task', 'send > add_task', 'send > all_tasks', 'send > edit_task']);
     } finally { db.close(); }
   });
 
@@ -353,7 +436,65 @@ class Other { public function handle() {} }`,
   });
 });
 
+test('a jQuery request fires the AJAX hook its action names, when something handles it', async () => {
+  const { db } = await build({
+    'acme.php': `<?php
+add_action( 'wp_ajax_acme_save_note', 'acme_save_note' );
+add_action( 'wp_ajax_nopriv_acme_save_note', 'acme_save_note' );
+add_action( 'admin_post_acme_export', 'acme_export' );
+add_action( "wp_ajax_{$type}", 'acme_any' );
+function acme_save_note() {}
+function acme_export() {}
+function acme_any() {}`,
+    'note.js': `const EXPORT = 'acme_export';
+export function saveNote( text ) { return jQuery.post( ajaxurl, { action: 'acme_save_note', text } ); }
+export function exportNotes() { return $.ajax( { url: exportUrl, data: { action: EXPORT } } ); }
+export function any( type ) { return jQuery.post( ajaxurl, { action: \`\${ type }\` } ); }
+export function unknown() { return jQuery.post( ajaxurl, { action: 'acme_unknown' } ); }
+export function notJQuery( client ) { return client.post( ajaxurl, { action: 'acme_save_note' } ); }`,
+  });
+  try {
+    const fired = db.db.prepare(`SELECT s.name || ' > ' || en.name AS link FROM edges e JOIN symbols s ON s.id = e.src JOIN entities en ON en.id = e.dst
+      WHERE e.type = 'wp:fires' ORDER BY link`).all() as { link: string }[];
+    expect(fired.map((row) => row.link)).toEqual(['exportNotes > admin_post_acme_export', 'saveNote > wp_ajax_acme_save_note', 'saveNote > wp_ajax_nopriv_acme_save_note']);
+  } finally { db.close(); }
+});
+
 describe('shortcodes and blocks', () => {
+  test('callbacks handed to settings, meta boxes, widgets, lifecycle hooks and blocks are linked', async () => {
+    const { db } = await build({ 'admin.php': `<?php
+class Admin {
+  public function setup() {
+    add_settings_section( 'acme_main', 'Main', array( $this, 'section' ), 'acme' );
+    add_settings_field( 'acme_key', 'Key', 'acme_field', 'acme', 'acme_main' );
+    register_setting( 'acme', 'acme_new', array( 'sanitize_callback' => array( $this, 'clean' ) ) );
+    register_setting( 'acme', 'acme_old', 'acme_clean_old' );
+    add_meta_box( 'acme_box', 'Tasks', array( 'Admin', 'box' ), 'post' );
+    wp_add_dashboard_widget( 'acme_widget', 'Tasks', array( $this, 'widget' ), array( $this, 'widget_form' ) );
+    register_activation_hook( __FILE__, array( $this, 'activate' ) );
+    register_uninstall_hook( __FILE__, 'acme_uninstall' );
+    register_block_type( 'acme/card', array( 'render_callback' => array( $this, 'card' ) ) );
+    add_meta_box( 'acme_unknown', 'Unknown', $callback, 'post' );
+  }
+  public function section() {} public function clean() {} public static function box() {} public function widget() {}
+  public function widget_form() {} public function activate() {} public function card() {}
+}
+function acme_field() {} function acme_clean_old() {} function acme_uninstall() {}`,
+      'block.json': '{ "name": "acme/hero", "render": "file:./render.php" }',
+      'render.php': '<?php acme_field();',
+    });
+    try {
+      const links = db.db.prepare(`SELECT en.kind || ' ' || en.name || ' > ' || s.qname AS link FROM edges e JOIN entities en ON en.id = e.src JOIN symbols s ON s.id = e.dst
+        WHERE e.type = 'wordpress:dispatches' ORDER BY link`).all() as { link: string }[];
+      expect(links.map((row) => row.link)).toEqual([
+        'block acme/card > Admin::card', 'block acme/hero > render.php', 'dashboard_widget acme_widget > Admin::widget', 'dashboard_widget acme_widget > Admin::widget_form',
+        'lifecycle Admin::activate > Admin::activate', 'lifecycle acme_uninstall > acme_uninstall', 'meta_box acme_box > Admin::box',
+        'setting acme_key > acme_field', 'setting acme_new > Admin::clean', 'setting acme_old > acme_clean_old', 'settings_section acme_main > Admin::section',
+      ]);
+      expect(db.db.prepare("SELECT s.qname FROM entry_points p JOIN symbols s ON s.id = p.symbol_id WHERE p.kind = 'wordpress:block_render' ORDER BY 1").all()).toEqual([{ qname: 'Admin::card' }, { qname: 'render.php' }]);
+    } finally { db.close(); }
+  });
+
   test('a [$this, method] shortcode callback is linked', async () => {
     const { db } = await build({
       's.php': `<?php class Author_Bio {

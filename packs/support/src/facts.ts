@@ -2,17 +2,18 @@ import { entityId, type GraphDb } from '@saguri/core';
 import { scanSecrets } from '../../../packages/indexer/src/secrets.ts';
 
 export interface Literal { kind: string; value?: any; line?: number; properties?: Record<string, Literal>; target?: string; raw?: string; late?: boolean; parent?: boolean; fallback?: string; trait?: boolean; constant?: string; confidence?: number; concat?: Literal[]; }
-export interface Call { id: number; name: string; receiver: string | null; args: Literal[]; path: string; line: number; owner: string; meta: Record<string, any>; }
+export interface Call { id: number; name: string; receiver: string | null; args: Literal[]; path: string; line: number; scope: number; owner: string; meta: Record<string, any>; }
 export class Facts {
   readonly db: GraphDb;
   readonly framework: string;
   entities = 0; edges = 0; notes: string[] = [];
   readonly constants: ConstantFolder;
   constructor(db: GraphDb, framework: string) { this.db = db; this.framework = framework; this.constants = new ConstantFolder(db, this.notes); }
+  /** Adds an entity. A bare mention, with no owner or meta, never clears what its definition stored. */
   entity(kind: string, name: string, owner: string | null = null, meta: Record<string, unknown> = {}): string {
     name=scanSecrets(name).source;
     const id = entityId(this.framework, kind, name);
-    this.db.db.run('INSERT INTO entities(id,framework,kind,name,defined_by,meta) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET defined_by=excluded.defined_by,meta=excluded.meta', [id, this.framework, kind, name, owner, scanSecrets(JSON.stringify(meta)).source]);
+    this.db.db.run('INSERT INTO entities(id,framework,kind,name,defined_by,meta) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET defined_by=excluded.defined_by,meta=excluded.meta WHERE excluded.defined_by IS NOT NULL OR excluded.meta<>\'{}\'', [id, this.framework, kind, name, owner, scanSecrets(JSON.stringify(meta)).source]);
     this.entities++; return id;
   }
   edge(src: string, dst: string, kind: string, confidence = 1, meta: Record<string, unknown> = {}): void {
@@ -40,7 +41,7 @@ export class Facts {
       SELECT DISTINCT scope_id,scope_id,0 FROM refs WHERE name IN (${names.map(() => '?').join(',')}) AND scope_id IS NOT NULL
       UNION ALL SELECT o.scope_id,s.parent_id,o.depth+1 FROM owners o JOIN scopes s ON s.id=o.cur WHERE s.parent_id IS NOT NULL AND o.depth<64
     ), nearest AS (SELECT o.scope_id, sc.symbol_id, MIN(o.depth) depth FROM owners o JOIN scopes sc ON sc.id=o.cur WHERE sc.symbol_id IS NOT NULL GROUP BY o.scope_id)
-    SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names, ...names) as any[];
+    SELECT r.id,r.name,r.receiver,r.meta,f.path,r.line,r.scope_id scope,n.symbol_id owner FROM refs r JOIN files f ON f.id=r.file_id JOIN nearest n ON n.scope_id=r.scope_id WHERE r.name IN (${names.map(() => '?').join(',')}) ORDER BY f.path,r.off,r.id`).all(...names, ...names) as any[];
     return rows.map((row) => { const meta = JSON.parse(row.meta); return { ...row, meta, args: this.constants.fold(meta.args ?? []) }; });
   }
   /** Files a pack reads for facts; test fixtures (a block.json under tests/) are not the product's. */

@@ -121,10 +121,10 @@ describe('doc_events', () => {
     ]);
   });
 
-  test('a list of handlers resolves to all of them', async () => {
+  test('a list of handlers resolves to all of them, beside the controller method', async () => {
     const { db } = await build(APP);
     expect(handlers(db, 'doc_event', 'Sales Invoice:validate').map((h) => h.qname))
-      .toEqual(['audit', 'check_invoice']);
+      .toEqual(['SalesInvoice.validate', 'audit', 'check_invoice']);
   });
 
   test('a dotted path resolves by module, not by bare name', async () => {

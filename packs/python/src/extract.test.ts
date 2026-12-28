@@ -129,6 +129,19 @@ register(f"user_{id}")
     ]);
     expect((calls[1]!.meta?.args as { kind: string }[])[0]!.kind).toBe('pattern');
   });
+
+  test('a comment between arguments is not one of them', () => {
+    const r = run(`
+enqueue(
+    # runs after the request
+    "app.jobs.close",
+    5,
+)
+`);
+    const call = r.refs.find((x) => x.name === 'enqueue');
+    expect(call?.meta?.args).toEqual([{ kind: 'string', value: 'app.jobs.close' }, { kind: 'int', value: 5 }]);
+    expect(call?.meta?.argc).toBe(2);
+  });
 });
 
 describe('arity', () => {

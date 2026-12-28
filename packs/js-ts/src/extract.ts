@@ -9,7 +9,7 @@ import type {
   ExtractedSymbol,
   Node,
 } from '@saguri/parse';
-import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@saguri/parse';
+import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf, walk } from '@saguri/parse';
 
 import type { ScopeKind } from '@saguri/core';
 
@@ -475,6 +475,8 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
 
   ctx.symbols.push({
     scopeLocalId: outer, kind: 'variable', name, qname: qualify(ctx.container, name), ...pos,
+    // The written text of a constant string, so a framework pass can read a path or name built from it.
+    ...(value && ['string', 'template_string'].includes(value.type) && node.parent?.child(0)?.type === 'const' ? { meta: { value: value.text.slice(0, 512) } } : {}),
   });
 
   // `const q = new Q()` and `const q: Q = make()` both state what `q` is; and
@@ -604,11 +606,18 @@ function bindParameters(node: Node, ctx: Context): void {
   const docs=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===scope)?.doc);
   const params = field(node, 'parameters')
     ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
-  if (!params) return;
+  const single = field(node, 'parameter');
+  if (!params && !single) return;
 
-  for (const param of params.namedChildren) {
+  for (const param of params?.namedChildren ?? [single!]) {
     const pattern = field(param, 'pattern') ?? param.namedChildren.find((c) => c.type === 'identifier') ?? param;
-    if (pattern.type !== 'identifier') continue;
+    if (pattern.type !== 'identifier') {
+      // `({ id, url: path }) =>`: each name hides an outer one, though nothing states its type.
+      walk(pattern, (name) => {
+        if (name.type === 'identifier' || name.type === 'shorthand_property_identifier_pattern') ctx.bindings.push({ scopeLocalId: scope, localName: name.text, targetQname: null, kind: 'param' });
+      });
+      continue;
+    }
     const typeNode = field(param, 'type');
     const typeName = typeNode
       ? typeNode.namedChildren[0]?.text ?? typeNode.text.replace(/^:\s*/, '')
@@ -848,12 +857,13 @@ function argumentMeta(call: Node | null): { meta: Record<string, unknown> } | Re
 
   // The count is evidence even when no argument is a literal. A spread makes it
   // unknown, and an unknown count must filter nothing, so it goes unrecorded.
-  const spread = args.namedChildren.some((a) => a.type === 'spread_element');
+  const given = args.namedChildren.filter((a) => a.type !== 'comment');
+  const spread = given.some((a) => a.type === 'spread_element');
   const argc = spread
     ? {}
-    : { argc: args.namedChildren.filter((a) => a.type !== 'comment').length };
+    : { argc: given.length };
 
-  const values = args.namedChildren.map((a) => {
+  const values = given.map((a) => {
     if (a.type === 'string') {
       const parts = a.namedChildren;
       if (parts.some((p) => p.type === 'template_substitution')) {
@@ -915,7 +925,9 @@ function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
   if (['arrow_function','function_expression','function'].includes(node.type)) return {kind:'closure',line:node.startPosition.row+1};
   if (node.type === 'object' && depth < 8) {
     const value: Record<string, unknown> = {};
-    for (const pair of node.namedChildren) {const key=field(pair,'key'),child=field(pair,'value');if(key&&child)value[key.text.replace(/^['"]|['"]$/g,'')]=argumentLiteral(child,depth+1);}
+    for (const pair of node.namedChildren) {const key=field(pair,'key'),child=field(pair,'value');if(key&&child)value[key.text.replace(/^['"]|['"]$/g,'')]=argumentLiteral(child,depth+1);
+      // `{ method }` and `{ ...options }`: named, but not readable here.
+      else if(pair.type==='shorthand_property_identifier'||pair.type==='spread_element')value[pair.text]={kind:'expr',value:pair.text};}
     return {kind:'object',value};
   }
   if(node.type==='array'&&depth<8)return {kind:'array',value:node.namedChildren.map((child)=>argumentLiteral(child,depth+1))};

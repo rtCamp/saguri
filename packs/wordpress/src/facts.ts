@@ -2,19 +2,38 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
-import { classesOf, lateBoundStrings, localString, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
+import { classesOf, lateBoundStrings, localAssignment, localString, loopRowsOf, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
+import { scriptString } from '../../support/src/script-strings.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
 import { resolveCallback, type CallbackTarget } from './hooks.ts';
 
 const RULES: Record<string, [string, number, string]> = {
-  get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'],
+  get_option:['option',0,'reads'], get_site_option:['option',0,'reads'], add_option:['option',0,'writes'], update_option:['option',0,'writes'], delete_option:['option',0,'writes'], update_site_option:['option',0,'writes'], add_site_option:['option',0,'writes'], delete_site_option:['option',0,'writes'],
+  get_network_option:['option',1,'reads'], add_network_option:['option',1,'writes'], update_network_option:['option',1,'writes'], delete_network_option:['option',1,'writes'],
+  get_user_option:['meta',0,'reads'], update_user_option:['meta',1,'writes'], delete_user_option:['meta',1,'writes'],
   get_theme_mod:['theme_mod',0,'reads'], set_theme_mod:['theme_mod',0,'writes'], remove_theme_mod:['theme_mod',0,'writes'],
-  get_transient:['transient',0,'reads'], set_transient:['transient',0,'writes'], delete_transient:['transient',0,'writes'], get_site_transient:['transient',0,'reads'], set_site_transient:['transient',0,'writes'],
+  get_transient:['transient',0,'reads'], set_transient:['transient',0,'writes'], delete_transient:['transient',0,'writes'], get_site_transient:['transient',0,'reads'], set_site_transient:['transient',0,'writes'], delete_site_transient:['transient',0,'writes'],
   get_post_meta:['meta',1,'reads'], update_post_meta:['meta',1,'writes'], add_post_meta:['meta',1,'writes'], delete_post_meta:['meta',1,'writes'], get_user_meta:['meta',1,'reads'], update_user_meta:['meta',1,'writes'], get_term_meta:['meta',1,'reads'], update_term_meta:['meta',1,'writes'], get_comment_meta:['meta',1,'reads'], update_comment_meta:['meta',1,'writes'],
+  add_user_meta:['meta',1,'writes'], delete_user_meta:['meta',1,'writes'], add_term_meta:['meta',1,'writes'], delete_term_meta:['meta',1,'writes'], add_comment_meta:['meta',1,'writes'], delete_comment_meta:['meta',1,'writes'],
+  register_meta:['meta',1,'registers'], register_post_meta:['meta',1,'registers'], register_term_meta:['meta',1,'registers'],
+  wp_clear_scheduled_hook:['action',0,'unschedules'], wp_unschedule_hook:['action',0,'unschedules'], wp_unschedule_event:['action',1,'unschedules'],
+  register_post_status:['post_status',0,'registers'], wp_register_ability:['ability',0,'registers'],
   current_user_can:['capability',0,'checks'], user_can:['capability',1,'checks'], add_cap:['capability',0,'writes'], remove_cap:['capability',0,'writes'],
   wp_register_script:['script',0,'registers'], wp_enqueue_script:['script',0,'enqueues'], wp_register_style:['style',0,'registers'], wp_enqueue_style:['style',0,'enqueues'],
   add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'],
+};
+/** The names in RULES that are called on an object. The rest are functions, so `$plugin->get_option()` is not WordPress's. */
+const METHODS = ['add_cap', 'remove_cap', 'add_command', 'registerBlockType'];
+/**
+ * Functions given a callback that WordPress runs later: the kind of thing
+ * registered, the argument naming it, and the arguments holding a callback. A
+ * lifecycle hook has no name, so it takes the name of its callback.
+ */
+const CALLBACKS: Record<string, [string, number, number[]]> = {
+  add_settings_section:['settings_section',0,[2]], add_settings_field:['setting',0,[2]], register_setting:['setting',1,[2]],
+  add_meta_box:['meta_box',0,[2]], wp_add_dashboard_widget:['dashboard_widget',0,[2,3]],
+  register_activation_hook:['lifecycle',1,[1]], register_deactivation_hook:['lifecycle',1,[1]], register_uninstall_hook:['lifecycle',1,[1]],
 };
 function objectArg(arg: Literal | undefined): Record<string, unknown> {
   if (arg?.properties) return Object.fromEntries(Object.entries(arg.properties).map(([key,value])=>[key,literal(value) ?? value.value]));
@@ -100,6 +119,67 @@ function routeOptions(arg: Literal | undefined): Literal[] {
   return Array.isArray(items) ? items.filter((item) => item?.kind === 'array') : arg ? [arg] : [];
 }
 
+const REST_METHODS: Record<string, string[]> = {
+  READABLE:['GET'], CREATABLE:['POST'], EDITABLE:['POST','PUT','PATCH'], DELETABLE:['DELETE'], ALLMETHODS:['GET','POST','PUT','PATCH','DELETE'],
+};
+/** The HTTP methods a route option set or a request names: GET when it names none, null when they cannot be read. */
+function httpMethods(arg: Literal | undefined): string[] | null {
+  if (!arg) return ['GET'];
+  if (arg.kind === 'array' && Array.isArray(arg.value)) {
+    const each = arg.value.map(httpMethods);
+    return each.includes(null) ? null : each.flat() as string[];
+  }
+  return literal(arg)?.toUpperCase().split(/[\s,]+/) ?? REST_METHODS[/\bWP_REST_Server::(\w+)$/.exec(String(arg.value))?.[1] ?? ''] ?? null;
+}
+
+/**
+ * `foreach ( $this->routes() as $route ) register_rest_route( 'acme/v1', $route['route'], $route['args'] )`:
+ * one call per row of the returned list, or the call as written when it is not in such a loop.
+ */
+function routeCalls(call: Call, root: string, facts: Facts): Call[] {
+  const variable = /^(\$\w+)\[/.exec(String(call.args[1]?.value))?.[1];
+  const rows = variable ? loopRowsOf(facts.db.db, root, call.owner, variable) : [];
+  if (!rows.length) return [call];
+  return rows.map((row) => ({ ...call, args: call.args.map((arg) => {
+    const [, from, key] = /^(\$\w+)\[\s*['"](\w+)['"]\s*\]$/.exec(String(arg.value)) ?? [];
+    return from === variable ? row.properties?.[key!] ?? arg : arg;
+  }) }));
+}
+
+/** The method a request's options object names; null when a spread or a variable may name it. */
+function requestMethods(options: Literal | undefined): string[] | null {
+  if (!options) return ['GET'];
+  if (options.kind !== 'object' || Object.keys(options.value).some((key) => key.startsWith('...'))) return null;
+  return httpMethods(options.value.method);
+}
+
+/** `$wpdb` methods that take a table name; the others take SQL. */
+const TABLE_WRITERS = ['insert', 'replace', 'update', 'delete'];
+
+/**
+ * PHP code that builds SQL or a table name, as one text: strings joined, with
+ * `$wpdb->posts` and local variables filled in. The site's prefix is left out,
+ * so a table has one name however it is written. Anything else, such as a
+ * method call, reads as `?`.
+ */
+function sqlText(code: string, owner: string, root: string, facts: Facts, depth = 0): string {
+  const fill = (_: string, variable: string, property?: string): string => {
+    if (property) return variable !== '$wpdb' ? '?' : /^(?:base_)?prefix$/.test(property) ? '' : property;
+    const value = depth < 4 ? localAssignment(facts.db.db, root, owner, variable) : null;
+    return value === null ? '?' : sqlText(value, owner, root, facts, depth + 1);
+  };
+  // A double-quoted string, a single-quoted one, a variable, a joining dot, or anything else.
+  return code.replace(/"((?:[^"\\]|\\.)*)"?|'((?:[^'\\]|\\.)*)'?|(\$\w+)(?:->(\w+))?|([\s.]+)|[^\s.]/gs, (whole, double, single, variable, property, join) =>
+    double?.replace(/\{?(\$\w+)(?:->(\w+))?\}?/g, fill) ?? single ?? (variable ? fill(whole, variable, property) : join ? '' : '?'));
+}
+
+/** The tables a statement names: the ones it changes are written, any other is read. */
+function sqlTables(sql: string): { name: string; edge: string }[] {
+  const deletes = /^delete$/i.test(/\b(?:SELECT|INSERT|REPLACE|UPDATE|DELETE)\b/i.exec(sql)?.[0] ?? '');
+  const tables = [...sql.matchAll(/(?:\b(FROM|JOIN|INTO|TRUNCATE|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)|^\s*UPDATE(?:\s+(?:LOW_PRIORITY|IGNORE))*)\s+`?(?!(?:IF|TABLE|LOW_PRIORITY|IGNORE)\b)(\w+)`?(?![\w.?])/gi)];
+  return tables.map(([, before = '', name], index) => ({ name: name!, edge: /^(?:FROM|JOIN)$/i.test(before) && !(index === 0 && deletes) ? 'reads' : 'writes' }));
+}
+
 /** A route with regex groups (`/acme/v1/items/(?P<id>\d+)`), each group one path segment. */
 function routeGroups(path: string): RegExp | null {
   if (!path.includes('(')) return null;
@@ -140,6 +220,9 @@ const SCHEDULERS: Record<string, number> = {
   wp_schedule_event: 2, wp_schedule_single_event: 1,
   as_schedule_single_action: 1, as_schedule_recurring_action: 2, as_schedule_cron_action: 2, as_enqueue_async_action: 0,
 };
+
+/** Functions that send an HTTP request to the URL in their first argument. */
+const REMOTE = ['wp_remote_get', 'wp_remote_post', 'wp_remote_request', 'wp_safe_remote_get', 'wp_safe_remote_post', 'wp_safe_remote_request'];
 
 /** Admin menu pages: the argument positions of the page slug and the render callback. */
 const ADMIN_PAGES: Record<string, { slug: number; callback: number }> = {
@@ -243,10 +326,10 @@ function listedBlockDirectories(call: Call, facts: Facts, root: string): string[
 
 export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   const facts = new Facts(db,'wordpress');
-  const names = [...Object.keys(RULES),'add_setting',...Object.keys(ADMIN_PAGES),'wp_remote_get','wp_remote_post','wp_remote_request','register_rest_route','apiFetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header','insert','update','delete','get_results','get_row','get_var','get_col','query'];
-  const routes: {path:string;callback:string;pattern:boolean;confidence:number}[] = [];
-  const requests: {path:string;owner:string}[] = [];
-  for (const call of facts.calls(names)) {
+  const names = [...Object.keys(RULES),...Object.keys(CALLBACKS),'add_setting',...Object.keys(ADMIN_PAGES),...REMOTE,'register_rest_route','apiFetch','fetch',...Object.keys(SCHEDULERS),'add_shortcode','register_block_type','header',...TABLE_WRITERS,'get_results','get_row','get_var','get_col','query','prepare','dbDelta'];
+  const routes: {path:string;callback:string;pattern:boolean;confidence:number;methods:string[]|null}[] = [];
+  const requests: {path:string;owner:string;methods:string[]|null}[] = [];
+  for (const call of facts.calls(names).flatMap((found) => found.name === 'register_rest_route' ? routeCalls(found, root, facts) : [found])) {
     const site = { path:call.path, line:call.line };
     // `$wp_customize->add_setting( 'name', [ 'type' => 'theme_mod', 'sanitize_callback' => ... ] )`:
     // a Customizer setting, stored as a theme mod unless its type says option.
@@ -264,7 +347,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       continue;
     }
     const rule = RULES[call.name];
-    if (rule) {
+    if (rule && (call.receiver === null || METHODS.includes(call.name))) {
       const [kind,index,edge] = rule;
       const name = index === -1 ? 'serialize_block' : literal(call.args[index]);
       if (name) {
@@ -278,17 +361,36 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
         if (kind === 'cli_command' && isWpCli(call.receiver)) { const target=resolveTarget(call.args[1],call,facts); if(target){facts.edge(node,target.id,'dispatches',target.confidence);facts.entry(target.id,'cli_command');classSubcommands(facts,name,target.id,site);} }
       }
     }
+    const registered = CALLBACKS[call.name];
+    if (registered && call.receiver === null) {
+      const [kind, nameAt, callbacksAt] = registered;
+      for (const at of callbacksAt) {
+        // `register_setting` takes its callback alone or in an options array.
+        const target = callbackFromObject(call.args[at], 'sanitize_callback', call, facts) ?? resolveTarget(call.args[at], call, facts);
+        if (!target) continue;
+        facts.entry(target.id, kind);
+        const name = literal(call.args[nameAt]) ?? (kind === 'lifecycle' ? (db.db.prepare('SELECT qname FROM symbols WHERE id = ?').get(target.id) as { qname: string }).qname : null);
+        if (!name) continue;
+        const node = facts.entity(kind, name, call.owner, site);
+        facts.edge(call.owner, node, 'registers', 1, site);
+        facts.edge(node, target.id, 'dispatches', target.confidence, site);
+      }
+    }
     if (call.name === 'add_command' && isWpCli(call.receiver) && !literal(call.args[0])) listedCommands(call, facts, root);
     if (ADMIN_PAGES[call.name] && call.receiver === null) adminPage(call, ADMIN_PAGES[call.name]!, facts, root);
-    if (call.receiver === '$wpdb') {
-      const argument = call.args[0];
-      const value = String(argument?.value ?? '');
-      const prefix = value.match(/\$wpdb->(?:prefix|base_prefix)\s*\.\s*['"]([a-z0-9_]+)['"]/i);
-      const sql = argument?.kind === 'string' ? value.match(/\b(?:FROM|INTO|UPDATE|TABLE)\s+[`]?([a-zA-Z0-9_]+)[`]?/i) : null;
-      const name = prefix?.[1] ?? sql?.[1];
-      if(name && !['capabilities','user_level','user_roles','user-settings','user-settings-time','persisted_preferences'].includes(name)) facts.edge(call.owner,facts.entity('table',name,null,{prefix:!!prefix}),['insert','update','delete','query'].includes(call.name)?'writes':'reads',prefix?0.8:1,site);
+    if (call.receiver === '$wpdb' || (call.name === 'dbDelta' && call.receiver === null)) {
+      const read = (arg: Literal | undefined) => literal(arg) ?? sqlText(String(arg?.raw ?? arg?.value ?? ''), call.owner, root, facts);
+      let text = read(call.args[0]);
+      if (call.name === 'prepare') {
+        // Each placeholder takes the next argument, and `%i` is the one for a table name.
+        let next = 1;
+        text = text.replace(/%[%dsfFi]/g, (mark) => mark === '%%' ? mark : mark === '%i' ? read(call.args[next++]) : (next++, mark));
+      }
+      for (const { name, edge } of TABLE_WRITERS.includes(call.name) ? [{ name: text, edge: 'writes' }] : sqlTables(text)) {
+        if (/^\w+$/.test(name)) facts.edge(call.owner, facts.entity('table', name.replace(/^wp_/, '')), edge, 0.9, site);
+      }
     }
-    if (call.name.startsWith('wp_remote_')) {
+    if (REMOTE.includes(call.name) && call.receiver === null) {
       const headers=call.args[1]?.properties?.headers?.properties;
       for(const name of Object.keys(headers??{}))facts.edge(call.owner,facts.entity('header',name),'writes',1,site);
       const url = literal(call.args[0]); if(url) { try { const host=new URL(url).host; facts.edge(call.owner,facts.entity('api_host',host),'calls_api',1,site); } catch {} }
@@ -306,23 +408,27 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
         const pattern=namespace.pattern||route.pattern;
         const confidence=Math.min(namespace.confidence,route.confidence)*(pattern?0.7:1);
         const options=routeOptions(call.args[2]);
-        const callbacks:CallbackTarget[]=[], permissions:CallbackTarget[]=[];
+        const callbacks:(CallbackTarget&{methods:string[]|null})[]=[], permissions:CallbackTarget[]=[];
         const methods=new Set<string>();
         for(const option of options){
-          const callback=callbackFromObject(option,'callback',call,facts); if(callback)callbacks.push(callback);
+          const answers=httpMethods(option.properties?.methods); for(const name of answers??[])methods.add(name);
+          const callback=callbackFromObject(option,'callback',call,facts); if(callback)callbacks.push({...callback,methods:answers});
           const permission=callbackFromObject(option,'permission_callback',call,facts); if(permission)permissions.push(permission);
-          const method=literal(option.properties?.methods); if(method)for(const name of method.split(/[\s,]+/))if(name)methods.add(name.toUpperCase());
         }
         const entity=facts.entity('rest_route',path,callbacks[0]?.id??null,{...site, ...objectArg(call.args[2]), namespace:namespace.text, route:route.text, ...(pattern?{pattern:true}:{}), ...(methods.size?{methods:[...methods].sort()}:{})});
         facts.edge(call.owner,entity,'registers',confidence,site);
-        for(const callback of callbacks){facts.edge(entity,callback.id,'dispatches',callback.confidence*confidence);facts.entry(callback.id,'rest_route');routes.push({path,callback:callback.id,pattern,confidence:Math.min(namespace.confidence,route.confidence)});}
+        for(const callback of callbacks){facts.edge(entity,callback.id,'dispatches',callback.confidence*confidence);facts.entry(callback.id,'rest_route');routes.push({path,callback:callback.id,pattern,confidence:Math.min(namespace.confidence,route.confidence),methods:callback.methods});}
         for(const permission of permissions){facts.edge(entity,permission.id,'dispatches',permission.confidence*confidence,{role:'permission_callback'});facts.entry(permission.id,'rest_route');}
       } else facts.notes.push(`${call.path}:${call.line} register_rest_route: route is not statically known`);
     }
     if(call.name==='apiFetch') {
-      // A template literal path (`/acme/v1/items/${ id }`) is a request with a wildcard part.
-      const path=objectArg(call.args[0]).path;
-      if(typeof path==='string')requests.push({path:path.startsWith('`')?path.slice(1,-1).replace(/\$\{[^}]*\}/g,'*'):path,owner:call.owner});
+      const options=call.args[0];
+      const path=options?.kind==='object'?scriptString(db,options.value.path,call.scope):null;
+      if(path)requests.push({path,owner:call.owner,methods:requestMethods(options)});
+    }
+    if(call.name==='fetch' && call.receiver===null) {
+      const path=scriptString(db,call.args[0],call.scope)?.split('/wp-json')[1];
+      if(path)requests.push({path,owner:call.owner,methods:requestMethods(call.args[1])});
     }
     if(call.name==='add_shortcode'){
       const target=resolveTarget(call.args[1],call,facts);
@@ -336,8 +442,9 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       }
     }
     if(call.name==='register_block_type'){
-      const target=callbackFromObject(call.args[1],'render_callback',call,facts);if(target)facts.entry(target.id,'block_render');
-      if(!literal(call.args[0]))for(const name of listedBlockDirectories(call,facts,root))facts.edge(call.owner,facts.entity('block',name),'registers',0.7,site);
+      const target=callbackFromObject(call.args[1],'render_callback',call,facts);const name=literal(call.args[0]);
+      if(target){facts.entry(target.id,'block_render');if(name)facts.edge(facts.entity('block',name,call.owner,site),target.id,'dispatches',target.confidence,{...site,role:'render_callback'});}
+      if(!name)for(const name of listedBlockDirectories(call,facts,root))facts.edge(call.owner,facts.entity('block',name),'registers',0.7,site);
     }
     // WP-Cron and Action Scheduler: each schedules an action hook, by the argument holding its name.
     const scheduled=SCHEDULERS[call.name];
@@ -346,6 +453,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     }
   }
   for(const request of requests)for(const route of routes){
+    if(request.methods&&route.methods&&!request.methods.some((method)=>route.methods!.includes(method)))continue;
     const path=request.path.split('?')[0]!;
     const wildcard=path.includes('*');
     // A wildcard part of the request stands for one path segment; a route's
