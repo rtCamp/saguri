@@ -1,5 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 
 import { GraphDb, SCHEMA_VERSION, repoId, resolveRoot } from '@saguri/core';
 import { buildRegistry } from '@saguri/registry/packs';
@@ -106,13 +105,6 @@ export function parseArgs(argv: readonly string[]): Args {
   }
 
   return { command: positional.shift() ?? 'help', positional, flags };
-}
-
-class NotImplemented extends Error {
-  constructor(command: string, milestone: string) {
-    super(`"${command}" lands in ${milestone}. Run "sgr doctor" to verify the install.`);
-    this.name = 'NotImplemented';
-  }
 }
 
 export async function run(argv: readonly string[]): Promise<number> {
@@ -264,7 +256,6 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
 
     case 'tools': {
-      const { buildTools } = await import('@saguri/tools');
       const { usage: toolUsage } = await import('./tools.ts');
       const { buildCommands } = await import('@saguri/tools');
       const tools = buildCommands(buildRegistry());

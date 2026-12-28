@@ -9,7 +9,7 @@ import type {
   ExtractedSymbol,
   Node,
 } from '@saguri/parse';
-import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf, walk } from '@saguri/parse';
+import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@saguri/parse';
 
 import type { ScopeKind } from '@saguri/core';
 

@@ -35,7 +35,7 @@ async function wasmRuntime(): Promise<typeof WasmParser> {
     return Parser;
   }));
 }
-export async function loadLanguage(id: string, grammarPath: string): Promise<WasmParser.Language> {
+export async function loadLanguage(grammarPath: string): Promise<WasmParser.Language> {
   const cached = languages.get(grammarPath);
   if (cached) return cached;
   const Parser = await wasmRuntime();
@@ -107,7 +107,7 @@ export class ParserSet {
           const Parser = await wasmRuntime();
           const parser = new Parser();
           try {
-            parser.setLanguage(await loadLanguage(spec.id, spec.grammarPath));
+            parser.setLanguage(await loadLanguage(spec.grammarPath));
           } catch (error) {
             parser.delete();
             throw error;

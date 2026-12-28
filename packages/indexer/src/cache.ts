@@ -58,3 +58,20 @@ export class ParseCache {
     renameSync(temporary, path);
   }
 }
+
+/** Extraction stores file coordinates and file-symbol names; adapt a cached result to the path reusing it. */
+export function relocate({ result }: ParseOutcome, path: string): void {
+  const original = result.symbols.find((symbol) => symbol.kind === 'file')?.qname;
+  for (const scope of result.scopes) {
+    if (scope.kind === 'file') scope.name = path;
+    else if (original && scope.name?.startsWith(original + ':'))
+      scope.name = path + scope.name.slice(original.length);
+  }
+  for (const symbol of result.symbols) {
+    if (symbol.kind === 'file') {
+      symbol.name = path.split('/').pop() ?? path;
+      symbol.qname = path;
+    } else if (original && symbol.qname.startsWith(original + ':'))
+      symbol.qname = path + symbol.qname.slice(original.length);
+  }
+}

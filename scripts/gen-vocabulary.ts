@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 /**
  * Regenerate the vendored language vocabularies by asking the language runtimes.
  *

@@ -203,7 +203,7 @@ export async function indexGraph(root: string, options: GraphIndexOptions = {}) 
         }
         const restoreTestRefs = hideTestRefs(db!);
         try {
-          for (const { pack, passes: activePasses } of active)
+          for (const { passes: activePasses } of active)
             for (const pass of activePasses) {
               const result = await (pass.run as (context: unknown) => any)({ db, root });
               passes.push({ id: pass.id, ...result });

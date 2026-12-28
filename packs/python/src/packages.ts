@@ -1,4 +1,4 @@
-import { glob, readFile } from 'node:fs/promises';
+import { glob } from 'node:fs/promises';
 /**
  * Python package roots, from where the repository put its `__init__.py` files.
  *

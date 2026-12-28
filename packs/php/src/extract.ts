@@ -465,7 +465,7 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
     opensScopeLocalId: opened,
     ...pos,
     ...docOf(node, input),
-    ...signatureOf(node, input, name),
+    ...signatureOf(node, input),
   });
 
   // extends / implements are emitted inside the class scope so they attribute
@@ -640,7 +640,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     opensScopeLocalId: opened,
     ...pos,
     ...docOf(node, input),
-    ...signatureOf(node, input, name),
+    ...signatureOf(node, input),
     ...inlineOf(node, input),
     ...(arity || Object.keys(facts).length ? { meta: { ...(arity ?? {}), ...facts } } : {}),
   });
@@ -1946,7 +1946,7 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
     discriminator: String(ordinal),
     opensScopeLocalId: opened,
     ...pos,
-    ...signatureOf(node, input, 'class@anonymous'),
+    ...signatureOf(node, input),
     meta: { anonymous: true },
   });
 
@@ -2346,11 +2346,7 @@ function inlineOf(node: Node, input: ExtractInput): { inlineSource: string } | R
 
 /** The declaration line up to the body -- enough for an agent to see a call
  *  signature without fetching source. */
-function signatureOf(
-  node: Node,
-  input: ExtractInput,
-  name: string,
-): { signature: string } | Record<string, never> {
+function signatureOf(node: Node, input: ExtractInput): { signature: string } | Record<string, never> {
   const body =
     node.namedChildren.find((c) => c.type === 'compound_statement' || c.type === 'declaration_list') ??
     anonymousClassBody(node);

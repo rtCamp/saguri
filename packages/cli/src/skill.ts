@@ -1,6 +1,6 @@
 import { buildCommands, generateSkill } from '@saguri/tools';
 import { buildRegistry } from '@saguri/registry/packs';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 

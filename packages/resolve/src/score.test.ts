@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { describe, test } from 'node:test';
 import { expect } from '../../../scripts/test-assert.ts';
 import { join } from 'node:path';

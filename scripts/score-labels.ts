@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 /**
  * Score the resolver against a hand-labelled sample of a real repository.
  *

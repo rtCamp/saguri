@@ -25,7 +25,7 @@ export {
 } from './registrations.ts';
 import { entityHandlers, entityUsers } from './registrations.ts';
 import type { GraphDb } from '@saguri/core';
-import { type SymbolDetail, getSymbol, segments } from './symbols.ts';
+import { type SymbolDetail, getSymbol } from './symbols.ts';
 
 /**
  * Retrieval.
@@ -37,8 +37,6 @@ import { type SymbolDetail, getSymbol, segments } from './symbols.ts';
  * Call sites and small function bodies are returned inline wherever they are
  * known, because the dominant token cost is round trips, not response size.
  */
-
-type Raw = GraphDb['db'];
 
 export interface Bounded<T> {
   items: T[];
