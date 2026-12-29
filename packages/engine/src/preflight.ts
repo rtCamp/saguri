@@ -9,6 +9,7 @@ import {
   type IndexReport,
 } from '@saguri/indexer';
 import { versionStamp } from '../../indexer/src/cache.ts';
+import { startReport } from '../../indexer/src/report.ts';
 import type { Registry, ProvenanceRule } from '@saguri/registry';
 
 export function ingestionStamp(registry: Registry): { extraction: string; pipeline: string } {
@@ -55,8 +56,26 @@ export function unchangedIndex(
     registry,
     effectiveProvenanceRules(db.info.root, registry, provenanceRules),
   );
-  if (found.truncated) return null;
-  if (db.getMeta('skipped_signature') !== found.skippedSignature) return null;
+  if (found.truncated || db.getMeta('skipped_signature') !== found.skippedSignature) return null;
+  if (!sameFiles(db, found)) return null;
+  return {
+    ...startReport({
+      root: db.info.root,
+      discovered: found.discovered,
+      skipped_by_rule: found.skipped_by_rule,
+      inventoryChanged: false,
+      extractorsChanged: false,
+      stamp: stamp.extraction,
+      parseWorkers: 0,
+      truncated: false,
+    }),
+    unchanged: found.paths.length,
+    seconds: (performance.now() - start) / 1000,
+  };
+}
+
+/** Whether the files on disk are exactly the indexed ones, in content and in role. */
+function sameFiles(db: GraphDb, found: ReturnType<typeof discoverIndexInputs>): boolean {
   const previous = db.db.prepare('SELECT path, content_hash, lang, provenance FROM files').all() as {
     path: string;
     content_hash: string;
@@ -65,53 +84,18 @@ export function unchangedIndex(
   }[];
   const hashes = new Map(previous.map((row) => [row.path, row.content_hash]));
   const present = new Set([...found.paths, ...found.auxiliary]);
-  if (present.size !== hashes.size) return null;
+  if (present.size !== hashes.size) return false;
   // An unchanged file can still change role: source rows carry a language
   // unless recorded as generated, auxiliary rows never do.
   const auxiliary = new Set(found.auxiliary);
-  for (const row of previous) {
+  for (const row of previous)
     if (auxiliary.has(row.path) ? row.lang !== null : row.lang === null && row.provenance !== 'generated')
-      return null;
+      return false;
+  try {
+    return [...present].every(
+      (path) => hashes.get(path) === fileContentHash(readFileSync(join(db.info.root, path), 'utf8')),
+    );
+  } catch {
+    return false;
   }
-  for (const path of present) {
-    try {
-      if (hashes.get(path) !== fileContentHash(readFileSync(join(db.info.root, path), 'utf8'))) return null;
-    } catch {
-      return null;
-    }
-  }
-  return {
-    root: db.info.root,
-    discovered: found.discovered,
-    skipped_by_rule: found.skipped_by_rule,
-    inventoryChanged: false,
-    parsed: 0,
-    unchanged: found.paths.length,
-    removed: 0,
-    auxiliary: 0,
-    generated: [],
-    provenance: { first_party: 0, third_party: 0, platform: 0, generated: 0, test: 0 },
-    failed: [],
-    withSyntaxErrors: 0,
-    stats: {
-      files: 0,
-      scopes: 0,
-      symbols: 0,
-      bindings: 0,
-      refs: 0,
-      duplicateQnames: 0,
-      crossFileCollisions: 0,
-    },
-    seconds: (performance.now() - start) / 1000,
-    truncated: false,
-    changedPaths: [],
-    extractorsChanged: false,
-    stamp: stamp.extraction,
-    cacheHits: 0,
-    parseWorkers: 0,
-    added: 0,
-    changed: 0,
-    flaggedSecrets: [],
-    timings: {},
-  };
 }
