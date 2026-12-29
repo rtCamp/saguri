@@ -106,4 +106,5 @@ export default definePack({
   ],
 });
 
-export { runFrappePass, parseModuleAssignments, LIFECYCLE_EVENTS } from './hooks.ts';
+export { parseModuleAssignments } from './hooks-file.ts';
+export { runFrappePass, LIFECYCLE_EVENTS } from './hooks.ts';

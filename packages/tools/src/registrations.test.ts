@@ -43,7 +43,7 @@ async function build() {
   await index({ root, db, registry });
   resolve({ db });
   for (const pack of registry.packs())
-    for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+    for (const pass of pack.passes ?? []) await (pass.run as (c: unknown) => unknown)({ db });
   reindexSearch(db);
   const tools = toolsByName([...buildTools(registry), ...buildCommands(registry)]);
   const run = (name: string, args: Record<string, unknown>) => tools.get(name)!.run(db, args) as any;
@@ -225,7 +225,7 @@ function wire($obj) { add_action('init', [$obj, 'handle']); }`,
     await index({ root, db, registry });
     resolve({ db });
     for (const pack of registry.packs())
-      for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+      for (const pass of pack.passes ?? []) await (pass.run as (c: unknown) => unknown)({ db });
     const tools = toolsByName(buildCommands(registry));
     const [registration] = (tools.get('refs')!.run(db, { symbol: 'wire', callees: true }) as any)
       .registrations;
@@ -327,7 +327,7 @@ function unwire($obj) { remove_action('init', [$obj, 'handle']); }`,
     await index({ root, db, registry });
     resolve({ db });
     for (const pack of registry.packs())
-      for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+      for (const pass of pack.passes ?? []) await (pass.run as (c: unknown) => unknown)({ db });
     const refs = toolsByName(buildCommands(registry)).get('refs')!;
     const registrations = (symbol: string) => (refs.run(db, { symbol, callees: true }) as any).registrations;
     for (const certain of registrations('sure')) {
@@ -422,7 +422,7 @@ function wire($obj) { add_action('init', [$obj, 'handle']); }`,
     await index({ root, db, registry });
     resolve({ db });
     for (const pack of registry.packs())
-      for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+      for (const pass of pack.passes ?? []) await (pass.run as (c: unknown) => unknown)({ db });
     const tools = toolsByName([...buildTools(registry), ...buildCommands(registry)]);
     // An agent lowering the relation threshold does not promote a guess to a resolution.
     const [low] = (tools.get('callees')!.run(db, { symbol: 'wire', min_confidence: 0.1 }) as any)

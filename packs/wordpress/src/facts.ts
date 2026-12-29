@@ -5,7 +5,8 @@ import { Facts, literal, type Call, type Literal } from '../../support/src/facts
 import { lateBoundStrings, localString } from '../../support/src/php-source.ts';
 import { callbackFromObject, objectArg, resolveTarget } from './callback-arguments.ts';
 import { classSubcommands, isWpCli, listedCommands } from './cli.ts';
-import { runFrontendFacts, runAssetAliases } from './frontend.ts';
+import { runAssetAliases } from './asset-aliases.ts';
+import { runFrontendFacts } from './frontend.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { RestRoutes, routeCalls, routePart } from './rest.ts';
 import { ADMIN_PAGES, CALLBACKS, METHODS, REMOTE, RULES, SCHEDULERS, STORED } from './rules.ts';

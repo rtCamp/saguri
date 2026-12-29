@@ -38,7 +38,7 @@ function on_ready() {}`,
   await index({ root, db, registry });
   resolve({ db });
   for (const pack of registry.packs()) {
-    for (const pass of pack.passes ?? []) (pass.run as (c: unknown) => unknown)({ db });
+    for (const pass of pack.passes ?? []) await (pass.run as (c: unknown) => unknown)({ db });
   }
   reindexSearch(db);
   return { api: buildApi(db, registry), db, registry };
