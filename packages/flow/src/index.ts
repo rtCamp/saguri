@@ -1,15 +1,13 @@
 import { createHash } from 'node:crypto';
-import Graph from 'graphology';
-import louvain from 'graphology-communities-louvain';
 import type { GraphDb, FamilyQuality } from '@saguri/core';
 import { buildFamilies, type FamilyOptions } from './families.ts';
-import { foldSingletons } from './communities.ts';
+import { findCommunities } from './communities.ts';
+import { rows } from './rows.ts';
 import { trace } from '@saguri/query';
 import type { TraceCap, TraceDiagnostics } from '../../query/src/traversal.ts';
 export type { FamilyOptions } from './families.ts';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-const rows = <T>(db: GraphDb, sql: string) => db.db.prepare(sql).all() as T[];
 interface ClusterSymbol {
   qname: string;
   content_hash: string;
@@ -156,29 +154,6 @@ export function updateFlows(db: GraphDb, changedPaths?: readonly string[], chang
     flows: rows<{ count: number }>(db, 'SELECT count(*) count FROM flows')[0]!.count,
   };
 }
-function components(nodes: string[], pairs: [string, string][]): string[][] {
-  const parent = new Map(nodes.map((id) => [id, id]));
-  const find = (id: string): string => {
-    while (parent.get(id) !== id) {
-      parent.set(id, parent.get(parent.get(id)!)!);
-      id = parent.get(id)!;
-    }
-    return id;
-  };
-  for (const [a, b] of pairs) {
-    const x = find(a),
-      y = find(b);
-    if (x !== y) parent.set(x < y ? y : x, x < y ? x : y);
-  }
-  const groups = new Map<string, string[]>();
-  for (const id of nodes) {
-    const root = find(id);
-    const group = groups.get(root);
-    if (group) group.push(id);
-    else groups.set(root, [id]);
-  }
-  return [...groups.values()].map((group) => group.sort()).sort((a, b) => a[0]!.localeCompare(b[0]!));
-}
 function labelClusters(symbols: ReadonlyMap<string, ClusterSymbol>, candidates: Candidate[]): void {
   const documents = candidates.map((cluster) =>
     cluster.members.flatMap(
@@ -207,109 +182,14 @@ function labelClusters(symbols: ReadonlyMap<string, ClusterSymbol>, candidates: 
     if (dominant) candidates[index]!.tags.push(dominant);
   });
 }
-export function clusterGraph(db: GraphDb, options: FamilyOptions = {}) {
-  const started = performance.now();
-  const candidates: Candidate[] = [];
-  // One snapshot serves labels and fingerprints; overlapping families must not
-  // repeat an indexed symbol lookup for every membership occurrence.
-  const symbols = new Map(
-    rows<{ id: string; qname: string; content_hash: string }>(
-      db,
-      'SELECT id,qname,content_hash FROM symbols ORDER BY id',
-    ).map((row) => [row.id, row]),
-  );
-  for (const family of buildFamilies(db, options))
-    candidates.push({ ...family, key: family.flows.join(','), kind: 'family', tags: [] });
-  const graph = new Graph({ type: 'undirected', allowSelfLoops: false });
-  const placement = new Map<string, { file: number; scope: number | null }>();
-  for (const row of rows<{ id: string; file_id: number; scope_id: number | null }>(
-    db,
-    "SELECT s.id,s.file_id,s.scope_id FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.provenance='first_party' AND s.kind NOT IN ('file','namespace') ORDER BY s.id",
-  )) {
-    graph.addNode(row.id);
-    placement.set(row.id, { file: row.file_id, scope: row.scope_id });
-  }
-  for (const edge of rows<{ src: string; dst: string; weight: number }>(
-    db,
-    'SELECT e.src,e.dst,e.confidence*COALESCE(k.weight,1) weight FROM edges e LEFT JOIN control_kinds k ON k.kind=e.type WHERE e.confidence>=0.5 ORDER BY e.src,e.dst,e.type',
-  )) {
-    if (edge.src === edge.dst || !graph.hasNode(edge.src) || !graph.hasNode(edge.dst)) continue;
-    if (graph.hasEdge(edge.src, edge.dst))
-      graph.updateEdgeAttribute(edge.src, edge.dst, 'weight', (weight: number) => weight + edge.weight);
-    else graph.addEdge(edge.src, edge.dst, { weight: edge.weight });
-  }
-  let seed = 0x5a671;
-  const rng = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const communities = graph.order ? louvain(graph, { rng, randomWalk: false }) : {};
-  const groups = new Map<string, string[]>();
-  for (const node of graph.nodes().sort()) {
-    const community = String(communities[node]);
-    const group = groups.get(community);
-    if (group) group.push(node);
-    else groups.set(community, [node]);
-  }
-  const communityEdges = new Map<string, [string, string][]>();
-  for (const edge of graph.edges()) {
-    const [a, b] = graph.extremities(edge);
-    const key = String(communities[a]);
-    if (key === String(communities[b])) {
-      const edges = communityEdges.get(key) ?? [];
-      edges.push([a, b]);
-      communityEdges.set(key, edges);
-    }
-  }
-  const split: string[][] = [];
-  for (const [key, group] of groups) split.push(...components(group, communityEdges.get(key) ?? []));
-  // Uncalled symbols are isolated in the edge graph. Fold each singleton into
-  // the nearest community: by edge weight, else its lexical container, else its file.
-  const neighbours = new Map<string, Map<string, number>>();
-  graph.forEachEdge((_edge, attributes, a, b) => {
-    for (const [x, y] of [
-      [a, b],
-      [b, a],
-    ] as const) {
-      const map = neighbours.get(x) ?? new Map<string, number>();
-      map.set(y, (map.get(y) ?? 0) + (attributes.weight as number));
-      neighbours.set(x, map);
-    }
-  });
-  // Scope trees are per file (the indexer only parents a scope within its own
-  // file), so placed first-party symbols can only reach first-party scopes.
-  const scopes = new Map(
-    rows<{ id: number; parent_id: number | null; symbol_id: string | null }>(
-      db,
-      "SELECT sc.id,sc.parent_id,sc.symbol_id FROM scopes sc JOIN files f ON f.id=sc.file_id WHERE f.provenance='first_party' ORDER BY sc.id",
-    ).map((row) => [row.id, row]),
-  );
-  const containers = new Map<string, string>(),
-    files = new Map<string, number>();
-  for (const [id, { file, scope }] of placement) {
-    files.set(id, file);
-    for (let at = scope, steps = 0; at !== null && steps <= scopes.size; steps++) {
-      const row = scopes.get(at);
-      if (!row) break;
-      if (row.symbol_id && row.symbol_id !== id && graph.hasNode(row.symbol_id)) {
-        containers.set(id, row.symbol_id);
-        break;
-      }
-      at = row.parent_id;
-    }
-  }
-  // Candidate entries were never persisted or read. Exports obtain community
-  // entry points from entry_points/cluster_members and families from their flows.
-  for (const members of foldSingletons(split, neighbours, containers, files))
-    candidates.push({ key: members.join(','), flows: [], kind: 'community', members, effects: [], tags: [] });
-  labelClusters(symbols, candidates);
-  const memberKeys = new Map(candidates.map((cluster) => [cluster, cluster.members.join(',')]));
-  candidates.sort(
-    (a, b) => a.kind.localeCompare(b.kind) || memberKeys.get(a)!.localeCompare(memberKeys.get(b)!),
-  );
+function storeClusters(
+  db: GraphDb,
+  symbols: ReadonlyMap<string, ClusterSymbol>,
+  clusters: readonly Candidate[],
+): void {
   db.transaction(() => {
     db.db.exec('DELETE FROM clusters');
-    for (const cluster of candidates) {
+    for (const cluster of clusters) {
       const id = hash(`${cluster.kind}:${cluster.members.join(',')}:${cluster.key}`).slice(0, 16);
       db.db.run('INSERT INTO clusters VALUES(?,?,?,?)', [
         id,
@@ -327,5 +207,39 @@ export function clusterGraph(db: GraphDb, options: FamilyOptions = {}) {
     }
     db.setMeta('clusters_stale', 'false');
   });
+}
+
+export function clusterGraph(db: GraphDb, options: FamilyOptions = {}) {
+  const started = performance.now();
+  // One snapshot serves labels and fingerprints; overlapping families must not
+  // repeat an indexed symbol lookup for every membership occurrence.
+  const symbols = new Map(
+    rows<{ id: string; qname: string; content_hash: string }>(
+      db,
+      'SELECT id,qname,content_hash FROM symbols ORDER BY id',
+    ).map((row) => [row.id, row]),
+  );
+  const candidates: Candidate[] = [
+    ...buildFamilies(db, options).map((family) => ({
+      ...family,
+      key: family.flows.join(','),
+      kind: 'family',
+      tags: [],
+    })),
+    ...findCommunities(db).map((members) => ({
+      key: members.join(','),
+      flows: [],
+      kind: 'community',
+      members,
+      effects: [],
+      tags: [],
+    })),
+  ];
+  labelClusters(symbols, candidates);
+  const memberKeys = new Map(candidates.map((cluster) => [cluster, cluster.members.join(',')]));
+  candidates.sort(
+    (a, b) => a.kind.localeCompare(b.kind) || memberKeys.get(a)!.localeCompare(memberKeys.get(b)!),
+  );
+  storeClusters(db, symbols, candidates);
   return { clusters: candidates.length, seconds: (performance.now() - started) / 1000 };
 }

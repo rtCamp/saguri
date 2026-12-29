@@ -16,6 +16,9 @@ interface FileWriteInput {
   provenance?: string;
 }
 
+/** Pack-local scope id -> database id. */
+type ScopeIds = ReadonlyMap<number, number>;
+
 export interface WriteStats {
   files: number;
   scopes: number;
@@ -188,9 +191,22 @@ export class Writer {
     this.#clearScopes.run(fileId);
     this.stats.files++;
 
+    const scopeIds = this.#writeScopes(fileId, input.result);
+    const seen = new Set<string>();
+    const ids = this.#writeSymbols(fileId, input, scopeIds, seen);
+    this.#writeBindings(input.result, scopeIds);
+    this.#writeRefs(fileId, input.result, scopeIds);
+
+    this.impact.update(fileId, input.lang, resolutionShape(input.result, ids));
+    for (const { id } of previous) if (!seen.has(id)) this.removeSymbol(id);
+
+    return fileId;
+  }
+
+  #writeScopes(fileId: number, result: ExtractResult): ScopeIds {
     const scopeIds = new Map<number, number>();
     // Scopes are emitted parent-before-child, so a single pass resolves parents.
-    for (const scope of input.result.scopes) {
+    for (const scope of result.scopes) {
       const parent = scope.parentLocalId === null ? null : (scopeIds.get(scope.parentLocalId) ?? null);
       const inserted = this.#insertScope.run(
         fileId,
@@ -205,24 +221,37 @@ export class Writer {
       scopeIds.set(scope.localId, Number(inserted.lastInsertRowid));
       this.stats.scopes++;
     }
+    return scopeIds;
+  }
 
-    const seen = new Set<string>();
+  /**
+   * Two declarations sharing a qualified name in one file -- conditional
+   * definitions, or object-literal methods that share a bare name. They are
+   * genuinely distinct declarations, so they get an ordinal rather than
+   * being dropped; dropping them loses 1852 symbols on WordPress alone.
+   */
+  #freshId(input: FileWriteInput, symbol: ExtractedSymbol, seen: ReadonlySet<string>): string | null {
+    const id = symbolId(input.lang, input.path, symbol.qname, symbol.discriminator);
+    if (!seen.has(id)) return id;
+    this.stats.duplicateQnames++;
+    for (let ordinal = 1; ordinal < 1000; ordinal++) {
+      const next = symbolId(input.lang, input.path, symbol.qname, `${symbol.discriminator ?? ''}#${ordinal}`);
+      if (!seen.has(next)) return next;
+    }
+    return null;
+  }
+
+  /** Writes the file's symbols, adding every id it claims to `seen`. */
+  #writeSymbols(
+    fileId: number,
+    input: FileWriteInput,
+    scopeIds: ScopeIds,
+    seen: Set<string>,
+  ): Map<ExtractedSymbol, string> {
     const ids = new Map<ExtractedSymbol, string>();
     for (const symbol of input.result.symbols) {
-      let id = symbolId(input.lang, input.path, symbol.qname, symbol.discriminator);
-
-      // Two declarations sharing a qualified name in one file -- conditional
-      // definitions, or object-literal methods that share a bare name. They are
-      // genuinely distinct declarations, so they get an ordinal rather than
-      // being dropped; dropping them loses 1852 symbols on WordPress alone.
-      if (seen.has(id)) {
-        this.stats.duplicateQnames++;
-        let ordinal = 1;
-        do {
-          id = symbolId(input.lang, input.path, symbol.qname, `${symbol.discriminator ?? ''}#${ordinal++}`);
-        } while (seen.has(id) && ordinal < 1000);
-        if (seen.has(id)) continue;
-      }
+      const id = this.#freshId(input, symbol, seen);
+      if (id === null) continue;
       seen.add(id);
       ids.set(symbol, id);
 
@@ -264,8 +293,11 @@ export class Writer {
         if (opened !== undefined) this.#linkScope.run(id, opened);
       }
     }
+    return ids;
+  }
 
-    for (const binding of input.result.bindings) {
+  #writeBindings(result: ExtractResult, scopeIds: ScopeIds): void {
+    for (const binding of result.bindings) {
       const scopeId = scopeIds.get(binding.scopeLocalId);
       if (scopeId === undefined) continue;
       this.#insertBinding.run(
@@ -277,22 +309,30 @@ export class Writer {
       );
       this.stats.bindings++;
     }
+  }
 
-    for (let offset = 0; offset < input.result.refs.length; offset += 32) {
-      const length = Math.min(32, input.result.refs.length - offset);
-      let statement = this.#refBatches.get(length);
-      if (!statement) {
-        statement =
-          length === 1
-            ? this.#insertRef
-            : this.#db.db.prepare(`INSERT INTO refs
-          (file_id,scope_id,name,receiver,role,line,col,off,resolved_symbol,confidence,meta)
-          VALUES ${Array(length).fill('(?,?,?,?,?,?,?,?,NULL,0.0,?)').join(',')}`);
-        this.#refBatches.set(length, statement);
-      }
+  /** An insert for this many references at once. */
+  #refStatement(length: number): Statement {
+    let statement = this.#refBatches.get(length);
+    if (!statement) {
+      statement =
+        length === 1
+          ? this.#insertRef
+          : this.#db.db.prepare(`INSERT INTO refs
+        (file_id,scope_id,name,receiver,role,line,col,off,resolved_symbol,confidence,meta)
+        VALUES ${Array(length).fill('(?,?,?,?,?,?,?,?,NULL,0.0,?)').join(',')}`);
+      this.#refBatches.set(length, statement);
+    }
+    return statement;
+  }
+
+  #writeRefs(fileId: number, result: ExtractResult, scopeIds: ScopeIds): void {
+    for (let offset = 0; offset < result.refs.length; offset += 32) {
+      const length = Math.min(32, result.refs.length - offset);
+      const statement = this.#refStatement(length);
       const values: (string | number | null)[] = [];
       for (let i = offset; i < offset + length; i++) {
-        const ref = input.result.refs[i]!;
+        const ref = result.refs[i]!;
         const meta = { ...(ref.meta ?? {}), ...(ref.qualified ? { qualified: ref.qualified } : {}) };
         values.push(
           fileId,
@@ -309,11 +349,6 @@ export class Writer {
       statement.run(...values);
       this.stats.refs += length;
     }
-
-    this.impact.update(fileId, input.lang, resolutionShape(input.result, ids));
-    for (const { id } of previous) if (!seen.has(id)) this.removeSymbol(id);
-
-    return fileId;
   }
 
   /** Record a non-source file so a pack can find and read it. Never parsed. */
