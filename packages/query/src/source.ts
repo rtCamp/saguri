@@ -103,6 +103,62 @@ export function sourceOutline(
   };
 }
 
+const finite = (value: number, min: number, max: number) => {
+  if (!Number.isFinite(value) || value < min) throw new Error('source limits must be finite and nonnegative');
+  return Math.min(max, Math.floor(value));
+};
+
+/** `a|b` as the literal strings to look for. */
+function literalTerms(find = ''): string[] {
+  const terms = [
+    ...new Set(
+      find
+        .split('|')
+        .map((term) => term.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (terms.length > 64 || terms.some((term) => term.length > 128))
+    throw new Error('use at most 64 literal search terms of up to 128 characters');
+  return terms;
+}
+
+/** The lines to read, from zero: the declaration, or the part of it a range names. */
+function lineBounds(
+  detail: { name: string; lineStart: number; lineEnd: number },
+  total: number,
+  range: readonly [number, number] | undefined,
+): [number, number] {
+  let begin = detail.lineStart - 1,
+    end = Math.min(total, detail.lineEnd);
+  if (range) {
+    // An absolute file-line range narrows the declaration; it never widens it.
+    const [from, to] = range;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from)
+      throw new Error('line range must be <start>-<end> with 1 <= start <= end');
+    if (to < detail.lineStart || from > detail.lineEnd)
+      throw new Error(
+        `line range ${from}-${to} is outside ${detail.name} (${detail.lineStart}-${detail.lineEnd})`,
+      );
+    begin = Math.max(begin, from - 1);
+    end = Math.min(end, to);
+  }
+  return [begin, end];
+}
+
+/** Runs of neighbouring lines, each as one block of source. */
+function asWindows(source: readonly string[], selected: readonly number[]) {
+  const windows: { lineStart: number; lineEnd: number; source: string }[] = [];
+  for (const i of selected) {
+    const previous = windows.at(-1);
+    if (previous && previous.lineEnd === i) {
+      previous.lineEnd = i + 1;
+      previous.source += '\n' + source[i];
+    } else windows.push({ lineStart: i + 1, lineEnd: i + 1, source: source[i]! });
+  }
+  return windows;
+}
+
 /** Literal-focused, bounded excerpts from the indexed version of a declaration. */
 export function sourceExcerpt(
   db: GraphDb,
@@ -117,38 +173,11 @@ export function sourceExcerpt(
   } = {},
 ) {
   const { id, detail, hash, source } = declarationSource(db, symbol);
-  const finite = (value: number, min: number, max: number) => {
-    if (!Number.isFinite(value) || value < min)
-      throw new Error('source limits must be finite and nonnegative');
-    return Math.min(max, Math.floor(value));
-  };
   const context = finite(options.context ?? 3, 0, 8),
     maxLines = finite(options.lines ?? 60, 1, options.range ? 300 : 160);
   const cap = Math.min(24_000, Math.max(512, finite(options.budget ?? 800, 1, 8000) * 3)) - 350;
-  const terms = [
-    ...new Set(
-      (options.find ?? '')
-        .split('|')
-        .map((term) => term.trim())
-        .filter(Boolean),
-    ),
-  ];
-  if (terms.length > 64 || terms.some((term) => term.length > 128))
-    throw new Error('use at most 64 literal search terms of up to 128 characters');
-  let begin = detail.lineStart - 1,
-    end = Math.min(source.length, detail.lineEnd);
-  if (options.range) {
-    // An absolute file-line range narrows the declaration; it never widens it.
-    const [from, to] = options.range;
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from)
-      throw new Error('line range must be <start>-<end> with 1 <= start <= end');
-    if (to < detail.lineStart || from > detail.lineEnd)
-      throw new Error(
-        `line range ${from}-${to} is outside ${detail.name} (${detail.lineStart}-${detail.lineEnd})`,
-      );
-    begin = Math.max(begin, from - 1);
-    end = Math.min(end, to);
-  }
+  const terms = literalTerms(options.find);
+  const [begin, end] = lineBounds(detail, source.length, options.range);
   const matches: number[] = [];
   for (let i = begin; i < end; i++)
     if (!terms.length || terms.some((term) => source[i]!.includes(term))) matches.push(i);
@@ -164,14 +193,6 @@ export function sourceExcerpt(
     size += cost;
   }
   selected.sort((a, b) => a - b);
-  const windows: { lineStart: number; lineEnd: number; source: string }[] = [];
-  for (const i of selected) {
-    const previous = windows.at(-1);
-    if (previous && previous.lineEnd === i) {
-      previous.lineEnd = i + 1;
-      previous.source += '\n' + source[i];
-    } else windows.push({ lineStart: i + 1, lineEnd: i + 1, source: source[i]! });
-  }
   return {
     id,
     name: detail.name,
@@ -180,7 +201,7 @@ export function sourceExcerpt(
     lineStart: detail.lineStart,
     lineEnd: detail.lineEnd,
     indexedHash: hash,
-    windows,
+    windows: asWindows(source, selected),
     matchedLines: matches.map((i) => i + 1).filter((line) => selected.includes(line - 1)),
     totalMatches: matches.length,
     shownLines: selected.length,

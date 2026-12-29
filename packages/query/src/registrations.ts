@@ -70,6 +70,69 @@ const parse = (text: string | null): any => {
   }
 };
 
+const NO_CALLBACK = {
+  callback: null,
+  callbackId: null,
+  callbackQname: null,
+  callbackPath: null,
+  callbackLine: null,
+  callbackConfidence: null,
+  priority: null,
+  resolution: null,
+  external: false,
+};
+
+/** Reads the callback a registration names, and how sure the index is of it. */
+function callbackReader(db: GraphDb, minConfidence: number) {
+  const symbol = db.db.prepare(
+    'SELECT s.qname, f.path, s.line_start line FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?',
+  );
+  // A registration edge is certain when the hook name is literal; whether the
+  // callback is the right symbol lives on the dispatch edge, hook -> callback.
+  // Only a single-site dispatch edge speaks for one registration; once sites
+  // merge, its confidence may belong to another, more certain, site.
+  const dispatch = db.db.prepare(`SELECT max(e.confidence) c FROM edges e
+    JOIN edge_roles r ON r.kind = e.type AND r.role = 'dispatches'
+    WHERE e.src = ? AND e.dst = ? AND COALESCE(json_array_length(e.meta, '$.registrations'), 0) <= 1`);
+  return (row: Row, record: any): Pick<Registration, keyof typeof NO_CALLBACK> => {
+    const candidate = typeof record?.target_id === 'string' ? record.target_id : null;
+    // Prefer the confidence recorded on the registration itself: the
+    // dispatch edge merges every site that wires the same callback, and a
+    // removal has none. Indexes built before it was recorded fall back to
+    // a single-site dispatch edge; anything else stays unconfirmed.
+    const recorded = typeof record?.target_confidence === 'number' ? record.target_confidence : null;
+    const callbackConfidence = !candidate
+      ? null
+      : (recorded ??
+        (row.role === 'removes'
+          ? null
+          : ((dispatch.get(row.hookId, candidate) as { c: number | null } | undefined)?.c ?? null)));
+    // A lower relation threshold never turns a guessed callback into a resolution.
+    const confident =
+      candidate !== null && callbackConfidence !== null && callbackConfidence >= Math.max(0.5, minConfidence);
+    const target = confident ? candidate : null;
+    const found = target
+      ? (symbol.get(target) as { qname: string; path: string; line: number } | undefined)
+      : undefined;
+    return {
+      callback: typeof record?.callback_name === 'string' ? record.callback_name : (found?.qname ?? null),
+      callbackId: target,
+      callbackQname: found?.qname ?? null,
+      callbackPath: found?.path ?? null,
+      callbackLine: found?.line ?? null,
+      callbackConfidence,
+      priority: typeof record?.priority === 'number' ? record.priority : null,
+      resolution:
+        candidate && !confident
+          ? 'ambiguous'
+          : typeof record?.resolution === 'string'
+            ? record.resolution
+            : null,
+      external: record?.external === true,
+    };
+  };
+}
+
 /** Registrations made directly by any of `ids`, in the order the ids are given, then by site. */
 export function registrationsBy(
   db: GraphDb,
@@ -87,16 +150,8 @@ export function registrationsBy(
     LEFT JOIN symbols s ON s.id = e.src
     WHERE e.src = ? AND e.confidence >= ?
     ORDER BY r.role, n.name, e.type`);
-  const callback = db.db.prepare(
-    'SELECT s.qname, f.path, s.line_start line FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?',
-  );
-  // A registration edge is certain when the hook name is literal; whether the
-  // callback is the right symbol lives on the dispatch edge, hook -> callback.
-  // Only a single-site dispatch edge speaks for one registration; once sites
-  // merge, its confidence may belong to another, more certain, site.
-  const dispatch = db.db.prepare(`SELECT max(e.confidence) c FROM edges e
-    JOIN edge_roles r ON r.kind = e.type AND r.role = 'dispatches'
-    WHERE e.src = ? AND e.dst = ? AND COALESCE(json_array_length(e.meta, '$.registrations'), 0) <= 1`);
+  const readCallback = callbackReader(db, minConfidence);
+  const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
   const all: Registration[] = [];
   for (const id of new Set(ids)) {
     const own: Registration[] = [];
@@ -113,71 +168,18 @@ export function registrationsBy(
         pattern: parse(row.hookMeta).pattern === true,
         confidence: row.confidence,
       };
-      const records = Array.isArray(meta.registrations) ? meta.registrations : [];
-      // An edge without callback evidence still records that the hook was touched.
-      if (!records.length) {
-        for (const site of Array.isArray(meta.call_sites) && meta.call_sites.length
-          ? meta.call_sites
-          : [null]) {
-          own.push({
-            ...base,
-            callback: null,
-            callbackId: null,
-            callbackQname: null,
-            callbackPath: null,
-            callbackLine: null,
-            callbackConfidence: null,
-            priority: null,
-            resolution: null,
-            external: false,
-            path: site?.path ?? null,
-            line: site?.line ?? null,
-          });
-        }
-        continue;
-      }
-      for (const record of records) {
-        const candidate = typeof record?.target_id === 'string' ? record.target_id : null;
-        // Prefer the confidence recorded on the registration itself: the
-        // dispatch edge merges every site that wires the same callback, and a
-        // removal has none. Indexes built before it was recorded fall back to
-        // a single-site dispatch edge; anything else stays unconfirmed.
-        const recorded = typeof record?.target_confidence === 'number' ? record.target_confidence : null;
-        const callbackConfidence = !candidate
-          ? null
-          : (recorded ??
-            (row.role === 'removes'
-              ? null
-              : ((dispatch.get(row.hookId, candidate) as { c: number | null } | undefined)?.c ?? null)));
-        // A lower relation threshold never turns a guessed callback into a resolution.
-        const confident =
-          candidate !== null &&
-          callbackConfidence !== null &&
-          callbackConfidence >= Math.max(0.5, minConfidence);
-        const target = confident ? candidate : null;
-        const found = target
-          ? (callback.get(target) as { qname: string; path: string; line: number } | undefined)
-          : undefined;
+      for (const record of list(meta.registrations))
         own.push({
           ...base,
-          callback: typeof record?.callback_name === 'string' ? record.callback_name : (found?.qname ?? null),
-          callbackId: target,
-          callbackQname: found?.qname ?? null,
-          callbackPath: found?.path ?? null,
-          callbackLine: found?.line ?? null,
-          callbackConfidence,
-          priority: typeof record?.priority === 'number' ? record.priority : null,
-          resolution:
-            candidate && !confident
-              ? 'ambiguous'
-              : typeof record?.resolution === 'string'
-                ? record.resolution
-                : null,
-          external: record?.external === true,
+          ...readCallback(row, record),
           path: record?.site?.path ?? null,
           line: record?.site?.line ?? null,
         });
-      }
+      if (list(meta.registrations).length) continue;
+      // An edge without callback evidence still records that the hook was touched.
+      const sites = list(meta.call_sites);
+      for (const site of sites.length ? sites : [null])
+        own.push({ ...base, ...NO_CALLBACK, path: site?.path ?? null, line: site?.line ?? null });
     }
     own.sort(
       (a, b) =>
@@ -212,6 +214,23 @@ export interface DispatchedBy {
 }
 
 /**
+ * The registering symbol: the listens edge written at the same call site, or
+ * for an entity a pack registers (a route, a shortcode), the registering edge.
+ */
+function registrarReader(db: GraphDb) {
+  const atSite = db.db
+    .prepare(`SELECT e.src, s.qname FROM edges e JOIN json_each(e.meta, '$.call_sites') c LEFT JOIN symbols s ON s.id = e.src
+     WHERE e.dst = ? AND e.type IN (SELECT kind FROM edge_roles WHERE role = 'listens')
+       AND json_extract(c.value, '$.path') = ? AND json_extract(c.value, '$.off') = ? LIMIT 1`);
+  const registrar = db.db
+    .prepare(`SELECT e.src, s.qname, json_extract(e.meta, '$.path') path, json_extract(e.meta, '$.line') line
+      FROM edges e JOIN symbols s ON s.id = e.src WHERE e.dst = ? AND e.type GLOB '*:registers' ORDER BY s.qname LIMIT 1`);
+  type Registrar = { src: string; qname: string | null; path?: string | null; line?: number | null };
+  return (entity: string, site: { path: string; off: number } | null): Registrar | undefined =>
+    ((site && atSite.get(entity, site.path, site.off)) ?? registrar.get(entity)) as Registrar | undefined;
+}
+
+/**
  * Hooks, routes and shortcodes that dispatch to any of `ids`, with the symbol
  * that registered each. "Who calls this" for a callback is answered by its
  * registration: no call site names it.
@@ -228,15 +247,7 @@ export function dispatchedBy(
       FROM edges e JOIN entities n ON n.id = e.src
      WHERE e.dst = ? AND e.confidence >= ? AND (e.type IN (SELECT kind FROM edge_roles WHERE role = 'dispatches') OR e.type GLOB '*:dispatches')
      ORDER BY n.kind, n.name`);
-  // The registering symbol: the listens edge written at the same call site, or
-  // for an entity a pack registers (a route, a shortcode), the registering edge.
-  const atSite = db.db
-    .prepare(`SELECT e.src, s.qname FROM edges e JOIN json_each(e.meta, '$.call_sites') c LEFT JOIN symbols s ON s.id = e.src
-     WHERE e.dst = ? AND e.type IN (SELECT kind FROM edge_roles WHERE role = 'listens')
-       AND json_extract(c.value, '$.path') = ? AND json_extract(c.value, '$.off') = ? LIMIT 1`);
-  const registrar = db.db
-    .prepare(`SELECT e.src, s.qname, json_extract(e.meta, '$.path') path, json_extract(e.meta, '$.line') line
-      FROM edges e JOIN symbols s ON s.id = e.src WHERE e.dst = ? AND e.type GLOB '*:registers' ORDER BY s.qname LIMIT 1`);
+  const registrarOf = registrarReader(db);
   const out: DispatchedBy[] = [];
   const seen = new Set<string>();
   for (const id of new Set(ids)) {
@@ -254,25 +265,16 @@ export function dispatchedBy(
       for (const record of records) {
         if (record && record.target_id && record.target_id !== id) continue;
         const site = record?.site ?? null;
-        const by = site
-          ? (atSite.get(row.entityId, site.path, site.off) as
-              | { src: string; qname: string | null }
-              | undefined)
-          : undefined;
-        const fallback = by
-          ? undefined
-          : (registrar.get(row.entityId) as
-              | { src: string; qname: string; path: string | null; line: number | null }
-              | undefined);
+        const by = registrarOf(row.entityId, site);
         const item: DispatchedBy = {
           entity: row.entity,
           entityId: row.entityId,
           entityKind: row.entityKind,
           framework: row.framework,
-          registeredBy: by?.src ?? fallback?.src ?? null,
-          registeredByQname: by?.qname ?? fallback?.qname ?? null,
-          path: site?.path ?? fallback?.path ?? null,
-          line: site?.line ?? fallback?.line ?? null,
+          registeredBy: by?.src ?? null,
+          registeredByQname: by?.qname ?? null,
+          path: site?.path ?? by?.path ?? null,
+          line: site?.line ?? by?.line ?? null,
           confidence: record?.target_confidence ?? row.confidence,
           ...(record?.dispatch === 'override' || meta.dispatch === 'override'
             ? { dispatch: 'override' as const }
