@@ -497,40 +497,40 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.closeScope();
 }
 
+/** `const save = () => ...` declares a function called `save`. */
+function visitNamedFunction(node: Node, name: string, value: Node, ctx: Context, input: ExtractInput): void {
+  const outer = ctx.scope;
+  const opened = ctx.openScope('function', name, value);
+  ctx.symbols.push({
+    scopeLocalId: outer,
+    kind: 'function',
+    name,
+    qname: qualify(ctx.container, name),
+    opensScopeLocalId: opened,
+    ...positionOf(node),
+    ...docOf(node.parent ?? node, input),
+    ...inlineOf(node, input),
+    meta: arityOf(value),
+  });
+  bindParameters(value, ctx);
+  visitChildren(value, ctx, input);
+  ctx.closeScope();
+}
+
 function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
   const name = fieldText(node, 'name');
   const value = field(node, 'value');
   if (!name) return;
 
-  const isCallable = value && ['arrow_function', 'function_expression', 'function'].includes(value.type);
-  const outer = ctx.scope;
-  const pos = positionOf(node);
-
-  if (isCallable) {
-    const opened = ctx.openScope('function', name, value);
-    ctx.symbols.push({
-      scopeLocalId: outer,
-      kind: 'function',
-      name,
-      qname: qualify(ctx.container, name),
-      opensScopeLocalId: opened,
-      ...pos,
-      ...docOf(node.parent ?? node, input),
-      ...inlineOf(node, input),
-      meta: arityOf(value),
-    });
-    bindParameters(value, ctx);
-    visitChildren(value, ctx, input);
-    ctx.closeScope();
-    return;
-  }
+  if (value && ['arrow_function', 'function_expression', 'function'].includes(value.type))
+    return visitNamedFunction(node, name, value, ctx, input);
 
   ctx.symbols.push({
-    scopeLocalId: outer,
+    scopeLocalId: ctx.scope,
     kind: 'variable',
     name,
     qname: qualify(ctx.container, name),
-    ...pos,
+    ...positionOf(node),
     // The written text of a constant string, so a framework pass can read a path or name built from it.
     ...(value && ['string', 'template_string'].includes(value.type) && node.parent?.child(0)?.type === 'const'
       ? { meta: { value: value.text.slice(0, 512) } }

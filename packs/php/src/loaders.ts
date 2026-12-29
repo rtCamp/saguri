@@ -8,6 +8,110 @@ const OWNER_OF = `WITH RECURSIVE up(id, symbol_id, depth) AS (SELECT id, symbol_
 /** The edge a loader hands over: caller -> each listed class's implementation. */
 export const LOADS = 'php:loads';
 
+/** Loader method -> the interface methods it calls on a variable receiver. */
+type Loaders = ReadonlyMap<string, { method: string; iface: string }[]>;
+
+/** One listed class reaching a loader, and the call that hands it over. */
+interface Handover {
+  caller: string;
+  listed: string;
+  loader: string;
+  confidence: number;
+  path: string;
+  line: number;
+}
+
+function ownerReader(db: GraphDb) {
+  const owner = db.db.prepare(OWNER_OF);
+  return (scope: number | null): string | null =>
+    scope === null ? null : ((owner.get(scope) as { symbol_id: string } | undefined)?.symbol_id ?? null);
+}
+
+function findLoaders(db: GraphDb): Loaders {
+  const ownerOf = ownerReader(db);
+  const dispatchRows = db.db
+    .prepare(
+      `SELECT r.scope_id scope, r.resolved_symbol target, m.name method, i.qname iface
+      FROM refs r JOIN symbols m ON m.id = r.resolved_symbol AND m.kind = 'method'
+      JOIN symbols i ON i.qname = substr(m.qname, 1, length(m.qname) - length(m.name) - 2) AND i.kind = 'interface'
+     WHERE r.role = 'call' AND r.receiver GLOB '$*' AND r.receiver != '$this' AND r.confidence >= 0.5`,
+    )
+    .all() as { scope: number; target: string; method: string; iface: string }[];
+  const loaders = new Map<string, { method: string; iface: string }[]>();
+  for (const row of dispatchRows) {
+    const loader = ownerOf(row.scope);
+    if (!loader) continue;
+    const list = loaders.get(loader) ?? [];
+    if (!list.some((d) => d.method === row.method && d.iface === row.iface))
+      list.push({ method: row.method, iface: row.iface });
+    loaders.set(loader, list);
+  }
+  return loaders;
+}
+
+/** Lists passed straight to the loader call. */
+function passedLists(db: GraphDb, loaders: Loaders): Handover[] {
+  const ownerOf = ownerReader(db);
+  const passed = db.db
+    .prepare(
+      `SELECT r.scope_id scope, r.resolved_symbol listed, c.resolved_symbol loader, c.confidence, f.path, c.line
+      FROM refs r JOIN refs c ON c.file_id = r.file_id AND c.off = json_extract(r.meta, '$.via') AND c.role = 'call'
+      JOIN files f ON f.id = r.file_id
+     WHERE json_extract(r.meta, '$.via') IS NOT NULL AND r.role = 'new' AND r.resolved_symbol IS NOT NULL AND c.resolved_symbol IS NOT NULL AND c.confidence >= 0.5`,
+    )
+    .all() as {
+    scope: number;
+    listed: string;
+    loader: string;
+    confidence: number;
+    path: string;
+    line: number;
+  }[];
+  return passed.flatMap(({ scope, ...row }) => {
+    const caller = ownerOf(scope);
+    return caller && loaders.has(row.loader)
+      ? [{ ...row, caller, confidence: Math.min(0.9, row.confidence) }]
+      : [];
+  });
+}
+
+/** Lists a method returns, passed on by a caller that also calls the loader on that line. */
+function returnedLists(db: GraphDb, loaders: Loaders): Handover[] {
+  const raw = db.db;
+  const ownerOf = ownerReader(db);
+  const returned = raw
+    .prepare(
+      `SELECT r.scope_id scope, r.resolved_symbol listed FROM refs r
+     WHERE json_extract(r.meta, '$.classList') = 'return' AND r.role = 'new' AND r.resolved_symbol IS NOT NULL`,
+    )
+    .all() as { scope: number; listed: string }[];
+  const callersOf = raw.prepare(
+    `SELECT e.src caller, e.confidence FROM edges e WHERE e.dst = ? AND e.type = 'calls' AND e.confidence >= 0.5`,
+  );
+  // The caller's reference names whichever declaration it was written against
+  // (usually the base's); any same-named method the caller calls stands for it.
+  const sameLine =
+    raw.prepare(`SELECT c.resolved_symbol loader, f.path, c.line FROM refs g JOIN refs c ON c.file_id = g.file_id AND c.line = g.line AND c.role = 'call' AND c.id != g.id
+      JOIN files f ON f.id = g.file_id
+     WHERE g.role = 'call' AND g.resolved_symbol IN (SELECT e.dst FROM edges e JOIN symbols b ON b.id = e.dst WHERE e.src = ? AND e.type = 'calls' AND b.name = ?)
+       AND c.resolved_symbol IS NOT NULL AND c.confidence >= 0.5`);
+  const nameOf = raw.prepare('SELECT name FROM symbols WHERE id = ?');
+  const found: Handover[] = [];
+  for (const row of returned) {
+    const method = ownerOf(row.scope);
+    if (!method) continue;
+    const name = (nameOf.get(method) as { name: string } | undefined)?.name;
+    if (!name) continue;
+    for (const { caller, confidence } of callersOf.all(method) as { caller: string; confidence: number }[]) {
+      for (const site of sameLine.all(caller, name) as { loader: string; path: string; line: number }[]) {
+        if (loaders.has(site.loader))
+          found.push({ ...site, caller, listed: row.listed, confidence: Math.min(0.9, confidence) });
+      }
+    }
+  }
+  return found;
+}
+
 /**
  * Class lists handed to a loader.
  *
@@ -27,28 +131,7 @@ export const LOADS = 'php:loads';
  */
 export function runLoaderPass(db: GraphDb): { edges: number; notes: string[] } {
   const raw = db.db;
-  const owner = raw.prepare(OWNER_OF);
-  const ownerOf = (scope: number | null) =>
-    scope === null ? null : ((owner.get(scope) as { symbol_id: string } | undefined)?.symbol_id ?? null);
-
-  // Loaders: methods that call an interface method on a variable receiver.
-  const dispatchRows = raw
-    .prepare(
-      `SELECT r.scope_id scope, r.resolved_symbol target, m.name method, i.qname iface
-      FROM refs r JOIN symbols m ON m.id = r.resolved_symbol AND m.kind = 'method'
-      JOIN symbols i ON i.qname = substr(m.qname, 1, length(m.qname) - length(m.name) - 2) AND i.kind = 'interface'
-     WHERE r.role = 'call' AND r.receiver GLOB '$*' AND r.receiver != '$this' AND r.confidence >= 0.5`,
-    )
-    .all() as { scope: number; target: string; method: string; iface: string }[];
-  const loaders = new Map<string, { method: string; iface: string }[]>();
-  for (const row of dispatchRows) {
-    const loader = ownerOf(row.scope);
-    if (!loader) continue;
-    const list = loaders.get(loader) ?? [];
-    if (!list.some((d) => d.method === row.method && d.iface === row.iface))
-      list.push({ method: row.method, iface: row.iface });
-    loaders.set(loader, list);
-  }
+  const loaders = findLoaders(db);
   if (!loaders.size) return { edges: 0, notes: [] };
 
   const implementsIface =
@@ -61,77 +144,22 @@ export function runLoaderPass(db: GraphDb): { edges: number; notes: string[] } {
     raw.prepare(`INSERT INTO edges (src, dst, type, confidence, weight, meta) VALUES (?, ?, '${LOADS}', ?, 1, ?)
     ON CONFLICT(src, dst, type) DO UPDATE SET confidence = MAX(confidence, excluded.confidence)`);
   let edges = 0;
-  const link = (
-    caller: string,
-    listed: string,
-    loader: string,
-    confidence: number,
-    site: { path: string; line: number },
-  ) => {
-    for (const { method, iface } of loaders.get(loader) ?? []) {
+  for (const { caller, listed, loader, confidence, path, line } of [
+    ...passedLists(db, loaders),
+    ...returnedLists(db, loaders),
+  ])
+    for (const { method, iface } of loaders.get(loader)!) {
       if (!implementsIface.get(listed, iface)) continue;
       const target = (nearest.get(listed, method) as { id: string } | undefined)?.id;
       if (!target || target === caller) continue;
-      insert.run(caller, target, confidence, JSON.stringify({ loader, listed, call_sites: [site] }));
+      insert.run(
+        caller,
+        target,
+        confidence,
+        JSON.stringify({ loader, listed, call_sites: [{ path, line }] }),
+      );
       edges++;
     }
-  };
-
-  // Lists passed straight to the loader call.
-  const passed = raw
-    .prepare(
-      `SELECT r.scope_id scope, r.resolved_symbol listed, c.resolved_symbol loader, c.confidence, f.path, c.line
-      FROM refs r JOIN refs c ON c.file_id = r.file_id AND c.off = json_extract(r.meta, '$.via') AND c.role = 'call'
-      JOIN files f ON f.id = r.file_id
-     WHERE json_extract(r.meta, '$.via') IS NOT NULL AND r.role = 'new' AND r.resolved_symbol IS NOT NULL AND c.resolved_symbol IS NOT NULL AND c.confidence >= 0.5`,
-    )
-    .all() as {
-    scope: number;
-    listed: string;
-    loader: string;
-    confidence: number;
-    path: string;
-    line: number;
-  }[];
-  for (const row of passed) {
-    const caller = ownerOf(row.scope);
-    if (caller && loaders.has(row.loader))
-      link(caller, row.listed, row.loader, Math.min(0.9, row.confidence), { path: row.path, line: row.line });
-  }
-
-  // Lists a method returns, passed on by a caller that also calls the loader on that line.
-  const returned = raw
-    .prepare(
-      `SELECT r.scope_id scope, r.resolved_symbol listed FROM refs r
-     WHERE json_extract(r.meta, '$.classList') = 'return' AND r.role = 'new' AND r.resolved_symbol IS NOT NULL`,
-    )
-    .all() as { scope: number; listed: string }[];
-  const callersOf = raw.prepare(
-    `SELECT e.src caller, e.confidence FROM edges e WHERE e.dst = ? AND e.type = 'calls' AND e.confidence >= 0.5`,
-  );
-  // The caller's reference names whichever declaration it was written against
-  // (usually the base's); any same-named method the caller calls stands for it.
-  const sameLine =
-    raw.prepare(`SELECT c.resolved_symbol loader, f.path, c.line FROM refs g JOIN refs c ON c.file_id = g.file_id AND c.line = g.line AND c.role = 'call' AND c.id != g.id
-      JOIN files f ON f.id = g.file_id
-     WHERE g.role = 'call' AND g.resolved_symbol IN (SELECT e.dst FROM edges e JOIN symbols b ON b.id = e.dst WHERE e.src = ? AND e.type = 'calls' AND b.name = ?)
-       AND c.resolved_symbol IS NOT NULL AND c.confidence >= 0.5`);
-  const nameOf = raw.prepare('SELECT name FROM symbols WHERE id = ?');
-  for (const row of returned) {
-    const method = ownerOf(row.scope);
-    if (!method) continue;
-    const name = (nameOf.get(method) as { name: string } | undefined)?.name;
-    if (!name) continue;
-    for (const { caller, confidence } of callersOf.all(method) as { caller: string; confidence: number }[]) {
-      for (const site of sameLine.all(caller, name) as { loader: string; path: string; line: number }[]) {
-        if (loaders.has(site.loader))
-          link(caller, row.listed, site.loader, Math.min(0.9, confidence), {
-            path: site.path,
-            line: site.line,
-          });
-      }
-    }
-  }
   return { edges, notes: [] };
 }
 
@@ -301,6 +329,56 @@ const STRING_CALLABLES: Record<string, number[]> = {
 /** The edge from a method to a method it hands to a PHP built-in or a function as a callable. */
 export const CALLBACK = 'php:callback';
 
+interface Argument {
+  kind?: string;
+  value?: unknown;
+}
+
+/** `ob_start( 'my_callback' )`: the function a string names. */
+function functionReader(db: GraphDb) {
+  const fn = db.db.prepare(
+    "SELECT id, qname FROM symbols WHERE kind = 'function' AND (qname = ? OR name = ?) ORDER BY qname = ? DESC LIMIT 2",
+  );
+  return (arg: Argument | undefined): string | null => {
+    if (arg?.kind !== 'string' || typeof arg.value !== 'string' || !/^\\?[A-Za-z_][\w\\]*$/.test(arg.value))
+      return null;
+    const name = arg.value.replace(/^\\+/, '');
+    const found = fn.all(name, name.split('\\').pop() ?? name, name) as { id: string; qname: string }[];
+    // One function by that name, or the one whose qualified name is exactly it.
+    return found.length === 1 || found[0]?.qname === name ? found[0]!.id : null;
+  };
+}
+
+/** `array( $this, 'fix' )`, `[ self::class, 'cmp' ]`: the method a pair names. */
+function methodReader(db: GraphDb) {
+  const raw = db.db;
+  const nearest =
+    raw.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT id, 0 FROM symbols WHERE qname = ? AND kind IN ('class','trait','enum')
+      UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type = 'extends' AND e.confidence >= 0.5 WHERE up.depth < 12)
+    SELECT m.id FROM up JOIN symbols c ON c.id = up.id JOIN symbols m ON m.qname = c.qname || '::' || ? AND m.kind = 'method' ORDER BY up.depth LIMIT 1`);
+  const byName = raw.prepare("SELECT qname FROM symbols WHERE name = ? AND kind IN ('class','enum')");
+  return (arg: Argument, ownerClass: string | null): string | null => {
+    if (arg?.kind !== 'array' || !Array.isArray(arg.value) || arg.value.length !== 2) return null;
+    const [receiver, method] = arg.value.map(String) as [string, string];
+    if (!/^[A-Za-z_]\w*$/.test(method)) return null;
+    const bare = receiver
+      .replace(/^&/, '')
+      .replace(/::class$/, '')
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/^\\+/, '');
+    let cls: string | null = null;
+    if (['$this', 'self', 'static', '__CLASS__'].includes(bare)) cls = ownerClass;
+    else if (/^[A-Za-z_][\w\\]*$/.test(bare)) {
+      const found = byName.all(bare.split('\\').pop()!) as { qname: string }[];
+      cls =
+        found.find((c) => c.qname === bare || c.qname.endsWith(`\\${bare}`))?.qname ??
+        (found.length === 1 ? found[0]!.qname : null);
+    }
+    if (!cls) return null;
+    return (nearest.get(cls, method) as { id: string } | undefined)?.id ?? null;
+  };
+}
+
 /**
  * `xml_set_element_handler( $p, array( $this, 'tag_open' ), ... )`,
  * `preg_replace_callback( $re, array( &$this, 'fix' ), $s )`, `usort( $a, [ self::class, 'cmp' ] )`:
@@ -325,64 +403,28 @@ export function runCallbackPass(db: GraphDb): number {
     path: string;
     line: number;
   }[];
-  const fn = raw.prepare(
-    "SELECT id, qname FROM symbols WHERE kind = 'function' AND (qname = ? OR name = ?) ORDER BY qname = ? DESC LIMIT 2",
-  );
-  const owner = raw.prepare(OWNER_OF);
-  const info = raw.prepare('SELECT qname, name, kind FROM symbols WHERE id = ?');
-  const nearest =
-    raw.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT id, 0 FROM symbols WHERE qname = ? AND kind IN ('class','trait','enum')
-      UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type = 'extends' AND e.confidence >= 0.5 WHERE up.depth < 12)
-    SELECT m.id FROM up JOIN symbols c ON c.id = up.id JOIN symbols m ON m.qname = c.qname || '::' || ? AND m.kind = 'method' ORDER BY up.depth LIMIT 1`);
-  const byName = raw.prepare("SELECT qname FROM symbols WHERE name = ? AND kind IN ('class','enum')");
+  const functionNamed = functionReader(db);
+  const methodNamed = methodReader(db);
+  const ownerOf = ownerReader(db);
+  const info = raw.prepare('SELECT qname, name FROM symbols WHERE id = ?');
   const insert =
     raw.prepare(`INSERT INTO edges (src, dst, type, confidence, weight, meta) VALUES (?, ?, '${CALLBACK}', 0.9, 1, ?)
     ON CONFLICT(src, dst, type) DO NOTHING`);
   let edges = 0;
   for (const row of rows) {
-    const args = (JSON.parse(row.meta).args ?? []) as { kind?: string; value?: unknown }[];
-    const caller = (owner.get(row.scope) as { symbol_id: string } | undefined)?.symbol_id;
+    const args = (JSON.parse(row.meta).args ?? []) as Argument[];
+    const caller = ownerOf(row.scope);
     if (!caller) continue;
-    const self = info.get(caller) as { qname: string; name: string; kind: string } | undefined;
+    const self = info.get(caller) as { qname: string; name: string } | undefined;
     const ownerClass =
       self && self.qname.endsWith(`::${self.name}`) ? self.qname.slice(0, -self.name.length - 2) : null;
-    // `ob_start( 'my_callback' )`: a function named by a string, at a position the built-in calls.
+    // A string names a function only at a position the built-in calls.
     const positions = row.receiver === null ? (STRING_CALLABLES[row.name.toLowerCase()] ?? []) : [];
-    for (const index of positions) {
-      const arg = args[index];
-      if (arg?.kind !== 'string' || typeof arg.value !== 'string' || !/^\\?[A-Za-z_][\w\\]*$/.test(arg.value))
-        continue;
-      const name = arg.value.replace(/^\\+/, '');
-      const found = fn.all(name, name.split('\\').pop() ?? name, name) as { id: string; qname: string }[];
-      // One function by that name, or the one whose qualified name is exactly it.
-      if (!found.length || (found.length > 1 && found[0]!.qname !== name)) continue;
-      if (found[0]!.id === caller) continue;
-      insert.run(
-        caller,
-        found[0]!.id,
-        JSON.stringify({ callback: true, call_sites: [{ path: row.path, line: row.line }] }),
-      );
-      edges++;
-    }
-    for (const arg of args) {
-      if (arg?.kind !== 'array' || !Array.isArray(arg.value) || arg.value.length !== 2) continue;
-      const [receiver, method] = arg.value.map(String) as [string, string];
-      if (!/^[A-Za-z_]\w*$/.test(method)) continue;
-      const bare = receiver
-        .replace(/^&/, '')
-        .replace(/::class$/, '')
-        .replace(/^['"]|['"]$/g, '')
-        .replace(/^\\+/, '');
-      let cls: string | null = null;
-      if (['$this', 'self', 'static', '__CLASS__'].includes(bare)) cls = ownerClass;
-      else if (/^[A-Za-z_][\w\\]*$/.test(bare)) {
-        const found = byName.all(bare.split('\\').pop()!) as { qname: string }[];
-        cls =
-          found.find((c) => c.qname === bare || c.qname.endsWith(`\\${bare}`))?.qname ??
-          (found.length === 1 ? found[0]!.qname : null);
-      }
-      if (!cls) continue;
-      const target = (nearest.get(cls, method) as { id: string } | undefined)?.id;
+    const targets = [
+      ...positions.map((index) => functionNamed(args[index])),
+      ...args.map((arg) => methodNamed(arg, ownerClass)),
+    ];
+    for (const target of targets) {
       if (!target || target === caller) continue;
       insert.run(
         caller,

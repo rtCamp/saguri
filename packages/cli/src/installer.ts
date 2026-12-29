@@ -86,6 +86,54 @@ try {
   }
 } catch {}
 `;
+/** Puts a marked block into a file, replacing the one an earlier install left. */
+function withBlock(before: string, block: string, marked: RegExp, gap = ''): string {
+  if (marked.test(before)) return before.replace(marked, block);
+  return before + (before.endsWith('\n') || !before ? '' : '\n') + gap + block + '\n';
+}
+
+const readOr = (path: string, fallback: string) => (existsSync(path) ? readFileSync(path, 'utf8') : fallback);
+
+/** Entries without the hooks that run `command`. */
+const withoutCommand = (entries: any[], command: string | null) =>
+  entries
+    .map((entry: any) => ({
+      ...entry,
+      hooks: (entry.hooks ?? []).filter((hook: any) => hook.command !== command),
+    }))
+    .filter((entry: any) => entry.hooks.length);
+
+/** The settings file with saguri's hook in it, recording what was added in `state`. */
+function settingsWithHook(source: string, state: State, events: readonly string[]): string {
+  const command = 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/saguri.mjs"';
+  // Older installs ran an absolute path into .saguri/; drop those entries.
+  const previous = state.hookCommand !== command ? state.hookCommand : null;
+  state.hookCommand = command;
+  const parsed = settings(source);
+  for (const event of new Set([...events, ...(previous ? (state.hookEvents ?? []) : [])])) {
+    const original = parsed.hooks?.[event] ?? [];
+    if (!Array.isArray(original)) throw new Error(`hooks.${event} must be an array`);
+    let list = previous ? withoutCommand(original, previous) : original;
+    if (
+      events.includes(event) &&
+      !list.some((entry: any) => entry.hooks?.some((hook: any) => hook.command === command))
+    ) {
+      state.hookEvents = [...new Set([...(state.hookEvents ?? []), event])];
+      list = [
+        ...list,
+        {
+          ...(event === 'PreToolUse' ? { matcher: 'Grep|Glob' } : {}),
+          hooks: [{ type: 'command', command }],
+        },
+      ];
+    }
+    if (JSON.stringify(list) !== JSON.stringify(original))
+      source = edit(source, ['hooks', event], list.length ? list : undefined);
+  }
+  settings(source);
+  return source;
+}
+
 export function install(options: InstallOptions): { written: string[] } {
   const root = resolve(options.root),
     manifest = join(stateDirectory(root), 'install.json');
@@ -107,67 +155,21 @@ export function install(options: InstallOptions): { written: string[] } {
   if (local) {
     const path = excludeFile(root);
     if (!path) throw new Error('--local needs a git work tree');
-    const before = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const block = [EXCLUDE_START, ...EXCLUDED, EXCLUDE_END].join('\n');
-    const marked = /# saguri:start[\s\S]*?# saguri:end/;
-    add(
-      path,
-      marked.test(before)
-        ? before.replace(marked, block)
-        : before + (before.endsWith('\n') || !before ? '' : '\n') + block + '\n',
-      'exclude',
-    );
+    add(path, withBlock(readOr(path, ''), block, /# saguri:start[\s\S]*?# saguri:end/), 'exclude');
   }
   if (options.instructions !== false && !local) {
     const path = join(root, existsSync(join(root, 'CLAUDE.md')) ? 'CLAUDE.md' : 'AGENTS.md');
-    const before = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const marked = /<!-- saguri:start -->[\s\S]*?<!-- saguri:end -->/;
-    const installed = marked.test(before)
-      ? before.replace(marked, BLOCK)
-      : before + (before.endsWith('\n') || !before ? '' : '\n') + '\n' + BLOCK + '\n';
-    add(path, installed, 'marked');
+    add(path, withBlock(readOr(path, ''), BLOCK, marked, '\n'), 'marked');
   }
   if (options.hook !== false) {
     // The hook lives beside the settings that run it, and Claude Code expands
     // $CLAUDE_PROJECT_DIR, so committed settings work in every clone.
     add(join(root, '.claude', 'hooks', 'saguri.mjs'), hookSource);
-    const command = 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/saguri.mjs"';
-    // Older installs ran an absolute path into .saguri/; drop those entries.
-    const previous = state.hookCommand !== command ? state.hookCommand : null;
-    state.hookCommand = command;
     const path = join(root, '.claude', local ? 'settings.local.json' : 'settings.json');
-    let source = existsSync(path) ? readFileSync(path, 'utf8') : '{}\n';
-    const parsed = settings(source);
     const events = ['UserPromptSubmit', ...(options.preTool ? ['PreToolUse'] : [])];
-    for (const event of new Set([...events, ...(previous ? (state.hookEvents ?? []) : [])])) {
-      const original = parsed.hooks?.[event] ?? [];
-      if (!Array.isArray(original)) throw new Error(`hooks.${event} must be an array`);
-      let list = previous
-        ? original
-            .map((entry: any) => ({
-              ...entry,
-              hooks: (entry.hooks ?? []).filter((hook: any) => hook.command !== previous),
-            }))
-            .filter((entry: any) => entry.hooks.length)
-        : original;
-      if (
-        events.includes(event) &&
-        !list.some((entry: any) => entry.hooks?.some((hook: any) => hook.command === command))
-      ) {
-        state.hookEvents = [...new Set([...(state.hookEvents ?? []), event])];
-        list = [
-          ...list,
-          {
-            ...(event === 'PreToolUse' ? { matcher: 'Grep|Glob' } : {}),
-            hooks: [{ type: 'command', command }],
-          },
-        ];
-      }
-      if (JSON.stringify(list) !== JSON.stringify(original))
-        source = edit(source, ['hooks', event], list.length ? list : undefined);
-    }
-    settings(source);
-    add(path, source, 'settings');
+    add(path, settingsWithHook(readOr(path, '{}\n'), state, events), 'settings');
   }
   // Validate every change before writing any file.
   for (const change of changes) {
@@ -198,12 +200,7 @@ export function uninstall(target: string): { removed: string[] } {
       for (const event of state.hookEvents ?? []) {
         const list = parsed.hooks?.[event];
         if (!Array.isArray(list)) continue;
-        const next = list
-          .map((entry: any) => ({
-            ...entry,
-            hooks: (entry.hooks ?? []).filter((hook: any) => hook.command !== state.hookCommand),
-          }))
-          .filter((entry: any) => entry.hooks.length);
+        const next = withoutCommand(list, state.hookCommand);
         if (JSON.stringify(next) !== JSON.stringify(list))
           content = edit(content!, ['hooks', event], next.length ? next : undefined);
       }

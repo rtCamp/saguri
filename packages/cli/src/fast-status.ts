@@ -2,6 +2,55 @@ import { readFileSync, existsSync, appendFileSync, renameSync, writeFileSync } f
 import { join, resolve } from 'node:path';
 import { commitsSince } from '../../indexer/src/git.ts';
 
+/** Checks the index against the files on disk, adding what it finds to `result`. */
+async function verify(root: string, result: Record<string, any>): Promise<void> {
+  const { discoverIndexInputs } = await import('../../indexer/src/selection.ts');
+  const { GraphDb, fileContentHash } = await import('@saguri/core');
+  const { buildRegistry } = await import('@saguri/registry/packs');
+  const { versionStamp } = await import('../../indexer/src/cache.ts');
+  const { effectiveProvenanceRules, provenanceRulesSignature } =
+    await import('../../indexer/src/provenance.ts');
+  const registry = buildRegistry(),
+    db = GraphDb.open({ root, local: true, readonly: true });
+  try {
+    const old = new Map(
+      (
+        db.db.prepare('SELECT path,content_hash FROM files').all() as {
+          path: string;
+          content_hash: string;
+        }[]
+      ).map((row) => [row.path, row.content_hash]),
+    );
+    // Caller rules belong to the last index; config rules are re-read below.
+    const overrides = JSON.parse(db.getMeta('provenance_overrides') ?? '[]');
+    const rules = effectiveProvenanceRules(root, registry, overrides);
+    const found = discoverIndexInputs(root, registry, rules);
+    const paths = [...found.paths, ...found.auxiliary];
+    const changed: string[] = [];
+    for (const file of paths) {
+      try {
+        if (old.get(file) !== fileContentHash(readFileSync(join(root, file), 'utf8'))) changed.push(file);
+      } catch {
+        changed.push(file);
+      }
+      old.delete(file);
+    }
+    changed.push(...old.keys());
+    result.changed_files = changed.sort();
+    result.stale ||= changed.length > 0;
+    result.stamp_mismatch =
+      db.getMeta('stamp') !== versionStamp(registry.packs().flatMap((pack) => pack.languages ?? []));
+    result.stale ||= result.stamp_mismatch;
+    result.provenance_mismatch = db.getMeta('provenance_signature') !== provenanceRulesSignature(rules);
+    result.stale ||= result.provenance_mismatch;
+    result.inventory_mismatch = db.getMeta('skipped_signature') !== found.skippedSignature;
+    result.stale ||= result.inventory_mismatch || found.truncated;
+    result.freshness = 'verified against disk';
+  } finally {
+    db.close();
+  }
+}
+
 export async function fastStatus(argv: readonly string[]): Promise<number> {
   const repoAt = argv.indexOf('--repo'),
     inline = argv.find((arg) => arg.startsWith('--repo='));
@@ -22,51 +71,7 @@ export async function fastStatus(argv: readonly string[]): Promise<number> {
     tool_use_rate: usage.structural_prompts ? usage.tasks_with_tool / usage.structural_prompts : null,
   };
   if (argv.includes('--verify')) {
-    const { discoverIndexInputs } = await import('../../indexer/src/selection.ts');
-    const { GraphDb, fileContentHash } = await import('@saguri/core');
-    const { buildRegistry } = await import('@saguri/registry/packs');
-    const { versionStamp } = await import('../../indexer/src/cache.ts');
-    const { effectiveProvenanceRules, provenanceRulesSignature } =
-      await import('../../indexer/src/provenance.ts');
-    const registry = buildRegistry(),
-      db = GraphDb.open({ root, local: true, readonly: true });
-    try {
-      const old = new Map(
-        (
-          db.db.prepare('SELECT path,content_hash FROM files').all() as {
-            path: string;
-            content_hash: string;
-          }[]
-        ).map((row) => [row.path, row.content_hash]),
-      );
-      // Caller rules belong to the last index; config rules are re-read below.
-      const overrides = JSON.parse(db.getMeta('provenance_overrides') ?? '[]');
-      const rules = effectiveProvenanceRules(root, registry, overrides);
-      const found = discoverIndexInputs(root, registry, rules);
-      const paths = [...found.paths, ...found.auxiliary];
-      const changed: string[] = [];
-      for (const file of paths) {
-        try {
-          if (old.get(file) !== fileContentHash(readFileSync(join(root, file), 'utf8'))) changed.push(file);
-        } catch {
-          changed.push(file);
-        }
-        old.delete(file);
-      }
-      changed.push(...old.keys());
-      result.changed_files = changed.sort();
-      result.stale ||= changed.length > 0;
-      result.stamp_mismatch =
-        db.getMeta('stamp') !== versionStamp(registry.packs().flatMap((pack) => pack.languages ?? []));
-      result.stale ||= result.stamp_mismatch;
-      result.provenance_mismatch = db.getMeta('provenance_signature') !== provenanceRulesSignature(rules);
-      result.stale ||= result.provenance_mismatch;
-      result.inventory_mismatch = db.getMeta('skipped_signature') !== found.skippedSignature;
-      result.stale ||= result.inventory_mismatch || found.truncated;
-      result.freshness = 'verified against disk';
-    } finally {
-      db.close();
-    }
+    await verify(root, result);
   }
   process.stdout.write(JSON.stringify(result, null, argv.includes('--json') ? undefined : 2) + '\n');
   return 0;

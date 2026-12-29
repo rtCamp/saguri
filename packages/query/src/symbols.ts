@@ -69,7 +69,7 @@ const isTestPath = (path: string) =>
   /(?:^|\/)(?:tests?|__tests__|spec|fixtures?)\/|(?:Test|\.test|\.spec)\.[A-Za-z]+$/.test(path);
 
 /** `A\B::c`, `A.B.c`, `B::c` and `B.c` compare equal segment by segment. */
-export const segments = (name: string) => name.split(/::|\\|\.|#|->/).filter(Boolean);
+const segments = (name: string) => name.split(/::|\\|\.|#|->/).filter(Boolean);
 
 /**
  * Every declaration a name could mean, best tier first.

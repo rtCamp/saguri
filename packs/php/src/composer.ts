@@ -28,6 +28,29 @@ interface ComposerJson {
   'autoload-dev'?: ComposerAutoload;
 }
 
+/** The PHP files a classmap entry covers: one file, or every file in a directory. */
+async function classmapFiles(root: string, base: string, target: string): Promise<string[]> {
+  const location = resolve(root, base, target);
+  if (relativePath(root, location).startsWith('..')) return [];
+  const pattern = relativePath(root, location).replaceAll('\\', '/');
+  const matches = new Set<string>();
+  for (const candidate of [pattern, `${pattern}/**/*.php`])
+    for await (const path of glob(candidate, { cwd: root })) if (/\.php$/i.test(path)) matches.add(path);
+  return [...matches].sort();
+}
+
+async function createParser(): Promise<FileParser> {
+  const { extractPhp } = await import('./extract.ts');
+  return FileParser.create([
+    {
+      id: 'php',
+      grammarPath: fileURLToPath(new URL('../../../grammars/tree-sitter-php.wasm', import.meta.url)),
+      nativeGrammar: { bindingRoot: '../..', module: 'tree-sitter-php', export: 'php' },
+      extract: extractPhp,
+    },
+  ]);
+}
+
 /** Directories that are never this repository's own configuration. */
 const SKIP = /(^|\/)(vendor|node_modules|dist|build|\.saguri|graphify-out|\.git)(\/|$)/;
 
@@ -58,29 +81,10 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
       for (const block of [parsed.autoload, parsed['autoload-dev']]) {
         for (const target of block?.classmap ?? []) {
           if (typeof target !== 'string') continue;
-          const location = resolve(root, base, target);
-          if (relativePath(root, location).startsWith('..')) continue;
-          const pattern = relativePath(root, location).replaceAll('\\', '/');
-          const matches = new Set<string>();
-          for (const candidate of [pattern, `${pattern}/**/*.php`])
-            for await (const path of glob(candidate, { cwd: root }))
-              if (/\.php$/i.test(path)) matches.add(path);
-          if (!matches.size) continue;
-          if (!parser) {
-            const { extractPhp } = await import('./extract.ts');
-            parser = await FileParser.create([
-              {
-                id: 'php',
-                grammarPath: fileURLToPath(
-                  new URL('../../../grammars/tree-sitter-php.wasm', import.meta.url),
-                ),
-                nativeGrammar: { bindingRoot: '../..', module: 'tree-sitter-php', export: 'php' },
-                extract: extractPhp,
-              },
-            ]);
-          }
-          for (const path of [...matches].sort()) {
-            const outcome = parser.parse({
+          const files = await classmapFiles(root, base, target);
+          if (files.length) parser ??= await createParser();
+          for (const path of files) {
+            const outcome = parser!.parse({
               path,
               languageId: 'php',
               source: await readFile(join(root, path), 'utf8'),

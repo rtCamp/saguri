@@ -599,6 +599,30 @@ function bindSelf(ctx: Context, qname: string, node: Node): void {
   }
 }
 
+/** What the hierarchy and framework packs need to know about a method. */
+function methodFacts(node: Node, name: string, returnType: Node | null, doc: string | undefined) {
+  // A constructor runs when its
+  // class (or a subclass without one) is constructed, and a private method is
+  // never overridden, so a call to it cannot dispatch anywhere else.
+  const constructor = name.toLowerCase() === '__construct';
+  const isPrivate = node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'private');
+  // Protected is recorded too: a framework that exposes only public methods
+  // (WP-CLI subcommands, for one) must be able to tell them apart.
+  const isProtected = node.namedChildren.some(
+    (c) => c.type === 'visibility_modifier' && c.text === 'protected',
+  );
+  const isStatic = node.namedChildren.some((c) => c.type === 'static_modifier');
+  const returnsSelf = /^\??(self|static|\$this)$/i.test(
+    returnType?.text ?? /@return\s+([^\s*]+)/.exec(doc ?? '')?.[1] ?? '',
+  );
+  return {
+    ...(returnsSelf ? { returnsSelf } : {}),
+    ...(constructor ? { initializer: true } : {}),
+    ...(isPrivate ? { visibility: 'private' } : isProtected ? { visibility: 'protected' } : {}),
+    ...(isStatic ? { static: true } : {}),
+  };
+}
+
 function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   const name = fieldText(node, 'name');
   if (!name) return;
@@ -610,27 +634,8 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   const outer = ctx.scope;
   const returnType = returnTypeNode(node);
   const opened = ctx.openScope('function', name, node);
-  // What the hierarchy needs to know about a method: a constructor runs when its
-  // class (or a subclass without one) is constructed, and a private method is
-  // never overridden, so a call to it cannot dispatch anywhere else.
-  const constructor = isMethod && name.toLowerCase() === '__construct';
-  const isPrivate =
-    isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'private');
-  // Protected is recorded too: a framework that exposes only public methods
-  // (WP-CLI subcommands, for one) must be able to tell them apart.
-  const isProtected =
-    isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'protected');
-  const isStatic = isMethod && node.namedChildren.some((c) => c.type === 'static_modifier');
   const doc = docOf(node, input).doc;
-  const returnsSelf =
-    isMethod &&
-    /^\??(self|static|\$this)$/i.test(returnType?.text ?? /@return\s+([^\s*]+)/.exec(doc ?? '')?.[1] ?? '');
-  const facts = {
-    ...(returnsSelf ? { returnsSelf } : {}),
-    ...(constructor ? { initializer: true } : {}),
-    ...(isPrivate ? { visibility: 'private' } : isProtected ? { visibility: 'protected' } : {}),
-    ...(isStatic ? { static: true } : {}),
-  };
+  const facts = isMethod ? methodFacts(node, name, returnType, doc) : {};
   const arity = arityOf(node).meta;
   ctx.addSymbol({
     scopeLocalId: outer,
@@ -916,6 +921,23 @@ function thisProperty(node: Node | null): string | null {
     : null;
 }
 
+/** `$this->mailer = $mailer`: the field is what the parameter was declared as. */
+function bindParameterField(left: Node, right: Node, ctx: Context): void {
+  if (right.type === 'variable_name' && ctx.containerScope !== null && /^\$this->\w+$/.test(left.text)) {
+    const parameter = ctx.bindings.findLast(
+      (b) => b.scopeLocalId === ctx.scope && b.kind === 'param' && b.localName === right.text,
+    );
+    if (parameter?.targetQname) {
+      ctx.parameterFields.push({
+        scopeLocalId: ctx.containerScope,
+        localName: left.text,
+        targetQname: parameter.targetQname,
+        kind: 'field',
+      });
+    }
+  }
+}
+
 function bindAssignment(node: Node, ctx: Context): void {
   const left = field(node, 'left');
   const right = field(node, 'right');
@@ -944,19 +966,7 @@ function bindAssignment(node: Node, ctx: Context): void {
   // plain `$x = new Foo()` binds a type the resolver reads for the global.
   recordGlobalWrite(left, ctx, type !== null && left.type === 'variable_name');
   if (!type) {
-    if (right.type === 'variable_name' && ctx.containerScope !== null && /^\$this->\w+$/.test(left.text)) {
-      const parameter = ctx.bindings.findLast(
-        (b) => b.scopeLocalId === ctx.scope && b.kind === 'param' && b.localName === right.text,
-      );
-      if (parameter?.targetQname) {
-        ctx.parameterFields.push({
-          scopeLocalId: ctx.containerScope,
-          localName: left.text,
-          targetQname: parameter.targetQname,
-          kind: 'field',
-        });
-      }
-    }
+    bindParameterField(left, right, ctx);
     return;
   }
 
@@ -1441,6 +1451,43 @@ function visitFunctionCall(node: Node, ctx: Context): void {
   });
 }
 
+/** The name a call expression calls. */
+const calledName = (node: Node | null | undefined): Node | null =>
+  node && CALL_EXPRESSIONS.includes(node.type) ? (field(node, 'name') ?? field(node, 'function')) : null;
+
+/**
+ * A global read either way: `$GLOBALS['db']->query()` anywhere, and a plain
+ * `$db->query()` at file or namespace level, where every variable is global.
+ */
+function globalReceiverOf(node: Node | null, written: string | null, ctx: Context): string | null {
+  if (!written) return null;
+  const plain = node?.type === 'variable_name' && written !== '$this' && atGlobalLevel(ctx);
+  return globalKey(written) ?? (plain ? written : null);
+}
+
+/**
+ * `$class_name::instance()` over a list of classes calls it on each of them.
+ * One meta for all: an assignment of the result flows from every one, and
+ * differing return types then leave the local untyped, as they should.
+ */
+function callOnEach(node: Node, nameNode: Node, listed: LoopClasses, ctx: Context): void {
+  const pos = positionOf(nameNode);
+  const meta = callMeta(node, ctx, { classList: listed.source });
+  for (const target of listed.classes) {
+    const qualified = qualifiedClassName(ctx, target.text);
+    ctx.addRef({
+      scopeLocalId: ctx.scope,
+      name: nameNode.text,
+      receiver: qualified ? `\\${qualified}` : target.text,
+      role: 'call',
+      line: pos.lineStart,
+      col: pos.colStart,
+      off: pos.offStart,
+      ...meta,
+    });
+  }
+}
+
 function visitMethodCall(node: Node, ctx: Context): void {
   const nameNode = field(node, 'name');
   if (!nameNode || (nameNode.type !== 'name' && nameNode.type !== 'qualified_name')) return;
@@ -1455,54 +1502,24 @@ function visitMethodCall(node: Node, ctx: Context): void {
   const made =
     receiverNode?.type === 'parenthesized_expression' ? receiverNode.namedChildren[0] : receiverNode;
   const inner =
-    made && CALL_EXPRESSIONS.includes(made.type)
-      ? (field(made, 'name') ?? field(made, 'function'))
-      : made?.type === 'object_creation_expression'
-        ? (made.namedChildren[0] ?? null)
-        : null;
+    made?.type === 'object_creation_expression' ? (made.namedChildren[0] ?? null) : calledName(made);
   // `shop()->cart->add()`: the property of what the inner call returns.
   const holder = receiverNode?.type === 'member_access_expression' ? field(receiverNode, 'object') : null;
-  const holderCall =
-    holder && CALL_EXPRESSIONS.includes(holder.type)
-      ? (field(holder, 'name') ?? field(holder, 'function'))
-      : null;
+  const holderCall = calledName(holder);
 
   const listed =
     node.type === 'scoped_call_expression' && receiverNode?.type === 'variable_name'
       ? ctx.loopClasses.get(receiverNode.text)
       : undefined;
   if (listed) {
-    // `$class_name::instance()` over a list of classes calls it on each of them.
-    // One meta for all: an assignment of the result flows from every one, and
-    // differing return types then leave the local untyped, as they should.
-    const meta = callMeta(node, ctx, { classList: listed.source });
-    for (const target of listed.classes) {
-      const qualified = qualifiedClassName(ctx, target.text);
-      ctx.addRef({
-        scopeLocalId: ctx.scope,
-        name: nameNode.text,
-        receiver: qualified ? `\\${qualified}` : target.text,
-        role: 'call',
-        line: pos.lineStart,
-        col: pos.colStart,
-        off: pos.offStart,
-        ...meta,
-      });
-    }
+    callOnEach(node, nameNode, listed, ctx);
     return;
   }
 
   // `Util\Text::trim()` starts at an import or this namespace: spelled out in full.
   const partial = receiverNode?.type === 'qualified_name' ? qualifiedClassName(ctx, receiverNode.text) : null;
   const writtenReceiver = partial ? `\\${partial}` : receiverText(receiverNode);
-  // A global read either way: `$GLOBALS['db']->query()` anywhere, and a plain
-  // `$db->query()` at file or namespace level, where every variable is global.
-  const globalReceiver = !writtenReceiver
-    ? null
-    : (globalKey(writtenReceiver) ??
-      (receiverNode?.type === 'variable_name' && writtenReceiver !== '$this' && atGlobalLevel(ctx)
-        ? writtenReceiver
-        : null));
+  const globalReceiver = globalReceiverOf(receiverNode, writtenReceiver, ctx);
   const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
   const statedGeneric =
     genericReceiver !== writtenReceiver &&
@@ -2024,68 +2041,73 @@ function callMeta(
  * without re-parsing. Storing them here is what lets M3 run without touching
  * an AST.
  */
+/** An array handed to a call: its values, and what each string key holds. */
+function arrayArgument(inner: Node, ctx: Context) {
+  // `[$this, 'method']` — the common WordPress callback shape.
+  const parts = inner.namedChildren
+    .map(
+      (el) =>
+        stringLiteral(el.namedChildren[0] ?? el) ??
+        classReference(el.namedChildren[0] ?? el, ctx) ??
+        (el.namedChildren[0] ?? el).text,
+    )
+    .filter((v): v is string => typeof v === 'string');
+  const properties: Record<string, unknown> = {};
+  for (const element of inner.namedChildren) {
+    if (element.namedChildren.length < 2) continue;
+    const key = stringLiteral(element.namedChildren[0]!);
+    const value = element.namedChildren.at(-1)!;
+    if (key !== null) properties[key] = argumentLiteral(value, ctx);
+  }
+  // A list of arrays (several option sets in one call) keeps each
+  // element's structure; `value` alone flattens them to source text.
+  const positional = inner.namedChildren
+    .filter((el) => el.namedChildren.length === 1)
+    .map((el) => el.namedChildren[0]!);
+  const items = positional.some((el) => el.type === 'array_creation_expression')
+    ? { items: positional.map((el) => argumentLiteral(el, ctx)) }
+    : {};
+  return {
+    kind: 'array',
+    value: parts,
+    ...(Object.keys(properties).length ? { properties } : {}),
+    ...items,
+  };
+}
+
+/** One argument, as much of it as the source states. */
+function argumentValue(inner: Node, ctx: Context) {
+  const literal = stringLiteral(inner) ?? magicClass(inner, ctx);
+  if (literal !== null) return { kind: 'string', value: literal };
+  // `"save_post_{$type}"` is NOT the literal `save_post_`. Treating it as
+  // one would invent a hook and attach handlers to it. Emit a pattern with
+  // the static prefix instead, which is what M3 matches concrete fires on.
+  const pattern = interpolatedPrefix(inner);
+  if (pattern !== null)
+    return {
+      kind: 'pattern',
+      prefix: pattern,
+      segments: stringSegments(inner),
+      raw: inner.text.slice(0, 512),
+    };
+  if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
+  if (inner.type === 'array_creation_expression') return arrayArgument(inner, ctx);
+  if (ANONYMOUS_CALLABLE.includes(inner.type as (typeof ANONYMOUS_CALLABLE)[number])) {
+    return { kind: 'closure', line: inner.startPosition.row + 1 };
+  }
+  const constant = constantReference(inner, ctx);
+  if (constant) return constant;
+  const parts = concatParts(inner, ctx);
+  return { kind: 'expr', value: inner.text.slice(0, 512), ...(parts ? { concat: parts } : {}) };
+}
+
 function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown> } | Record<string, never> {
   const args = node.namedChildren.find((c) => c.type === 'arguments');
   if (!args) return {};
 
   const values = args.namedChildren
     .filter((a) => a.type === 'argument')
-    .map((a) => {
-      const inner = a.namedChildren[0] ?? a;
-      const literal = stringLiteral(inner) ?? magicClass(inner, ctx);
-      if (literal !== null) return { kind: 'string', value: literal };
-      // `"save_post_{$type}"` is NOT the literal `save_post_`. Treating it as
-      // one would invent a hook and attach handlers to it. Emit a pattern with
-      // the static prefix instead, which is what M3 matches concrete fires on.
-      const pattern = interpolatedPrefix(inner);
-      if (pattern !== null)
-        return {
-          kind: 'pattern',
-          prefix: pattern,
-          segments: stringSegments(inner),
-          raw: inner.text.slice(0, 512),
-        };
-      if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
-      if (inner.type === 'array_creation_expression') {
-        // `[$this, 'method']` — the common WordPress callback shape.
-        const parts = inner.namedChildren
-          .map(
-            (el) =>
-              stringLiteral(el.namedChildren[0] ?? el) ??
-              classReference(el.namedChildren[0] ?? el, ctx) ??
-              (el.namedChildren[0] ?? el).text,
-          )
-          .filter((v): v is string => typeof v === 'string');
-        const properties: Record<string, unknown> = {};
-        for (const element of inner.namedChildren) {
-          if (element.namedChildren.length < 2) continue;
-          const key = stringLiteral(element.namedChildren[0]!);
-          const value = element.namedChildren.at(-1)!;
-          if (key !== null) properties[key] = argumentLiteral(value, ctx);
-        }
-        // A list of arrays (several option sets in one call) keeps each
-        // element's structure; `value` alone flattens them to source text.
-        const positional = inner.namedChildren
-          .filter((el) => el.namedChildren.length === 1)
-          .map((el) => el.namedChildren[0]!);
-        const items = positional.some((el) => el.type === 'array_creation_expression')
-          ? { items: positional.map((el) => argumentLiteral(el, ctx)) }
-          : {};
-        return {
-          kind: 'array',
-          value: parts,
-          ...(Object.keys(properties).length ? { properties } : {}),
-          ...items,
-        };
-      }
-      if (ANONYMOUS_CALLABLE.includes(inner.type as (typeof ANONYMOUS_CALLABLE)[number])) {
-        return { kind: 'closure', line: inner.startPosition.row + 1 };
-      }
-      const constant = constantReference(inner, ctx);
-      if (constant) return constant;
-      const parts = concatParts(inner, ctx);
-      return { kind: 'expr', value: inner.text.slice(0, 512), ...(parts ? { concat: parts } : {}) };
-    });
+    .map((a) => argumentValue(a.namedChildren[0] ?? a, ctx));
 
   // The count matters even when no argument is a literal: it is what tells the
   // real `__( $text, $domain )` from the no-argument stub of the same name. A

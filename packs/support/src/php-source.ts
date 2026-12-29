@@ -89,62 +89,30 @@ function singleReturnedString(source: string): string | null {
   return match ? match[2]! : null;
 }
 
-/**
- * The classes an object argument can hold, by the qualified class names in
- * the index: `$admin` assigned `new Admin( ... )` in the same method (each
- * branch's class when several assign it), `Emitter::get_instance()` or
- * `Emitter::instance()`, `new Emitter()`, or a class name as a string.
- * Empty when none of those says.
- */
-export function classesOf(
-  raw: { prepare(sql: string): any },
-  root: string,
-  ownerId: string,
-  arg: Literal | undefined,
-): string[] {
-  if (!arg) return [];
-  const text = String(arg.value ?? arg.raw ?? '').trim();
-  const qualify = (written: string): string | null => {
-    const name = written.replace(/^\\+/, '');
-    const rows = raw
-      .prepare("SELECT qname FROM symbols WHERE name = ? AND kind IN ('class','enum')")
-      .all(name.split('\\').pop()!) as { qname: string }[];
-    const exact = rows.find((r) => r.qname === name || r.qname.endsWith(`\\${name}`));
-    return exact?.qname ?? (rows.length === 1 ? rows[0]!.qname : null);
-  };
-  const direct =
-    /^(?:new\s+)?\\?([A-Za-z_][\w\\]*)\s*(?:::\s*(?:get_instance|instance|getInstance)\s*\(\s*\)|\(.*\))?$/s.exec(
-      text,
-    );
-  if (arg.kind === 'string') {
-    const q = qualify(text);
-    return q ? [q] : [];
-  }
-  if (direct && !text.startsWith('$') && (text.startsWith('new') || text.includes('::'))) {
-    const q = qualify(direct[1]!);
-    return q ? [q] : [];
-  }
-  const variable = /^\$(\w+)$/.exec(text);
-  if (!variable) return [];
-  const owner = raw
-    .prepare(
-      'SELECT s.qname, s.name, s.doc, s.signature, s.line_start, s.line_end, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?',
-    )
-    .get(ownerId) as
-    | {
-        qname: string;
-        name: string;
-        doc: string | null;
-        signature: string | null;
-        line_start: number;
-        line_end: number;
-        path: string;
-      }
-    | undefined;
-  if (!owner) return [];
-  // `$this` is the class the method is written in.
-  if (variable[1] === 'this')
-    return owner.qname.endsWith(`::${owner.name}`) ? [owner.qname.slice(0, -owner.name.length - 2)] : [];
+type Reader = { prepare(sql: string): any };
+
+/** The indexed class a written name means, when only one can be meant. */
+function classNamed(raw: Reader, written: string): string | null {
+  const name = written.replace(/^\\+/, '');
+  const rows = raw
+    .prepare("SELECT qname FROM symbols WHERE name = ? AND kind IN ('class','enum')")
+    .all(name.split('\\').pop()!) as { qname: string }[];
+  const exact = rows.find((r) => r.qname === name || r.qname.endsWith(`\\${name}`));
+  return exact?.qname ?? (rows.length === 1 ? rows[0]!.qname : null);
+}
+
+interface Owner {
+  qname: string;
+  name: string;
+  doc: string | null;
+  signature: string | null;
+  line_start: number;
+  line_end: number;
+  path: string;
+}
+
+/** The classes a variable can hold in the function around it: what declares it, and what it is assigned. */
+function classesOfVariable(raw: Reader, root: string, owner: Owner, name: string): string[] {
   let body: string;
   try {
     body = readFileSync(join(root, owner.path), 'utf8')
@@ -157,26 +125,61 @@ export function classesOf(
   const out = new Set<string>();
   // A parameter: its declared type, or the `@param` tag that names it.
   const declared =
-    new RegExp(`(\\\\?[A-Za-z_][\\w\\\\]*)\\s+&?\\$${variable[1]}\\b`).exec(
+    new RegExp(`(\\\\?[A-Za-z_][\\w\\\\]*)\\s+&?\\$${name}\\b`).exec(
       owner.signature ?? body.split('{')[0] ?? '',
-    )?.[1] ??
-    new RegExp(`@param\\s+\\\\?([A-Za-z_][\\w\\\\]*)\\s+\\$${variable[1]}\\b`).exec(owner.doc ?? '')?.[1];
+    )?.[1] ?? new RegExp(`@param\\s+\\\\?([A-Za-z_][\\w\\\\]*)\\s+\\$${name}\\b`).exec(owner.doc ?? '')?.[1];
   if (
     declared &&
     !/^(?:array|string|int|float|bool|mixed|callable|object|iterable|self|static|null)$/i.test(declared)
   ) {
-    const q = qualify(declared);
+    const q = classNamed(raw, declared);
     if (q) out.add(q);
   }
   const assigned = new RegExp(
-    `\\$${variable[1]}\\s*=\\s*(?:new\\s+\\\\?([A-Za-z_][\\w\\\\]*)|\\\\?([A-Za-z_][\\w\\\\]*)::(?:get_instance|instance|getInstance)\\s*\\()`,
+    `\\$${name}\\s*=\\s*(?:new\\s+\\\\?([A-Za-z_][\\w\\\\]*)|\\\\?([A-Za-z_][\\w\\\\]*)::(?:get_instance|instance|getInstance)\\s*\\()`,
     'g',
   );
   for (const match of body.matchAll(assigned)) {
-    const q = qualify(match[1] ?? match[2]!);
+    const q = classNamed(raw, match[1] ?? match[2]!);
     if (q) out.add(q);
   }
   return [...out];
+}
+
+/**
+ * The classes an object argument can hold, by the qualified class names in
+ * the index: `$admin` assigned `new Admin( ... )` in the same method (each
+ * branch's class when several assign it), `Emitter::get_instance()` or
+ * `Emitter::instance()`, `new Emitter()`, or a class name as a string.
+ * Empty when none of those says.
+ */
+export function classesOf(raw: Reader, root: string, ownerId: string, arg: Literal | undefined): string[] {
+  if (!arg) return [];
+  const text = String(arg.value ?? arg.raw ?? '').trim();
+  const direct =
+    /^(?:new\s+)?\\?([A-Za-z_][\w\\]*)\s*(?:::\s*(?:get_instance|instance|getInstance)\s*\(\s*\)|\(.*\))?$/s.exec(
+      text,
+    );
+  if (arg.kind === 'string') {
+    const q = classNamed(raw, text);
+    return q ? [q] : [];
+  }
+  if (direct && !text.startsWith('$') && (text.startsWith('new') || text.includes('::'))) {
+    const q = classNamed(raw, direct[1]!);
+    return q ? [q] : [];
+  }
+  const variable = /^\$(\w+)$/.exec(text);
+  if (!variable) return [];
+  const owner = raw
+    .prepare(
+      'SELECT s.qname, s.name, s.doc, s.signature, s.line_start, s.line_end, f.path FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?',
+    )
+    .get(ownerId) as Owner | undefined;
+  if (!owner) return [];
+  // `$this` is the class the method is written in.
+  if (variable[1] === 'this')
+    return owner.qname.endsWith(`::${owner.name}`) ? [owner.qname.slice(0, -owner.name.length - 2)] : [];
+  return classesOfVariable(raw, root, owner, variable[1]!);
 }
 
 /**

@@ -36,6 +36,62 @@ function validate(run: Run): void {
     if (!Number.isFinite(run.tokens?.[type]) || run.tokens[type] < 0)
       throw new Error(`missing token count: ${type}`);
 }
+type GradedRun = Run & { correct: boolean };
+type Pair = readonly [baseline: GradedRun, run: GradedRun];
+
+function summarise(group: readonly GradedRun[]) {
+  const correct = group.filter((run) => run.correct).length;
+  return {
+    runs: group.length,
+    correct,
+    cost: group.reduce((sum, run) => sum + run.cost, 0),
+    cost_per_correct: correct ? group.reduce((sum, run) => sum + run.cost, 0) / correct : null,
+    tokens: Object.fromEntries(
+      ['input', 'cache_write', 'cache_read', 'output'].map((type) => [
+        type,
+        group.reduce((sum, run) => sum + run.tokens[type as keyof Run['tokens']], 0),
+      ]),
+    ),
+    tool_use_rate: group.length ? group.filter((run) => run.tool_used).length / group.length : null,
+  };
+}
+
+/** How one arm compares with the baseline, with a bootstrapped interval for its cost. */
+function compare(paired: readonly Pair[], iterations: number) {
+  const ratio = (sample: readonly Pair[]) => {
+    const metric = (index: 0 | 1) => {
+      const correct = sample.filter((pair) => pair[index].correct).length;
+      return correct ? sample.reduce((sum, pair) => sum + pair[index].cost, 0) / correct : Infinity;
+    };
+    return metric(1) - metric(0);
+  };
+  let seed = 1789;
+  const rng = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  // Resample task blocks, preserving all paired repetitions within a task.
+  const blocks = new Map<string, Pair[]>();
+  for (const pair of paired) blocks.set(pair[0].task, [...(blocks.get(pair[0].task) ?? []), pair]);
+  const taskIds = [...blocks.keys()].sort();
+  const samples: number[] = [];
+  for (let i = 0; i < iterations; i++) {
+    const sample: Pair[] = [];
+    for (let j = 0; j < taskIds.length; j++)
+      sample.push(...blocks.get(taskIds[Math.floor(rng() * taskIds.length)]!)!);
+    samples.push(ratio(sample));
+  }
+  samples.sort((a, b) => a - b);
+  return {
+    paired_runs: paired.length,
+    cost_per_correct_delta: ratio(paired),
+    ci95: [samples[Math.floor(iterations * 0.025)], samples[Math.floor(iterations * 0.975)]],
+    correctness_delta:
+      paired.reduce((sum, pair) => sum + Number(pair[1].correct) - Number(pair[0].correct), 0) /
+      paired.length,
+  };
+}
+
 export function evaluate(tasks: Task[], runs: Run[], iterations = 2000) {
   const byTask = new Map(tasks.map((task) => [task.id, task]));
   for (const run of runs) {
@@ -65,20 +121,7 @@ export function evaluate(tasks: Task[], runs: Run[], iterations = 2000) {
     const subset = graded.filter((run) => byTask.get(run.task)!.kind === kind);
     const groups = new Map(ARMS.map((arm) => [arm, subset.filter((run) => run.arm === arm)]));
     for (const [arm, group] of groups) {
-      const correct = group.filter((run) => run.correct).length;
-      report.arms[`${kind}:${arm}`] = {
-        runs: group.length,
-        correct,
-        cost: group.reduce((sum, run) => sum + run.cost, 0),
-        cost_per_correct: correct ? group.reduce((sum, run) => sum + run.cost, 0) / correct : null,
-        tokens: Object.fromEntries(
-          ['input', 'cache_write', 'cache_read', 'output'].map((type) => [
-            type,
-            group.reduce((sum, run) => sum + run.tokens[type as keyof Run['tokens']], 0),
-          ]),
-        ),
-        tool_use_rate: group.length ? group.filter((run) => run.tool_used).length / group.length : null,
-      };
+      report.arms[`${kind}:${arm}`] = summarise(group);
     }
     const baseline = new Map(groups.get('no-tool')!.map((run) => [key(run), run]));
     for (const arm of ARMS.slice(1)) {
@@ -87,40 +130,7 @@ export function evaluate(tasks: Task[], runs: Run[], iterations = 2000) {
         return base ? [[base, run] as const] : [];
       });
       if (!paired.length) continue;
-      const ratio = (sample: typeof paired) => {
-        const metric = (index: 0 | 1) => {
-          const correct = sample.filter((pair) => pair[index].correct).length;
-          return correct ? sample.reduce((sum, pair) => sum + pair[index].cost, 0) / correct : Infinity;
-        };
-        return metric(1) - metric(0);
-      };
-      let seed = 1789;
-      const rng = () => {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        return seed / 4294967296;
-      };
-      // Resample task blocks, preserving all paired repetitions within a task.
-      const blocks = new Map<string, typeof paired>();
-      for (const pair of paired) blocks.set(pair[0].task, [...(blocks.get(pair[0].task) ?? []), pair]);
-      const taskIds = [...blocks.keys()].sort();
-      const samples: number[] = [];
-      for (let i = 0; i < iterations; i++) {
-        const sample: typeof paired = [];
-        for (let j = 0; j < taskIds.length; j++)
-          sample.push(...blocks.get(taskIds[Math.floor(rng() * taskIds.length)]!)!);
-        samples.push(ratio(sample));
-      }
-      samples.sort((a, b) => a - b);
-      report.comparisons.push({
-        kind,
-        arm,
-        paired_runs: paired.length,
-        cost_per_correct_delta: ratio(paired),
-        ci95: [samples[Math.floor(iterations * 0.025)], samples[Math.floor(iterations * 0.975)]],
-        correctness_delta:
-          paired.reduce((sum, pair) => sum + Number(pair[1].correct) - Number(pair[0].correct), 0) /
-          paired.length,
-      });
+      report.comparisons.push({ kind, arm, ...compare(paired, iterations) });
     }
   }
   const complete =
