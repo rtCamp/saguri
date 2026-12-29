@@ -647,7 +647,7 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input),
     ...inlineOf(node, input),
-    ...(arity || Object.keys(facts).length ? { meta: { ...(arity ?? {}), ...facts } } : {}),
+    ...(arity || Object.keys(facts).length ? { meta: { ...arity, ...facts } } : {}),
   });
   const callable = ctx.callable;
   ctx.callable = ctx.symbols.at(-1) as { meta?: Record<string, unknown> };
@@ -709,7 +709,7 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
     opensScopeLocalId: opened,
     ...pos,
     ...inlineOf(node, input),
-    meta: { anonymous: true, ...(arityOf(node).meta ?? {}) },
+    meta: { anonymous: true, ...arityOf(node).meta },
   });
   bindParameters(node, ctx);
   const loops = ctx.loopClasses;

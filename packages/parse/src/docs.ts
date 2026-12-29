@@ -41,11 +41,11 @@ const rest = (text: string): string | null => {
 };
 /** `@param {string} name - text`, or `:param name: text` with the name put back in front. */
 function addParameter(result: DocFields, body: string): void {
-  const parameter = body.match(/^(?:\{([^}]+)\}\s*|([\\\w|\[\]?<>]+)\s+(?=\$))?(\$?[\w.]+|\[[^\]]+\])/);
+  const parameter = body.match(/^(?:\{([^}]+)\}\s*|([\\\w|[\]?<>]+)\s+(?=\$))?(\$?[\w.]+|\[[^\]]+\])/);
   const text = parameter && rest(body.slice(parameter[0].length).trimStart().replace(/^-/, ''));
   if (parameter && text !== null)
     result.params.push({
-      name: parameter[3]!.replace(/^\$|[\[\]]/g, '').split('=')[0]!,
+      name: parameter[3]!.replace(/^\$|[[\]]/g, '').split('=')[0]!,
       type: parameter[1] ?? parameter[2] ?? '',
       description: plain(text),
     });

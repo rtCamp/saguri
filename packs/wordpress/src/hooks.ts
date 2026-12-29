@@ -430,7 +430,7 @@ function recordHook(raw: GraphDb['db'], graph: HookGraph, row: OwnedRow, args: A
     graph.notes.push(`${row.path}:${row.line} ${row.name}: callback not resolvable`);
     return;
   }
-  if (target.confidence >= 0.5 && !named.isPattern && /^wp_ajax_/.test(named.name))
+  if (target.confidence >= 0.5 && !named.isPattern && named.name.startsWith('wp_ajax_'))
     raw.run('INSERT OR IGNORE INTO entry_points VALUES(?,?)', [
       target.id,
       named.name.startsWith('wp_ajax_nopriv_') ? 'wordpress:ajax_public' : 'wordpress:ajax',

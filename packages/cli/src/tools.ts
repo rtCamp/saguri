@@ -84,7 +84,7 @@ export function toolArgs(
   const props = properties(tool);
   const args: Record<string, unknown> = {};
 
-  const known = new Set<string>([...GLOBAL_FLAGS]);
+  const known = new Set<string>(GLOBAL_FLAGS);
   for (const name of Object.keys(props)) {
     known.add(name);
     known.add(name.replaceAll('_', '-'));

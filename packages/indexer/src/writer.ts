@@ -333,7 +333,7 @@ export class Writer {
       const values: (string | number | null)[] = [];
       for (let i = offset; i < offset + length; i++) {
         const ref = result.refs[i]!;
-        const meta = { ...(ref.meta ?? {}), ...(ref.qualified ? { qualified: ref.qualified } : {}) };
+        const meta = { ...ref.meta, ...(ref.qualified ? { qualified: ref.qualified } : {}) };
         values.push(
           fileId,
           ref.scopeLocalId === null ? null : (scopeIds.get(ref.scopeLocalId) ?? null),

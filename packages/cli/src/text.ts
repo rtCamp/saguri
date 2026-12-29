@@ -206,7 +206,7 @@ function handlerLines(item: any): string {
   );
 }
 
-export /** The answer to `context`: each symbol whole, then the hooks and entities around them. */
+/** The answer to `context`: each symbol whole, then the hooks and entities around them. */
 function contextText(result: any): string {
   const items = result.symbols;
   let previousPath: string | undefined;

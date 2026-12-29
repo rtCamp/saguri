@@ -28,7 +28,7 @@ function declarationSource(db: GraphDb, symbol: string) {
 
 const OUTLINE_KEY =
   /^\s*(\}\s*)?(return|raise|throw|yield|async\s+def|def|function|class|if|elif|else|for|foreach|while|try|except|catch|finally|switch|with|match)\b|\bawait\s/;
-const COMMENT = /^\s*(\/\/|#|\*|\/\*|"""|\'\'\')/;
+const COMMENT = /^\s*(\/\/|#|\*|\/\*|"""|''')/;
 
 /**
  * A declaration's body for `show`: whole when it fits the budget, otherwise a
@@ -86,8 +86,7 @@ export function sourceOutline(
     const line = source[i]!,
       depth = Math.floor((width(line) - indent) / unit);
     if (OUTLINE_KEY.test(line)) return [[depth * 2, i]];
-    return depth <= 1 &&
-      (/[\w$>]\s*\(/.test(line) || (depth === 0 && /^\s*[$\w.\[\]'"-]+\s*=[^=]/.test(line)))
+    return depth <= 1 && (/[\w$>]\s*\(/.test(line) || (depth === 0 && /^\s*[$\w.[\]'"-]+\s*=[^=]/.test(line)))
       ? [[depth * 2 + 1, i]]
       : [];
   }) as [number, number][];
