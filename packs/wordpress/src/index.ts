@@ -229,4 +229,5 @@ export default definePack({
   ],
 });
 
-export { runHookPass, HOOK_CALLS, ENTITY_CALLS } from './hooks.ts';
+export { ENTITY_CALLS, HOOK_CALLS } from './hook-calls.ts';
+export { runHookPass } from './hooks.ts';

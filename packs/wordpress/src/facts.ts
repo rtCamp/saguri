@@ -14,7 +14,7 @@ import {
 import { scriptString } from '../../support/src/script-strings.ts';
 import { runWordPressInventory } from './inventory.ts';
 import { runFrontendFacts, runAssetAliases } from './frontend.ts';
-import { resolveCallback, type CallbackTarget } from './hooks.ts';
+import { resolveCallback, type CallbackTarget } from './callbacks.ts';
 
 const RULES: Record<string, [string, number, string]> = {
   get_option: ['option', 0, 'reads'],
