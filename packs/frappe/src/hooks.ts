@@ -100,8 +100,9 @@ export async function runFrappePass(db: GraphDb, root: string): Promise<FrappePa
   const resolver = new DottedPathResolver(db);
 
   // The methods of a class and of its bases, the nearest one of each name.
+  // CROSS JOIN keeps the order as written: SQLite otherwise starts from every symbol in the index.
   const lifecycle = raw.prepare(`WITH RECURSIVE up(id, depth) AS (SELECT ?, 0 UNION SELECT e.dst, up.depth + 1 FROM up JOIN edges e ON e.src = up.id AND e.type = 'extends' WHERE up.depth < 12)
-    SELECT m.id, m.name, MIN(up.depth) FROM up JOIN symbols c ON c.id = up.id JOIN symbols m ON m.file_id = c.file_id AND m.kind = 'method' AND m.qname = c.qname || '.' || m.name GROUP BY m.name`);
+    SELECT m.id, m.name, MIN(up.depth) FROM up CROSS JOIN symbols c ON c.id = up.id CROSS JOIN symbols m ON m.file_id = c.file_id AND m.kind = 'method' AND m.qname = c.qname || '.' || m.name GROUP BY m.name`);
 
   // ------------------------------------------------------------- doctypes
   for (const file of doctypeFiles) {
