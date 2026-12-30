@@ -1285,6 +1285,10 @@ describe('an index built by an older build', () => {
     expect(upgraded.extractorsChanged).toBe(true);
     expect(upgraded.parsed).toBe(1);
     expect(upgraded.unchanged).toBe(0);
+
+    // A first index that was stopped halfway has files but no signature.
+    db.db.run("DELETE FROM meta WHERE key = 'extractor_signature'");
+    expect((await index({ root, db, registry })).parsed).toBe(1);
   });
 });
 

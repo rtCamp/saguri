@@ -74,17 +74,23 @@ export function resolutionShape(result: ExtractResult, ids: ReadonlyMap<Extracte
   return { symbols, module, environment: fileContentHash(JSON.stringify([evidence.get(null) ?? [], globals, result.imports.map(({specifier,kind}) => [specifier,kind]), ...(Array.isArray(writes) && writes.length > 0 ? [writes] : []), ...(Array.isArray(untyped) && untyped.length > 0 ? [untyped] : [])])) };
 }
 
+/** Collects what changed, until something means every file must be linked again. */
 export class Impact {
   readonly changes: ResolutionChanges = { names: [], dependents: [], global: false };
   readonly db: GraphDb;
   constructor(db: GraphDb) { this.db = db; }
   dependents(fileId: number): void {
+    if (this.changes.global) return;
     const paths = this.db.db.prepare(`WITH RECURSIVE affected(id) AS (
       SELECT file_id FROM deps WHERE depends_on=? UNION SELECT d.file_id FROM deps d JOIN affected a ON d.depends_on=a.id
     ) SELECT f.path FROM affected a JOIN files f ON f.id=a.id ORDER BY f.path`).all(fileId) as {path:string}[];
     this.changes.dependents.push(...paths.map((row) => row.path));
   }
   update(fileId: number, lang: string, shape: Shape): void {
+    if (!this.changes.global) this.compare(fileId, lang, shape);
+    this.db.db.run('INSERT INTO file_shapes VALUES(?,?) ON CONFLICT(file_id) DO UPDATE SET shape=excluded.shape', [fileId, JSON.stringify(shape)]);
+  }
+  private compare(fileId: number, lang: string, shape: Shape): void {
     const row = this.db.db.prepare('SELECT shape FROM file_shapes WHERE file_id=?').get(fileId) as {shape:string} | null;
     const previous: Shape | null = row ? JSON.parse(row.shape) : null;
     if (!previous) {
@@ -102,9 +108,9 @@ export class Impact {
       if (after) this.changes.names.push({ lang, name: after.name, qname: after.qname });
     }
     if (existingChanged) this.dependents(fileId);
-    this.db.db.run('INSERT INTO file_shapes VALUES(?,?) ON CONFLICT(file_id) DO UPDATE SET shape=excluded.shape', [fileId, JSON.stringify(shape)]);
   }
   remove(fileId: number): void {
+    if (this.changes.global) return;
     this.dependents(fileId);
     const names = this.db.db.prepare("SELECT lang,name,qname FROM symbols WHERE file_id=? AND kind!='file'").all(fileId) as ResolutionChanges['names'];
     this.changes.names.push(...names);

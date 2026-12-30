@@ -600,6 +600,23 @@ class Child extends Base { const MODULES = [ B::class, \\App\\C::class ]; }`,
 });
 
 describe('incremental relink', () => {
+  test('a return type an earlier run only guessed at types nothing', async () => {
+    const files = {
+      'one.php': `<?php namespace One; class Uri { public function host() {} }`,
+      'two.php': `<?php namespace Two; class Uri { public function host() {} }`,
+      'request.php': `<?php class Request {\n/** @return Uri */\npublic function uri() {} }`,
+      'client.php': `<?php class Client { public function send(Request $request) { $request->uri()->host(); } }`,
+    };
+    const { db, root, registry } = await build(files);
+    const host = () => db.db.query(`SELECT confidence FROM refs WHERE role = 'call' AND name = 'host'`).get();
+    expect(host()).toEqual({ confidence: 0.25 });
+
+    write(root, { 'client.php': `${files['client.php']}\n// edit` });
+    const rerun = await index({ root, db, registry });
+    resolve({ db, files: rerun.changedPaths, ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}) });
+    expect(host()).toEqual({ confidence: 0.25 });
+  });
+
   test('adding an override in a new file lands on the same graph as a fresh index', async () => {
     const snapshot = (db: GraphDb) =>
       db.db.query<{ s: string }, []>(
