@@ -21,13 +21,23 @@ def query(name):
     frappe.qb.from_(frappe.qb.DocType('Customer'))
     frappe.db.get_value('Account', 'id')
     frappe.db.set_value('Payment', 'id', 'status', 'paid')
+    frappe.get_cached_doc('Cached', 'id')
+    frappe.db.count('Counted')
+    last = frappe.get_last_doc('Last')
+    last.save()
+    frappe.get_doc({'doctype': 'Chained', 'title': name}).insert()
+    made = frappe.get_doc({**name, 'doctype': 'Made'})
+    made.insert()
+    made = frappe.get_doc(name)
+    made.submit()
+    unsaved = frappe.get_doc({'doctype': 'Unsaved'})
     frappe.qb.from_(name)
     frappe.other.get_value('Wrong', 'id')
 `);
     await index({root,db,registry:buildRegistry()});
     const report=runFrappeFacts(db,root);
-    const effects=db.db.prepare("SELECT en.name,e.type FROM edges e JOIN entities en ON en.id=e.dst ORDER BY en.name").all();
-    assert.deepEqual(effects,[{name:'Account',type:'frappe:reads'},{name:'Audit',type:'frappe:writes'},{name:'Customer',type:'frappe:reads'},{name:'Invoice',type:'frappe:reads'},{name:'Payment',type:'frappe:writes'}]);
+    const effects=db.db.prepare("SELECT en.name,e.type FROM edges e JOIN entities en ON en.id=e.dst ORDER BY en.name,e.type").all();
+    assert.deepEqual(effects,[{name:'Account',type:'frappe:reads'},{name:'Audit',type:'frappe:writes'},{name:'Cached',type:'frappe:reads'},{name:'Chained',type:'frappe:writes'},{name:'Counted',type:'frappe:reads'},{name:'Customer',type:'frappe:reads'},{name:'Invoice',type:'frappe:reads'},{name:'Last',type:'frappe:reads'},{name:'Last',type:'frappe:writes'},{name:'Made',type:'frappe:writes'},{name:'Payment',type:'frappe:writes'}]);
     assert.ok(report.notes.some((note)=>note.includes('unresolved')));
   } finally { db.close();rmSync(root,{recursive:true,force:true}); }
 });

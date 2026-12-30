@@ -5,9 +5,15 @@ import { Facts, literal, type Call, type Literal } from '../../support/src/facts
 import { scriptString } from '../../support/src/script-strings.ts';
 import { DottedPathResolver } from './hooks.ts';
 
+/** Calls on `frappe` or `frappe.db` whose first argument names a DocType. */
+const DOCTYPE_CALLS = ['get_doc','get_cached_doc','get_last_doc','get_single','get_all','get_list','get_value','get_cached_value','get_single_value','count','exists','set_value','delete_doc','new_doc'];
+/** Calls that return a document, whose later `.save()` writes its DocType. */
+const DOCUMENTS = ['get_doc','get_last_doc','get_single','new_doc'];
+const DOCUMENT_WRITES = ['save','insert','submit','cancel','delete','db_set'];
+
 export function runFrappeFacts(db: GraphDb, root: string) {
   const facts = new Facts(db,'frappe'); const resolver=new DottedPathResolver(db);
-  const calls = facts.calls(['enqueue','enqueue_doc',...REQUESTS,'xcall','get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc','sql','publish_realtime','useSocketEvent','on','DocType','from_','into','update','save','submit','insert','cancel','delete']);
+  const calls = facts.calls(['enqueue','enqueue_doc',...REQUESTS,'xcall',...DOCTYPE_CALLS,'sql','publish_realtime','useSocketEvent','on','DocType','from_','into','update',...DOCUMENT_WRITES]);
   const documents=new Map<string,string>();
   const eventTargets=db.db.prepare("SELECT id,name FROM entities WHERE framework='frappe' AND kind='doc_event' ORDER BY name").all() as {id:string;name:string}[];
   for(const call of calls) {
@@ -49,10 +55,13 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       if(name)facts.edge(call.owner,facts.entity('doctype',name),call.name==='from_'?'reads':'writes',1,{path:call.path,line:call.line});
       else facts.notes.push(`${call.path}:${call.line}: query DocType unresolved`);
     }
-    if(['frappe','frappe.db'].includes(receiver)&&['get_doc','get_all','get_list','get_value','set_value','get_single_value','exists','delete_doc','new_doc'].includes(call.name)){
+    if(['frappe','frappe.db'].includes(receiver)&&DOCTYPE_CALLS.includes(call.name)){
       const doctype=literal(call.args[0]);if(doctype){const node=facts.entity('doctype',doctype);const writes=['set_value','delete_doc','new_doc','into'].includes(call.name);facts.edge(call.owner,node,writes?'writes':'reads',1,{path:call.path,line:call.line});
-        if(['get_doc','new_doc'].includes(call.name)&&typeof call.meta.assigns==='string')documents.set(`${call.path}:${call.owner}:${call.meta.assigns}`,doctype);
       }
+    }
+    if(receiver==='frappe'&&DOCUMENTS.includes(call.name)&&typeof call.meta.assigns==='string'){
+      const variable=`${call.path}:${call.owner}:${call.meta.assigns}`; const doctype=literal(call.args[0])??doctypeIn(String(call.args[0]?.value));
+      if(doctype)documents.set(variable,doctype); else documents.delete(variable);
     }
     // frappe.db.sql( 'UPDATE `tabTask` t JOIN `tabProject` p ...' ): only the first table of a changing statement is written.
     if(receiver==='frappe.db' && call.name==='sql') {
@@ -71,7 +80,8 @@ export function runFrappeFacts(db: GraphDb, root: string) {
       const event=scriptString(db,call.args[0],call.scope);
       if(event&&!event.includes('*'))facts.edge(facts.entity('realtime_event',event),facts.callback(call.args[1],call)??call.owner,'dispatches',0.9,{path:call.path,line:call.line});
     }
-    const doctype=documents.get(`${call.path}:${call.owner}:${receiver}`);
+    const doctype=documents.get(`${call.path}:${call.owner}:${receiver}`)??(DOCUMENTS.includes(/^frappe\.(\w+)\(/.exec(receiver)?.[1]??'')?doctypeIn(receiver.slice(receiver.indexOf('(')+1)):undefined);
+    if(doctype&&DOCUMENT_WRITES.includes(call.name))facts.edge(call.owner,facts.entity('doctype',doctype),'writes',1,{path:call.path,line:call.line});
     const events=({save:['before_validate','validate','before_save','on_update'],insert:['before_insert','before_validate','validate','before_save','after_insert','on_update'],submit:['before_validate','validate','before_submit','on_update','on_submit'],cancel:['before_cancel','on_cancel'],delete:['on_trash','after_delete']} as Record<string,string[]>)[call.name];
     if(doctype&&events)for(const entity of eventTargets){const [target,event]=entity.name.split(':');if((target===doctype||target==='*')&&events.includes(event!))facts.edge(call.owner,entity.id,'doc_event',target==='*'?0.6:0.8,{condition:'document operation succeeds; hooks depend on installed apps',path:call.path,line:call.line});}
     if(receiver==='frappe.ui.form' && call.name==='on'){const name=literal(call.args[0]);if(name){facts.entity('client_script',call.path,call.owner,{doctype:name});facts.entry(call.owner,'client_handler');}}
@@ -88,6 +98,11 @@ export function runFrappeFacts(db: GraphDb, root: string) {
 
 const FRONTEND = /\.(?:js|jsx|ts|tsx|vue)$/;
 const REQUESTS = ['call', 'useCall', 'createResource', 'createListResource', 'useFrappeGetCall', 'useFrappePostCall', 'useFrappePutCall', 'useFrappeDeleteCall'];
+
+/** The DocType a document call is written with: `"Task", name`, `{**values, "doctype": "Task"}`, `dict(doctype="Task")` or `doctype="Task"`. */
+function doctypeIn(args: string): string | undefined {
+  return /^\s*(?:(?:\{|dict\()?\s*(?:\*\*\w+\s*,\s*)*["']?doctype["']?\s*[:=]\s*)?(["'])([^"']+)\1\s*(?:[,)}]|$)/.exec(args)?.[2];
+}
 
 /** The method names a frontend argument can hold: one, or both sides of `open ? 'app.close' : 'app.reopen'`. */
 function methodNames(db: GraphDb, arg: Literal | undefined, scope: number): string[] {
