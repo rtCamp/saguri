@@ -287,6 +287,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     progress('scope bindings');
     resolveViaBindings(raw);
+    resolveModuleMembers(raw, locate);
 
     // As soon as binding evidence exists, and before any pass that matches on
     // a bare name: an import naming another package is a fact about this
@@ -1060,7 +1061,13 @@ function buildReceivers(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _bind`);
   raw.exec(`
     CREATE TEMP TABLE _bind AS
-    SELECT scope_id, local_name, target_qname, target_symbol, 0 AS inferred, kind FROM bindings
+    -- An imported "export const store = new Store()" is a Store here too.
+    SELECT b.scope_id, b.local_name, COALESCE(i.target_qname, b.target_qname) AS target_qname,
+           COALESCE(i.target_symbol, b.target_symbol) AS target_symbol, 0 AS inferred, b.kind
+      FROM bindings b
+      LEFT JOIN symbols v  ON v.id = b.target_symbol AND v.kind = 'variable' AND b.kind = 'import'
+      LEFT JOIN bindings i ON i.scope_id = v.scope_id AND i.local_name = v.name
+                          AND i.kind = 'assign' AND i.target_symbol IS NOT NULL
      UNION ALL
     SELECT b.scope_id, b.local_name, g.type, g.sym, 0, 'global'
       FROM bindings b
@@ -1177,6 +1184,47 @@ function resolveViaBindings(raw: Raw): void {
       JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _sym s     ON s.qname = b.target_qname AND s.grp = fg.grp
      WHERE ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED} AND ${NOT_GLOBAL}
+     GROUP BY c.ref_id
+  `, 0.95);
+}
+
+/**
+ * `from app.api import helpers` then `helpers.run()`: when the import names a
+ * file and not something declared in one, its members are what that file
+ * declares or imports.
+ */
+function resolveModuleMembers(raw: Raw, locate: SpecifierResolver): void {
+  raw.exec(`DROP TABLE IF EXISTS _module_name`);
+  raw.exec(`CREATE TEMP TABLE _module_name (scope_id INTEGER NOT NULL, receiver TEXT NOT NULL, file_id INTEGER NOT NULL, PRIMARY KEY (scope_id, receiver))`);
+  const rows = raw.prepare(`
+    SELECT DISTINCT b.scope_id AS scope, c.receiver, b.local_name AS name, b.target_qname AS target, b.source_module AS module, f.path
+      FROM (SELECT DISTINCT scope_id, receiver, substr(receiver, 1, instr(receiver || '.', '.') - 1) AS head FROM _receiver_chain) c
+      CROSS JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = c.head
+      JOIN scopes sc ON sc.id = b.scope_id
+      JOIN files f   ON f.id = sc.file_id AND f.lang = 'python'
+     WHERE b.kind = 'import' AND b.source_module IS NOT NULL AND b.target_symbol IS NULL
+  `).all() as { scope: number; receiver: string; name: string; target: string; module: string; path: string }[];
+  const fileId = raw.prepare(`SELECT id FROM files WHERE path = ?`);
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _module_name VALUES (?, ?, ?)`);
+  for (const row of rows) {
+    // The receiver spells the rest of the path: `import a.b` binds `a` alone.
+    const from = row.target === row.module ? row.target : `${row.module}${row.module.endsWith('.') ? '' : '.'}${row.target}`;
+    const path = locate(`${from}${row.receiver.slice(row.name.length)}`, row.path);
+    const file = path === null ? null : fileId.get(path) as { id: number } | null;
+    if (file) insert.run(row.scope, row.receiver, file.id);
+  }
+  applyPass(raw, `
+    SELECT c.ref_id AS ref_id, COALESCE(s.id, b.target_symbol) AS sym, MIN(c.depth) AS d
+      FROM _module_name m
+      JOIN _receiver_chain c ON c.scope_id = m.scope_id AND c.receiver = m.receiver
+      JOIN refs r   ON r.id = c.ref_id AND r.resolved_symbol IS NULL
+      JOIN scopes f ON f.file_id = m.file_id AND f.kind = 'file'
+      LEFT JOIN _sym s     ON s.scope_id = f.id AND s.name = r.name AND s.klass IN ('function', 'type')
+      LEFT JOIN bindings b ON b.scope_id = f.id AND b.local_name = r.name
+     WHERE COALESCE(s.id, b.target_symbol) IS NOT NULL
+       -- A parameter or local of that name, nearer than the import, is not the module.
+       AND NOT EXISTS (SELECT 1 FROM _receiver_chain n JOIN bindings x ON x.scope_id = n.scope_id AND x.local_name = n.receiver
+                        WHERE n.ref_id = c.ref_id AND n.depth < c.depth)
      GROUP BY c.ref_id
   `, 0.95);
 }
@@ -2865,7 +2913,7 @@ function confidenceHistogram(raw: Raw): Record<string, number> {
 function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
-    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_filens', '_extmod', '_target_files',
+    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_module_name', '_filegrp', '_filens', '_extmod', '_target_files',
     '_recv', '_family', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names', '_spelling',
     '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref', '_platform_name', '_built', '_init', '_init_cand', '_late_list',

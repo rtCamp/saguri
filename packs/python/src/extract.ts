@@ -167,7 +167,8 @@ function visitImport(node: Node, ctx: Context): void {
       const full = child.text;
       const local = full.split('.')[0]!;
       recordGlobalName(ctx, local);
-      ctx.bindings.push({ scopeLocalId: scope, localName: local, targetQname: full, kind: 'import', sourceModule: full });
+      // `import a.b` binds `a` alone, and a second `import a.c` binds the same `a`.
+      ctx.bindings.push({ scopeLocalId: scope, localName: local, targetQname: local, kind: 'import', sourceModule: local });
       ctx.imports.push({ specifier: full, scopeLocalId: scope, line: positionOf(child).lineStart, kind: 'import' });
     } else if (child.type === 'aliased_import') {
       const name = child.namedChildren.find((c) => c.type === 'dotted_name');
@@ -235,6 +236,10 @@ function visitClass(node: Node, ctx: Context, input: ExtractInput): void {
   for (const base of bases?.namedChildren ?? []) {
     if (base.type !== 'identifier' && base.type !== 'attribute') continue;
     const p = positionOf(base);
+    // Written once per class, for the first base: the one `super()` asks first.
+    if (!ctx.bindings.some((b) => b.scopeLocalId === opened && b.localName === 'super()')) {
+      ctx.bindings.push({ scopeLocalId: opened, localName: 'super()', targetQname: base.text.split('.').pop()!, kind: 'parent' });
+    }
     ctx.refs.push({
       scopeLocalId: ctx.scope, name: base.text.split('.').pop()!, receiver: null,
       role: 'extends', line: p.lineStart, col: p.colStart, off: p.offStart,
@@ -251,7 +256,8 @@ function visitFunction(node: Node, ctx: Context, input: ExtractInput): void {
   const name = fieldText(node, 'name');
   if (!name) return;
 
-  const isMethod = ctx.container !== null;
+  // A function written inside a method is a local function, not a member.
+  const isMethod = ctx.containerScope !== null && ctx.scope === ctx.containerScope;
   const qname = qualify(ctx.container, name);
   const outer = ctx.scope;
   const pos = positionOf(node);
@@ -379,9 +385,15 @@ function bindParameters(node: Node, ctx: Context): void {
       // `self.method()` resolvable.
       if (param.text === 'self' && ctx.container) {
         ctx.bindings.push({ scopeLocalId: scope, localName: 'self', targetQname: ctx.container, kind: 'this' });
+        continue;
       }
       const type=docs.params.find((parameter)=>parameter.name===param.text)?.type;
-      if(type && /^[A-Z][\w.]*$/.test(type))ctx.bindings.push({scopeLocalId:scope,localName:param.text,targetQname:type,kind:'param'});
+      ctx.bindings.push({ scopeLocalId: scope, localName: param.text, targetQname: type && /^[A-Z][\w.]*$/.test(type) ? type : null, kind: 'param' });
+      continue;
+    }
+    if (param.type === 'default_parameter') {
+      const name = fieldText(param, 'name');
+      if (name) ctx.bindings.push({ scopeLocalId: scope, localName: name, targetQname: null, kind: 'param' });
       continue;
     }
     if (param.type === 'typed_parameter' || param.type === 'typed_default_parameter') {
