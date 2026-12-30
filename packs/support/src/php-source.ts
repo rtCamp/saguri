@@ -129,7 +129,11 @@ export function localAssignment(raw: { prepare(sql: string): any }, root: string
   try { body = readFileSync(join(root, owner.path), 'utf8').split('\n').slice(owner.line_start - 1, owner.line_end).join('\n'); } catch { return null; }
   const name = variable.slice(1);
   const assignments = [...body.matchAll(new RegExp(`\\$${name}\\s*(\\.?=)(?!=)\\s*((?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^;"'])+);`, 'gs'))];
-  return assignments.length === 1 && assignments[0]![1] === '=' ? assignments[0]![2]! : null;
+  if (assignments.length !== 1 || assignments[0]![1] !== '=') return null;
+  // A `)` that closes nothing means this is a parameter's default or a condition, not a statement.
+  let open = 0;
+  for (const [mark] of assignments[0]![2]!.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[()]/gs)) if (mark === '(') open++; else if (mark === ')' && --open < 0) return null;
+  return assignments[0]![2]!;
 }
 
 /** The string a method returns when its body is a single `return '<literal>';`. */
