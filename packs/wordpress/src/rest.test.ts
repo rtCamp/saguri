@@ -8,7 +8,7 @@ import { GraphDb } from '@saguri/core';
 import { index } from '@saguri/indexer';
 import { buildRegistry } from '@saguri/registry/packs';
 import { resolve } from '@saguri/resolve';
-import { lookup, shortestPath, resolveHook } from '@saguri/query';
+import { callers, lookup, shortestPath, resolveHook } from '@saguri/query';
 
 import { runHookPass } from './hooks.ts';
 import { runWordPressFacts } from './facts.ts';
@@ -48,6 +48,43 @@ const entryKinds = (db: GraphDb, qname: string) =>
 const requested = (db: GraphDb) =>
   (db.db.prepare(`SELECT a.name || ' > ' || b.name AS link FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
      WHERE e.type = 'wordpress:calls_route' ORDER BY link`).all() as { link: string }[]).map((row) => row.link);
+
+describe('naming a method or class without calling it', () => {
+  const users = (db: GraphDb, name: string) => callers(db, lookup(db, name)!).items.map((item) => `${item.qname} ${item.type}`);
+
+  test('names the code that hands it over, unless a route or hook already does', async () => {
+    const { db } = await build({
+      'api.php': `<?php
+class Api {
+  public function boot() { add_action( 'rest_api_init', [ $this, 'routes' ] ); }
+  public function routes() {
+    register_rest_route( 'acme/v1', '/items', [ 'callback' => [ $this, 'items' ] ] );
+    register_rest_route( $this->space, '/' . $this->base, [ 'callback' => [ $this, 'other' ] ] );
+    $this->direct();
+    $this->retry( 3, [ 'using' => [ $this, 'direct' ] ] );
+  }
+  public function items() {}
+  public function other() {}
+  public function direct() {}
+}`,
+    });
+    expect(users(db, 'other')).toEqual(['Api::routes reads']);
+    expect(users(db, 'direct')).toEqual(['Api::routes calls']);
+    expect(users(db, 'items')).toEqual([]);
+    expect(users(db, 'routes')).toEqual([]);
+  });
+
+  test('a class written as Name::class is named there, and never mistaken for another plugin\'s class', async () => {
+    const { db } = await build({
+      'widget.php': `<?php namespace Acme; class Widget {}`,
+      'other.php': `<?php namespace Other; class Secure {}`,
+      'boot.php': `<?php namespace Site; use Acme\\Widget;
+function boot( $c ) { $c->get( Widget::class ); $c->get( \\Vendor\\Secure::class ); $c->get( Secure::class ); }`,
+    });
+    expect(users(db, 'Acme\\Widget')).toEqual(['Site\\boot reads']);
+    expect(users(db, 'Other\\Secure')).toEqual([]);
+  });
+});
 
 describe('REST routes', () => {
   test('a [$this, method] callback links the route, and apiFetch reaches it', async () => {
