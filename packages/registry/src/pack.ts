@@ -81,6 +81,8 @@ export interface ModuleMapping {
  */
 export interface ResolverPack {
   readonly id: string;
+  /** Code files the map is read from. A change to one links the whole repository again. */
+  readonly inputs?: readonly string[];
   readonly moduleMap?: (root: string) => Promise<readonly ModuleMapping[]> | readonly ModuleMapping[];
 }
 

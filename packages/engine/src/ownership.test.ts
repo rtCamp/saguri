@@ -42,3 +42,16 @@ test('ownership boundary changes recompute affected flow expansions to match fre
   assert.deepEqual(flows(root),flows(fresh));
  }finally{rmSync(root,{recursive:true,force:true});rmSync(fresh,{recursive:true,force:true});}
 });
+
+test('an edited or removed Vite alias links the files that import through it again',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'saguri-vite-'));
+  const target=()=>{const db=GraphDb.open({root,local:true,readonly:true});try{return db.db.query<{path:string},[]>("SELECT f.path FROM refs r JOIN symbols s ON s.id=r.resolved_symbol JOIN files f ON f.id=s.file_id WHERE r.name='go' AND r.role='call' AND r.confidence=0.95").get()?.path??null;}finally{db.close();}};
+  const alias=(folder:string)=>writeFileSync(join(root,'vite.config.js'),`export default { resolve: { alias: { '@': path.resolve(__dirname, '${folder}') } } };`);
+  try{
+    for(const folder of ['one','two']){mkdirSync(join(root,folder));writeFileSync(join(root,folder,'go.js'),'export function go(){}');}
+    writeFileSync(join(root,'app.js'),"import { go } from '@/go';\nexport function run(){go();}");
+    alias('one');await indexGraph(root,{parallel:false});assert.equal(target(),'one/go.js');
+    alias('two');await indexGraph(root,{parallel:false});assert.equal(target(),'two/go.js');
+    rmSync(join(root,'vite.config.js'));await indexGraph(root,{parallel:false});assert.equal(target(),null);
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

@@ -1042,6 +1042,16 @@ function pick($tool) {
 });
 
 describe("what the repository says about its own layout", () => {
+  test('an import reaches the re-export, not an interface member of that name', async () => {
+    const { db } = await build({
+      'say.ts': `export function say() {}`,
+      'barrel.ts': `interface Props { say: () => void }\nexport { say } from './say';`,
+      'app.ts': `import { say } from './barrel';\nsay();`,
+    });
+    const target = db.db.query<{ path: string }, []>(`SELECT f.path FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = s.file_id WHERE r.role = 'call' AND r.name = 'say'`).get();
+    expect(target?.path).toBe('say.ts');
+  });
 
   test('a method called on an imported instance reaches its class', async () => {
     const { db } = await build({
@@ -1053,6 +1063,24 @@ describe("what the repository says about its own layout", () => {
     const calls = db.db.query<{ line: number; qname: string }, []>(`SELECT r.line, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
       JOIN files f ON f.id = r.file_id WHERE f.path = 'app.ts' AND r.role = 'call' AND r.confidence >= 0.5`).all();
     expect(calls).toEqual([{ line: 2, qname: 'Store.load' }]);
+  });
+
+  test('an alias written only in a Vite config names its folder', async () => {
+    const { db } = await build({
+      'web/vite.config.js': `export default { resolve: { alias: {
+  '@': path.resolve(__dirname, './src'), '~': fileURLToPath(new URL('./src/ui', import.meta.url)), '#/': \`\${__dirname}/kit/\`,
+  'kept.js': path.resolve(__dirname, 'kept.js'), other: elsewhere() } } };`,
+      'admin/vite.config.ts': `export default { resolve: { alias: [{ find: '@', replacement: path.resolve(import.meta.dirname, 'src') }, { find: '@pages', replacement: path.resolve(import.meta.dirname, '../pages') }] } };`,
+      'web/src/go.js': `export function go() {}`, 'admin/src/go.js': `export function go() {}`,
+      'web/src/ui/box.js': `export function box() {}`, 'web/kit/kit.js': `export function kit() {}`, 'pages/list.js': `export function list() {}`,
+      'web/src/app.js': `import { go } from '@/go';\nimport { box } from '~/box';\nimport { kit } from '#/kit';\ngo(); box(); kit();`,
+      'admin/src/app.js': `import { go } from '@/go';\nimport { list } from '@pages/list';\ngo(); list();`,
+    }, { configured: true });
+    const calls = db.db.query<{ path: string; to: string }, []>(`SELECT f.path, t.path AS "to" FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol JOIN files t ON t.id = s.file_id WHERE r.role = 'call' AND r.confidence = 0.95 ORDER BY f.path, r.off`).all();
+    expect(calls.map((c) => `${c.path} ${c.to}`)).toEqual([
+      'admin/src/app.js admin/src/go.js', 'admin/src/app.js pages/list.js',
+      'web/src/app.js web/src/go.js', 'web/src/app.js web/src/ui/box.js', 'web/src/app.js web/kit/kit.js']);
   });
 
   test('a tsconfig path alias is first-party, not a dependency', async () => {
@@ -1079,6 +1107,42 @@ describe("what the repository says about its own layout", () => {
     const call = ref(db, 'slugify');
     expect(call?.confidence).toBe(0.95);
     expect(edge(db, 'run', 'slugify')).toBeDefined();
+  });
+
+  test('a package is not the folder that shares its path', async () => {
+    const { db } = await build({
+      'storybook/test/index.js': `export function fn() {}`,
+      'web/tsconfig.json': `{"compilerOptions":{"baseUrl":"."}}`,
+      'web/lib/pick.ts': `export function pick() {}`,
+      'web/app.ts': `import { fn } from 'storybook/test';\nimport { pick } from 'lib/pick';\nexport function run() { fn(); pick(); }`,
+    }, { configured: true });
+    expect(ref(db, 'fn')?.resolved_symbol).toBeNull();
+    expect(JSON.parse(ref(db, 'fn')!.meta).external).toBe('storybook/test');
+    expect(ref(db, 'pick')?.confidence).toBe(0.95);
+  });
+
+  test('a default import is what the file exports as default, whatever the importer calls it', async () => {
+    const { db } = await build({
+      'edit.js': `export function Edit() {}\nfunction Wrapped() {}\nexport default Wrapped;`,
+      'memo.js': `function Card() {}\nexport default memo(Card);`,
+      'panel/index.js': `export { default } from '../edit';`,
+      'app.js': `import Edit from './edit';\nimport Panel from './panel';\nimport Card from './memo';\nexport function run() { Edit(); Panel(); Card(); }`,
+    });
+    const calls = db.db.query<{ name: string; to: string }, []>(`SELECT r.name, s.name AS "to" FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = r.file_id WHERE f.path = 'app.js' AND r.role = 'call' ORDER BY r.off`).all();
+    expect(calls.map((c) => `${c.name} ${c.to}`)).toEqual(['Edit Wrapped', 'Panel Wrapped', 'Card Card']);
+  });
+
+  test('a default import of a file that is not here links to nothing', async () => {
+    const { db } = await build(
+      {
+        'tsconfig.json': `{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }`,
+        'src/field.js': `defineModel({ default: () => '' });`,
+        'src/app.js': `import icon from '@/icon.svg';\nexport function run() { icon(); }`,
+      },
+      { configured: true },
+    );
+    expect(ref(db, 'icon')?.resolved_symbol).toBe(null);
   });
 
   test('the nearest package config owns a repeated monorepo alias', async () => {
@@ -1505,6 +1569,21 @@ class Formatter extends Base { function run() { $this->open()->close(); } }`,
     expect(refs.map((r) => `${r.name} ${r.kind}`).sort()).toEqual(['WP_Scripts class', 'WP_Scripts class', 'add method', 'wp_scripts function']);
   });
 
+  test('a required file is read like an imported one', async () => {
+    const { db } = await build({
+      'lib/check.js': `function validate() {}\nfunction stop() {}\nmodule.exports = { validate, stop };`,
+      'other.js': `function validate() {}`,
+      'a.js': `const { validate, stop: halt } = require('./lib/check');\nvalidate();\nhalt();`,
+      'b.js': `const check = require('./lib/check');\ncheck.stop();`,
+      'c.mjs': `const { validate } = await import('./lib/check.js');\nvalidate();`,
+    });
+    const calls = db.db.query<{ path: string; name: string; to: string; confidence: number }, []>(`SELECT f.path, s.name, sf.path AS "to", r.confidence
+      FROM refs r JOIN files f ON f.id = r.file_id JOIN symbols s ON s.id = r.resolved_symbol JOIN files sf ON sf.id = s.file_id
+      WHERE r.role = 'call' ORDER BY f.path, r.off`).all();
+    expect(calls.map((c) => `${c.path} ${c.name} ${c.to} ${c.confidence}`)).toEqual([
+      'a.js validate lib/check.js 0.95', 'a.js stop lib/check.js 0.95', 'b.js stop lib/check.js 0.95', 'c.mjs validate lib/check.js 0.95']);
+  });
+
   test('$this is the class in its own file, not another copy or a function of that name', async () => {
     const { db } = await build({
       'a.php': `<?php class Box { function open() {} }`,
@@ -1712,6 +1791,18 @@ describe('an import names a file, not just a name', () => {
       .get();
     expect(call?.path).toBe('src/backend/base.ts');
     expect(call?.confidence).toBe(0.95);
+  });
+
+  test('a renamed or default export names the declaration, not something else spelled that way', async () => {
+    const { db } = await build({
+      'lib.ts': `function o() {}\nfunction openBlock() { o(); }\nexport { openBlock as o };`,
+      'use-select.ts': `export default function useSelect() {}`,
+      'index.ts': `export { default as pick } from './use-select';`,
+      'app.ts': `import { o as open } from './lib';\nimport { pick } from './index';\nopen();\npick();`,
+    });
+    const calls = db.db.query<{ name: string }, []>(`SELECT s.name FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE f.path = 'app.ts' AND r.role = 'call' ORDER BY r.off`).all();
+    expect(calls.map((c) => c.name)).toEqual(['openBlock', 'useSelect']);
   });
 
   test('a named re-export is followed through an arbitrarily deep barrel chain', async () => {

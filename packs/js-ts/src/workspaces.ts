@@ -80,6 +80,8 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
     // directory would reject every cross-package import -- the only kind there
     // is.
     out.push({ prefix: name, directory: `${base}${entry}` });
+    // A published package points at its build, which the repository does not hold: `build/index.js` is made from `src/index.ts`.
+    if (/^(?!src\/)[^/]+\//.test(entry)) out.push({ prefix: name, directory: `${base}${entry.replace(/^[^/]+/, 'src')}` });
 
     const subpath = subpathDirectory(parsed) ?? directoryOf(entry);
     out.push({ prefix: `${name}/`, directory: `${base}${subpath}` });

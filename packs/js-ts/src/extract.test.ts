@@ -73,7 +73,7 @@ import Thing from './thing';
 import { User, Post as Entry } from './models';
 `);
     const find = (n: string) => r.bindings.find((b) => b.localName === n);
-    expect(find('Thing')?.targetQname).toBe('Thing');
+    expect(find('Thing')?.targetQname).toBe('default');
     expect(find('User')?.targetQname).toBe('User');
     expect(find('Entry')?.targetQname).toBe('Post');
   });

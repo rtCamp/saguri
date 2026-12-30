@@ -9,7 +9,7 @@ import { JS_BUILTINS, JS_GLOBALS } from './builtins.ts';
 import { JS_RUNTIME_GLOBALS } from './builtins.generated.ts';
 import { lazyExtractor } from '../../support/src/extractor.ts';
 export const extractJsTs=lazyExtractor(new URL(import.meta.url.endsWith('.ts')?'./extract.ts':'./extract.js',import.meta.url),'extractJsTs');
-import { tsconfigModuleMap } from './tsconfig.ts';
+import { tsconfigModuleMap, VITE_CONFIG, viteModuleMap } from './tsconfig.ts';
 import { workspaceModuleMap } from './workspaces.ts';
 import { documentationAssets } from './generated.ts';
 import { runVueComponentPass, vueScript } from './vue.ts';
@@ -34,6 +34,7 @@ export default definePack({
   ],
   resolvers: [
     { id: 'tsconfig', moduleMap: tsconfigModuleMap },
+    { id: 'vite', inputs: [`**/${VITE_CONFIG}`], moduleMap: viteModuleMap },
     { id: 'workspaces', moduleMap: workspaceModuleMap },
   ],
   passes: [{ id: 'js-ts:vue-components', run: ((context: { db: import('@saguri/core').GraphDb }) => runVueComponentPass(context.db)) as never }],
