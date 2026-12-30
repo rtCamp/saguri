@@ -68,3 +68,19 @@ function stop() { wp_clear_scheduled_hook( 'acme_sync' ); wp_safe_remote_get( 'h
     'stop calls_api api_host api.example.com', 'stop unschedules action acme_sync',
   ]);
 });
+
+test("a plugin's own method counts when it checks a capability or passes the name on to WordPress", async () => {
+  expect(await uses(`
+class Acme_Utils {
+  public static function get_option( $name, $key = '' ) { $value = \\get_option( $name ); return $value[ $key ]; }
+  public static function get_transient( $name ) { return \\get_transient( md5( $name ) ); }
+}
+class Acme_Settings { public static function get_option( $key ) { $all = get_option( 'acme_settings' ); return $all[ $key ]; } }
+function passed() { return Acme_Utils::get_option( 'acme_color' ); }
+function changed() { return Acme_Utils::get_transient( 'cache' ); }
+function own() { return Acme_Settings::get_option( 'size' ); }
+function unknown( $plugin ) { return $plugin->get_option( 'width' ); }
+function checked() { return Acme_Caps::current_user_can( 'acme_manage' ); }
+function helper( $helper ) { return $helper->current_user_can( 'acme_edit' ); }`))
+    .toEqual(['checked checks capability acme_manage', 'get_option reads option acme_settings', 'helper checks capability acme_edit', 'passed reads option acme_color']);
+});
