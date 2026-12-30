@@ -178,3 +178,14 @@ test('scanSecrets replaces many distinct values in one pass, longest first', () 
   for (const hash of hashes) expect(scanned.includes(hash)).toBe(false);
   expect(scanned.split('secret:sha256:').length - 1).toBe(300);
 });
+
+test('scanSecrets keeps long class and hook names, and still hides random tokens', () => {
+  const kept = `'REST_API_V2_Endpoint_Newsletter_Categories_Subscriptions'; 'acf/fields/post_object/query/key=field_5f4f109648250';`;
+  expect(scanSecretsForTest(kept).source).toBe(kept);
+  const hidden = [
+    'live_9aF3kQ7ZxT1mB8vR2nY6wE4cU0pLsDgH',
+    'app/fields/token=prod_Zx81kQ_5f4f109648250',
+    ...Array.from({ length: 2000 }, (_, i) => createHashForTest('sha512').update(String(i)).digest('base64url')),
+  ];
+  expect(hidden.filter((value) => scanSecretsForTest(`'${value}'`).fingerprints.length === 0)).toEqual([]);
+});
