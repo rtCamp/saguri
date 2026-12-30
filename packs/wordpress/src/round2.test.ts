@@ -130,6 +130,24 @@ class Main { public function boot() { require_once BASE_PATH . 'cli.php'; } }
   expect(rows.length).toBe(0);
 });
 
+test('a call on a declared type also reaches the classes that override the method', async () => {
+  const db = await build({ 'p.php': `<?php
+class Skin { public function after() {} }
+class Theme_Skin extends Skin { public function after() {} }
+class Other { public function after() {} }
+class Upgrader {
+	private Skin $skin;
+	public function upgrade() { $this->skin->after(); }
+	public function given( Skin $skin ) { $skin->after(); }
+	public function made() { $skin = new Skin(); $skin->after(); }
+}
+` });
+  const callers = db.db.prepare("SELECT a.name FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst WHERE b.qname = ? ORDER BY a.name");
+  expect(callers.all('Theme_Skin::after')).toEqual([{ name: 'given' }, { name: 'upgrade' }]);
+  expect(callers.all('Other::after')).toEqual([]);
+  expect(callers.all('Skin::after')).toEqual([{ name: 'given' }, { name: 'made' }, { name: 'upgrade' }]);
+});
+
 test('Action Scheduler and WP-Cron scheduling show as what fires a hook', async () => {
   const db = await build({ 'p.php': `<?php
 class Sync {

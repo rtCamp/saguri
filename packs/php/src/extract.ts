@@ -524,7 +524,7 @@ function pushBaseRefs(node: Node, ctx: Context): void {
  *
  * `$this` and `static` are bound as `this`: they name the object's runtime
  * class, so a call on them can land in a subclass's override. `self` and
- * `parent` name the class they are written in, and a call on them cannot.
+ * `parent` name one class, and a call on them cannot.
  */
 function bindSelf(ctx: Context, qname: string, node: Node): void {
   const scope = ctx.scope;
@@ -540,8 +540,8 @@ function bindSelf(ctx: Context, qname: string, node: Node): void {
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: 'parent',
-      targetQname: normaliseQualified(parent.text),
-      kind: 'self',
+      targetQname: qualifiedClassName(ctx, parent.text) ?? normaliseQualified(parent.text),
+      kind: 'parent',
     });
   }
 }
