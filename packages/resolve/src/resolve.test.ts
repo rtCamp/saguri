@@ -1416,6 +1416,71 @@ function sheet() {}`,
       'Sheet extends Lib\\One\\Csv', 'code returns Lib\\Two\\Report', 'doc returns Lib\\One\\Report', 'sheet returns Lib\\One\\Csv']);
   });
 
+  test('a type is one of its own namespace, and a property keeps the type its parent class gives it', async () => {
+    const { db } = await build({
+      'a.php': `<?php namespace A; class Config { function ns() {} }`,
+      'b.php': `<?php namespace B; class Config { function ns() {} }`,
+      'global.php': `<?php class Config { function ns() {} } class Error { function code() {} }`,
+      'base.php': `<?php namespace A; class Base { protected $config; private $error;
+  function __construct( Config $config, Error $error ) { $this->config = $config; $this->error = $error; $error->code(); } }`,
+      'child.php': `<?php namespace A; class Child extends Base { function run() { $this->config->ns(); } }`,
+      'made.php': `<?php namespace B; ( new \\A\\Child() )->run(); ( new Config() )->ns();`,
+    });
+    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5 ORDER BY f.path, r.off`).all();
+    expect(calls).toEqual([{ path: 'base.php', qname: 'Error::code' }, { path: 'child.php', qname: 'A\\Config::ns' },
+      { path: 'made.php', qname: 'A\\Child::run' }, { path: 'made.php', qname: 'B\\Config::ns' }]);
+  });
+
+  test('a property of an object whose class is known has the type that class gives it', async () => {
+    const { db } = await build({
+      'cart.php': `<?php class Cart { function add() {} } class Other { function add() {} }`,
+      'shop.php': `<?php class Base { /** @var Cart */ public $cart; } class Shop extends Base {}
+/** @return Shop */ function shop() {}`,
+      'use.php': `<?php class Page { private Shop $shop; function run( Shop $s, $x ) {
+  shop()->cart->add(); $this->shop->cart->add(); $s->cart->add(); $x->cart->add(); } }`,
+    });
+    const calls = db.db.query<{ receiver: string; qname: string }, []>(`SELECT r.receiver, s.qname FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'add' AND r.confidence >= 0.5 ORDER BY r.off`).all();
+    expect(calls).toEqual([{ receiver: 'shop()->cart', qname: 'Cart::add' }, { receiver: '$this->shop->cart', qname: 'Cart::add' },
+      { receiver: '$s->cart', qname: 'Cart::add' }]);
+  });
+
+  test('a call written over several lines is still on the property it names', async () => {
+    const { db } = await build({
+      'route.php': `<?php class Route { private Action $action;
+  function save() { $this
+    ->action
+    ->save(); } }`,
+      'action.php': `<?php class Action { function save() {} }`,
+      'other.php': `<?php class Other { function save() {} }`,
+    });
+    const calls = db.db.query<{ receiver: string; qname: string }, []>(`SELECT r.receiver, s.qname FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5`).all();
+    expect(calls).toEqual([{ receiver: '$this->action', qname: 'Action::save' }]);
+  });
+
+  test('of two parents with the same method, the one the class names first is used', async () => {
+    const parent = (name: string) => `class ${name}:\n    def save(self):\n        pass\n`;
+    const child = (name: string, parents: string) => `from a import A\nfrom b import B\nclass ${name}(${parents}):\n    def run(self):\n        self.save()\n`;
+    const { db } = await build({ 'a.py': parent('A'), 'b.py': parent('B'), 'c.py': child('C', 'A, B'), 'd.py': child('D', 'B, A'),
+      'e.py': 'from d import D\nclass E(D):\n    def run(self):\n        self.save()\n' });
+    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'save' ORDER BY f.path`).all();
+    expect(calls).toEqual([{ path: 'c.py', qname: 'A.save' }, { path: 'd.py', qname: 'B.save' }, { path: 'e.py', qname: 'B.save' }]);
+  });
+
+  test('a call never reaches a constant that shares the name of a method', async () => {
+    const { db } = await build({
+      'formatter.php': `<?php class Base { const close = 1; const open = 2; function open() { return $this; } function close() {} }
+class Formatter extends Base { function run() { $this->open()->close(); } }`,
+      'use.php': `<?php $f = new Formatter(); $f->close(); $b = new Base(); $b->open()->close(); Base::close();`,
+    });
+    const calls = db.db.query<{ kind: string; n: number }, []>(`SELECT s.kind, count(*) AS n FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' GROUP BY s.kind`).all();
+    expect(calls).toEqual([{ kind: 'method', n: 6 }]);
+  });
+
   test('PHP names match in any mix of cases, and JavaScript names do not', async () => {
     const { db } = await build({
       'field.php': `<?php class acf_field { function setUp() {} } function WC() {}`,
