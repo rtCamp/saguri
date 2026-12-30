@@ -499,6 +499,10 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
   if (pattern && module && ctx.scope !== null) {
     bindRequired(pattern, module, ctx.scope, ctx);
   }
+  else if (pattern && pattern.type !== 'identifier' && ctx.scope !== null) {
+    // `const { onSend } = props` names what is on that object; what `useDraft()` returned, nobody here says.
+    bindPattern(pattern, value && ['identifier', 'member_expression'].includes(value.type) ? 'alias' : 'assign', ctx.scope, ctx);
+  }
   else if (stated && ctx.scope !== null) {
     ctx.bindings.push({ scopeLocalId: ctx.scope, localName: name, targetQname: stated, kind: 'assign' });
   }
@@ -632,6 +636,18 @@ function bindRequired(pattern: Node, sourceModule: string, scope: number, ctx: C
   }
 }
 
+/** `{ id, url: path }`: each name hides an outer one, though nothing states its type. */
+function bindPattern(pattern: Node, kind: 'prop' | 'alias' | 'assign', scope: number, ctx: Context): void {
+  if (pattern.type === 'identifier' || pattern.type === 'shorthand_property_identifier_pattern') {
+    // `{ onChange: n }` renames it, so nothing else spelled `n` is meant.
+    const renamed = pattern.parent?.type === 'pair_pattern' && field(pattern.parent, 'key')?.text !== pattern.text;
+    ctx.bindings.push({ scopeLocalId: scope, localName: pattern.text, targetQname: null, kind: renamed ? 'assign' : kind });
+  }
+  // `{ cards = defaultCards() }` names only `cards`: the default is read, not bound.
+  const left = pattern.type.endsWith('assignment_pattern') ? field(pattern, 'left') : null;
+  for (const part of left ? [left] : pattern.namedChildren) bindPattern(part, kind, scope, ctx);
+}
+
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
@@ -644,10 +660,7 @@ function bindParameters(node: Node, ctx: Context): void {
   for (const param of params?.namedChildren ?? [single!]) {
     const pattern = field(param, 'pattern') ?? param.namedChildren.find((c) => c.type === 'identifier') ?? param;
     if (pattern.type !== 'identifier') {
-      // `({ id, url: path }) =>`: each name hides an outer one, though nothing states its type.
-      walk(pattern, (name) => {
-        if (name.type === 'identifier' || name.type === 'shorthand_property_identifier_pattern') ctx.bindings.push({ scopeLocalId: scope, localName: name.text, targetQname: null, kind: 'param' });
-      });
+      bindPattern(pattern, 'prop', scope, ctx);
       continue;
     }
     const typeNode = field(param, 'type');

@@ -1065,6 +1065,31 @@ describe("what the repository says about its own layout", () => {
     expect(calls).toEqual([{ line: 2, qname: 'Store.load' }]);
   });
 
+  test('a call of a parameter never reaches a function that shares its name', async () => {
+    const { db } = await build({
+      'lib.js': `function $(id) {}\nfunction callback() {}\n`,
+      'app.tsx': `function done() {}
+interface Props { onClose: () => void }
+export const Panel = ({ onClose, size }: Props) => { onClose(); size(); };
+export function run(done, callback: () => void) { done(); callback(); [1].map(() => callback()); }
+(function ($) { $('.menu'); })(jQuery);
+export function direct() { done(); }
+export const Menu = () => { const [open, setOpen] = useState(); setOpen(true); };
+export const Other = () => { const setOpen = useSetter(); return setOpen; };
+export function login(deps) { deps.store.save(); }
+export const Dialog = (props: Props) => { const { onClose } = props; onClose(); };
+define(function (Adapter) { new Adapter(); });
+define(function () { function Adapter() {} return Adapter; });`,
+      'app.test.ts': `const deps = {}; deps.store = { save() {} };`,
+      'lib.py': `def finish():\n    pass\n\ndef size():\n    pass\n`,
+      'app.py': `def run(finish):\n    finish()\n`,
+    });
+    const calls = db.db.query<{ line: number; name: string; qname: string | null }, []>(`SELECT r.line, r.name, s.qname FROM refs r
+      LEFT JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role IN ('call','new') AND s.id IS NOT NULL ORDER BY r.line`).all();
+    expect(calls).toEqual([{ line: 3, name: 'onClose', qname: 'Props.onClose' }, { line: 6, name: 'done', qname: 'done' },
+      { line: 10, name: 'onClose', qname: 'Props.onClose' }, { line: 11, name: 'Adapter', qname: 'Adapter' }]);
+  });
+
   test('an alias written only in a Vite config names its folder', async () => {
     const { db } = await build({
       'web/vite.config.js': `export default { resolve: { alias: {
@@ -1510,6 +1535,28 @@ function sheet() {}`,
       { receiver: '$s->cart', qname: 'Cart::add' }]);
   });
 
+  test('a method handed on to another object is not the method it is written in', async () => {
+    const { db } = await build({
+      'cart.php': `<?php class Cart {
+  function add() { $this->store->add(); app()->add(); $this->store->total(); }
+  function total() { ( new self() )->total(); }
+  static function get() { Cart::make()->get(); }
+}`,
+    });
+    const calls = db.db.query<{ line: number; receiver: string }, []>(`SELECT line, receiver FROM refs
+      WHERE role = 'call' AND receiver IS NOT NULL AND confidence >= 0.5 ORDER BY off`).all();
+    expect(calls).toEqual([{ line: 3, receiver: '( new self() )' }, { line: 4, receiver: 'Cart::make()' }]);
+  });
+
+  test('with its own method ruled out, the only other of the name is still a guess', async () => {
+    const { db } = await build({
+      'admin.php': `<?php class Admin { function type() { app()->question->type(); } }`,
+      'report.php': `<?php class Report { function type() {} }`,
+    });
+    const calls = db.db.query<{ name: string }, []>(`SELECT name FROM refs WHERE name = 'type' AND confidence >= 0.5`).all();
+    expect(calls).toEqual([]);
+  });
+
   test('a call written over several lines is still on the property it names', async () => {
     const { db } = await build({
       'route.php': `<?php class Route { private Action $action;
@@ -1791,6 +1838,18 @@ describe('an import names a file, not just a name', () => {
       .get();
     expect(call?.path).toBe('src/backend/base.ts');
     expect(call?.confidence).toBe(0.95);
+  });
+
+  test('the default value of a parameter calls the function it names', async () => {
+    const { db } = await build({
+      'editor.js': `const cards = () => [];
+const noop = () => {};
+function editor({ load = { cards: cards() }, reset: again = cards() } = {}) { load(); again(); }
+function button({ onClick = noop }) { onClick(); noop(); }`,
+    });
+    const calls = db.db.query<{ name: string; qname: string }, []>(`SELECT r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'call' AND r.confidence >= 0.5 ORDER BY r.off`).all();
+    expect(calls).toEqual([{ name: 'cards', qname: 'cards' }, { name: 'cards', qname: 'cards' }, { name: 'noop', qname: 'noop' }]);
   });
 
   test('a renamed or default export names the declaration, not something else spelled that way', async () => {

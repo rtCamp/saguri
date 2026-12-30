@@ -159,6 +159,8 @@ export interface PlatformDeclarations {
   readonly declarations: () => ReadonlyMap<string, string>;
   /** Global variables the platform sets -> the class each one holds. */
   readonly globals?: Readonly<Record<string, string>>;
+  /** Folders whose children are separate packages, such as `plugins`. */
+  readonly packageDirs?: readonly string[];
 }
 
 /** Edge type from a symbol to a platform leaf. */
@@ -233,6 +235,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
     receiverExternal: 0, runtimeReceiver: 0, platform: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
   };
 
+  let relatedChanged = false;
   db.transaction(() => {
     // Before scoping: deciding which files this batch must revisit uses the same
     // interop-group rule the resolution rungs use.
@@ -321,6 +324,11 @@ export function resolve(options: ResolveOptions): ResolveReport {
 
     resolveByName(raw, progress);
 
+    progress('unrelated packages');
+    const related = dropUnrelatedGuesses(raw, options.platforms);
+    relatedChanged = options.files !== undefined && db.getMeta('related_packages') !== related;
+    db.setMeta('related_packages', related);
+
     // Again, now that the name rungs have answered. A local typed by what a
     // call returns needs that call resolved first, and plenty of calls only
     // resolve on a name rung -- sodium_compat's `$carry10 = $s10->shiftRight(21)`
@@ -368,6 +376,11 @@ export function resolve(options: ResolveOptions): ResolveReport {
     db.setMeta('resolved_at', String(Date.now()));
   });
 
+  // Which packages use each other decides guesses in files this batch left alone.
+  if (relatedChanged) {
+    const { files: _files, changes: _changes, ...whole } = options;
+    return resolve(whole);
+  }
   report.seconds = (performance.now() - started) / 1000;
   return report;
 }
@@ -687,6 +700,9 @@ function resolveNamespaceObjects(raw: Raw): void {
      WHERE r.resolved_symbol IS NULL AND r.receiver IS NOT NULL
        AND json_extract(r.meta, '$.external') IS NULL
        AND json_extract(r.meta, '$.runtime') IS NULL
+       -- An object a test sets up is not the one the code under test is given.
+       AND NOT EXISTS (SELECT 1 FROM files t, files f WHERE t.id = s.file_id AND f.id = r.file_id
+                          AND t.provenance = 'test' AND f.provenance <> 'test')
      GROUP BY r.id
     HAVING count(DISTINCT s.id) = 1
   `, 0.91);
@@ -1259,6 +1275,9 @@ function resolveModuleMembers(raw: Raw, locate: SpecifierResolver): void {
   `, 0.95);
 }
 
+/** A binding `p` whose value the code around it does not state: a parameter, or a name taken out of an object. */
+const NO_KNOWN_VALUE = `(p.kind IN ('param','prop') OR p.kind IN ('alias','assign') AND p.target_qname IS NULL)`;
+
 /**
  * A declaration in the reference's own scope chain.
  *
@@ -1287,6 +1306,8 @@ function resolveInScope(raw: Raw): void {
        WHERE json_extract(r.meta, '$.external') IS NULL AND ${NOT_GLOBAL}
          AND NOT (s.klass = 'method' AND r.role = 'call')
          AND ${KIND_FITS}
+         AND NOT EXISTS (SELECT 1 FROM _chain n JOIN bindings p ON p.scope_id = n.scope_id AND p.local_name = r.name AND ${NO_KNOWN_VALUE}
+                          WHERE n.ref_id = c.ref_id AND n.depth < c.depth)
        GROUP BY c.ref_id, c.depth
     ) WHERE n = 1
     GROUP BY ref_id HAVING depth = MIN(depth)
@@ -1775,7 +1796,20 @@ function buildWorklist(raw: Raw): void {
            END AS klass,
            -- PHP's Name::method() says whose method it is.
            CASE WHEN fg.grp = 'php' AND r.receiver NOT GLOB '*[^A-Za-z0-9_\\]*'
-             THEN '\\' || ltrim(r.receiver, '\\') || '::' || r.name END AS member
+             THEN '\\' || ltrim(r.receiver, '\\') || '::' || r.name END AS member,
+           -- $this->cache->get() or app()->get() is another object's get(), so not
+           -- the one of the class it is written in, unless the receiver names it. With
+           -- that one ruled out, the only other of the name is still a guess.
+           CASE WHEN r.receiver GLOB '*[[.(>]*' AND NOT (r.receiver LIKE '%self::%' OR r.receiver LIKE '%static::%'
+                     OR r.receiver LIKE '%new self%' OR r.receiver LIKE '%new static%') THEN (
+             SELECT sc.id FROM _chain c JOIN scopes sc ON sc.id = c.scope_id AND sc.kind = 'class'
+               JOIN symbols k ON k.id = sc.symbol_id
+              WHERE c.ref_id = r.id AND instr(r.receiver, k.name) = 0
+              ORDER BY c.depth LIMIT 1) END AS not_scope,
+           -- callback() calls what the caller passed in, not a function of that name.
+           CASE WHEN r.receiver IS NULL THEN (
+             SELECT p.kind FROM _chain c JOIN bindings p ON p.scope_id = c.scope_id AND p.local_name = r.name AND ${NO_KNOWN_VALUE}
+              WHERE c.ref_id = r.id ORDER BY c.depth LIMIT 1) END AS passed_in
       FROM refs r
       JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _target_files t ON r.file_id = t.file_id
@@ -1787,6 +1821,7 @@ function buildWorklist(raw: Raw): void {
        AND json_extract(r.meta, '$.runtime') IS NULL
        AND ${NOT_GLOBAL}
   `);
+  raw.exec(`DELETE FROM _want WHERE passed_in = 'param' AND klass <> 'type'`);
   raw.exec(`CREATE UNIQUE INDEX _want_ref ON _want(ref_id)`);
   raw.exec(`CREATE INDEX _want_name ON _want(name, klass)`);
   raw.exec(`CREATE INDEX _want_file ON _want(file_id, name)`);
@@ -1852,8 +1887,15 @@ const ARITY_OK = `
  * Proximity is the only evidence such a declaration carries, so it is the only
  * evidence used. The same-file rungs already restrict by file; this restricts
  * the global ones and the candidate list.
+ *
+ * ({ onClose }) => onClose() reaches at most the property its own file declares,
+ * const { save } = useForm() no other save() of that file, and new Adapter() on a
+ * parameter only the Adapter of a file that wires its own modules.
  */
-const IN_REACH = `(s.filelocal = 0 OR s.file_id = w.file_id) AND ${nameable('w.file_id')}`;
+const IN_REACH = `(s.filelocal = 0 OR s.file_id = w.file_id) AND ${nameable('w.file_id')}
+  AND (w.passed_in IS NULL OR (w.passed_in = 'alias' AND s.file_id <> w.file_id)
+    OR (s.file_id = w.file_id AND (w.klass = 'type' OR w.passed_in IN ('prop','alias') AND s.klass = 'member'
+      AND s.id NOT IN (SELECT id FROM symbols WHERE kind = 'variable'))))`;
 
 function resolveByName(raw: Raw, progress: (phase: string) => void): void {
   buildWorklist(raw);
@@ -1895,7 +1937,7 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
         JOIN _sym s ON s.name = w.name AND s.grp = w.grp AND (${pass.where})
        WHERE ${kindSanity}
        GROUP BY w.ref_id
-      HAVING count(DISTINCT s.id) = 1
+      HAVING count(DISTINCT s.id) = 1 AND NOT max(s.scope_id IS w.not_scope)
     `, pass.confidence);
 
     // Same rung, same confidence, for the refs it left ambiguous: the call
@@ -1907,7 +1949,7 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
         JOIN _sym s ON s.name = w.name AND s.grp = w.grp AND (${pass.where})
        WHERE ${kindSanity} AND ${ARITY_OK}
        GROUP BY w.ref_id
-      HAVING count(DISTINCT s.id) = 1
+      HAVING count(DISTINCT s.id) = 1 AND NOT max(s.scope_id IS w.not_scope)
     `, pass.confidence);
 
     // Shrink the worklist, so later passes do not rescan what already resolved.
@@ -1917,6 +1959,65 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
       )
     `);
   }
+}
+
+/**
+ * A method found by name alone, in a plugin this one never mentions.
+ *
+ * `$response->get_error_message()` in one plugin reached the only
+ * `get_error_message` in the repository, which belonged to another plugin. An
+ * add-on does call methods of the plugin it extends, and it names that plugin's
+ * classes or functions somewhere too. Without such a mention the guess is dropped.
+ *
+ * Returns which packages mention which, for noticing that an update changed it.
+ */
+function dropUnrelatedGuesses(raw: Raw, platforms: readonly PlatformDeclarations[] | undefined): string {
+  raw.exec(`DROP TABLE IF EXISTS _package; CREATE TEMP TABLE _package (file_id INTEGER PRIMARY KEY, name TEXT NOT NULL)`);
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _package VALUES (?, ?)`);
+  for (const { packageDirs, language } of platforms ?? []) {
+    if (!packageDirs) continue;
+    const inPackage = new RegExp(`^(?:.*?/)??(?:${packageDirs.join('|')})/[^/]+(?=/)`);
+    for (const file of raw.prepare(`SELECT id, path FROM files WHERE lang = ?`).all(language) as { id: number; path: string }[]) {
+      insert.run(file.id, inPackage.exec(file.path)?.[0] ?? '');
+    }
+  }
+  raw.exec(`DROP TABLE IF EXISTS _related`);
+  raw.exec(`
+    CREATE TEMP TABLE _related AS
+    SELECT DISTINCT a.name AS src, b.name AS dst
+      FROM refs r
+      JOIN _package a ON a.file_id = r.file_id
+      JOIN symbols s  ON s.id = r.resolved_symbol
+      JOIN _package b ON b.file_id = s.file_id AND b.name <> a.name
+     WHERE r.confidence >= 0.5
+       AND (r.receiver IS NULL OR r.receiver NOT GLOB '*[^A-Za-z0-9_\\]*')
+       -- A plugin's copy of a platform function says nothing about its callers.
+       AND r.name NOT IN (SELECT name FROM _platform)
+  `);
+  // `global $shop;` reads what another plugin put there.
+  raw.exec(`DROP TABLE IF EXISTS _shared`);
+  raw.exec(`
+    CREATE TEMP TABLE _shared AS
+    SELECT DISTINCT a.name AS src, b.name AS dst, g.local_name AS variable
+      FROM symbols s, json_each(s.meta, '$.globalWrites') w
+      JOIN _package b ON b.file_id = s.file_id
+      JOIN bindings g ON g.local_name = w.value AND g.kind = 'global'
+      JOIN scopes sc  ON sc.id = g.scope_id
+      JOIN _package a ON a.file_id = sc.file_id AND a.name <> b.name
+     WHERE s.kind = 'file' AND json_type(s.meta, '$.globalWrites') = 'array'
+  `);
+  raw.exec(`
+    UPDATE refs SET resolved_symbol = NULL, confidence = 0 WHERE id IN (
+      SELECT r.id FROM refs r
+        JOIN _target_files t ON t.file_id = r.file_id
+        JOIN _package a ON a.file_id = r.file_id
+        JOIN symbols s  ON s.id = r.resolved_symbol
+        JOIN _package b ON b.file_id = s.file_id AND b.name <> a.name
+       WHERE r.role = 'call' AND r.receiver IS NOT NULL AND r.confidence <= 0.6
+         AND NOT EXISTS (SELECT 1 FROM _related k WHERE k.src = a.name AND k.dst = b.name)
+         AND NOT EXISTS (SELECT 1 FROM _shared k WHERE k.src = a.name AND k.dst = b.name AND k.variable = r.receiver))
+  `);
+  return JSON.stringify(raw.prepare(`SELECT src, dst, NULL AS variable FROM _related UNION SELECT * FROM _shared ORDER BY src, dst, variable`).all());
 }
 
 /**
@@ -3015,7 +3116,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_module_name', '_filegrp', '_filens', '_extmod', '_target_files',
-    '_recv', '_family', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
+    '_recv', '_family', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_package', '_related', '_shared', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names', '_spelling',
     '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref', '_platform_name', '_built', '_init', '_init_cand', '_late_list',
   ];

@@ -72,6 +72,14 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
     const name = parsed.name?.trim();
     if (!name) continue;
 
+    // `"./utils": "./src/utils.ts"`: a file named one by one, often with no entry point at all.
+    if (parsed.exports !== null && typeof parsed.exports === 'object') {
+      for (const key of Object.keys(parsed.exports)) {
+        const file = /^\.\/[^*]+$/.test(key) ? normaliseFile(condition(subpath(parsed.exports, key))) : null;
+        if (file !== null) out.push({ prefix: `${name}${key.slice(1)}`, directory: `${base}${file}` });
+      }
+    }
+
     const entry = entryPoint(parsed);
     if (entry === null) continue;
 
@@ -83,8 +91,8 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
     // A published package points at its build, which the repository does not hold: `build/index.js` is made from `src/index.ts`.
     if (/^(?!src\/)[^/]+\//.test(entry)) out.push({ prefix: name, directory: `${base}${entry.replace(/^[^/]+/, 'src')}` });
 
-    const subpath = subpathDirectory(parsed) ?? directoryOf(entry);
-    out.push({ prefix: `${name}/`, directory: `${base}${subpath}` });
+    const directory = subpathDirectory(parsed) ?? directoryOf(entry);
+    out.push({ prefix: `${name}/`, directory: `${base}${directory}` });
   }
 
   return out;
