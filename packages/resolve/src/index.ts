@@ -310,6 +310,8 @@ export function resolve(options: ResolveOptions): ResolveReport {
     // nothing.
     inferTypes(raw, progress, true);
 
+    resolveReturnedNames(raw);
+
     // After the rungs that use the receiver's type, before the rungs that match
     // on a bare name and would happily ignore it.
     progress('typed receivers that missed');
@@ -1314,6 +1316,43 @@ function resolveInScope(raw: Raw): void {
   `, 0.92);
 }
 
+/**
+ * `const { getUser } = usersStore()`: the `getUser` of the file that declares
+ * `usersStore`, when that file has exactly one.
+ */
+function resolveReturnedNames(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _returned`);
+  raw.exec(`CREATE TEMP TABLE _returned (scope_id INTEGER NOT NULL, local TEXT NOT NULL, file_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope_id, local))`);
+  const made = raw.prepare(`
+    SELECT r.scope_id AS scope, k.file_id AS file, json_extract(r.meta, '$.assigns') AS pattern
+      FROM refs r
+      JOIN _target_files t ON t.file_id = r.file_id
+      JOIN symbols k ON k.id = r.resolved_symbol
+     WHERE r.role = 'call' AND r.confidence >= 0.5 AND r.meta LIKE '%"assigns":"{%'
+  `).all() as { scope: number; file: number; pattern: string }[];
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _returned VALUES (?, ?, ?, ?)`);
+  for (const { scope, file, pattern } of made) {
+    for (const part of pattern.slice(1, -1).split(',')) {
+      const [, name, local] = /^\s*([\w$]+)\s*(?::\s*([\w$]+)\s*)?(?:=|$)/.exec(part) ?? [];
+      if (name) insert.run(scope, local ?? name, file, name);
+    }
+  }
+  applyPass(raw, `
+    SELECT ref_id, sym FROM (
+      SELECT c.ref_id AS ref_id, MIN(s.id) AS sym, c.depth AS depth, count(DISTINCT s.id) AS n
+        FROM _returned t
+        JOIN _chain c ON c.scope_id = t.scope_id
+        JOIN refs r   ON r.id = c.ref_id AND r.name = t.local AND r.role = 'call' AND r.receiver IS NULL AND r.resolved_symbol IS NULL
+        JOIN _sym s   ON s.file_id = t.file_id AND s.name = t.name AND s.klass != 'type'
+                       AND (s.klass != 'member' OR s.id IN (SELECT id FROM symbols WHERE kind = 'variable'))
+       WHERE NOT EXISTS (SELECT 1 FROM _chain n JOIN bindings p ON p.scope_id = n.scope_id AND p.local_name = r.name
+                          WHERE n.ref_id = c.ref_id AND n.depth < c.depth)
+       GROUP BY c.ref_id, c.depth
+    ) WHERE n = 1
+    GROUP BY ref_id HAVING depth = MIN(depth)
+  `, 0.80);
+}
+
 /** `$this->run()`, `self::make()`, and any parameter with a type hint. */
 function resolveTypedReceivers(raw: Raw, revisitWeak = false): void {
   applyPass(raw, `
@@ -1797,6 +1836,7 @@ function buildWorklist(raw: Raw): void {
            -- PHP's Name::method() says whose method it is.
            CASE WHEN fg.grp = 'php' AND r.receiver NOT GLOB '*[^A-Za-z0-9_\\]*'
              THEN '\\' || ltrim(r.receiver, '\\') || '::' || r.name END AS member,
+           r.receiver IS 'this' AND fg.grp <> 'php' AS on_this,
            -- $this->cache->get() or app()->get() is another object's get(), so not
            -- the one of the class it is written in, unless the receiver names it. With
            -- that one ruled out, the only other of the name is still a guess.
@@ -1888,11 +1928,14 @@ const ARITY_OK = `
  * evidence used. The same-file rungs already restrict by file; this restricts
  * the global ones and the candidate list.
  *
+ * JavaScript's this.render() is a method of the object around it. One its class or
+ * a parent has is found by then, so another file's render() is not it.
+ *
  * ({ onClose }) => onClose() reaches at most the property its own file declares,
  * const { save } = useForm() no other save() of that file, and new Adapter() on a
  * parameter only the Adapter of a file that wires its own modules.
  */
-const IN_REACH = `(s.filelocal = 0 OR s.file_id = w.file_id) AND ${nameable('w.file_id')}
+const IN_REACH = `(s.file_id = w.file_id OR s.filelocal = 0 AND w.on_this = 0) AND ${nameable('w.file_id')}
   AND (w.passed_in IS NULL OR (w.passed_in = 'alias' AND s.file_id <> w.file_id)
     OR (s.file_id = w.file_id AND (w.klass = 'type' OR w.passed_in IN ('prop','alias') AND s.klass = 'member'
       AND s.id NOT IN (SELECT id FROM symbols WHERE kind = 'variable'))))`;
@@ -1918,7 +1961,8 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
    * Python alike. `$wp_query->is_robots()` took the same-file rung to the
    * `is_robots` function declared eight lines above it, at 0.70, instead of
    * WP_Query::is_robots. `count($data)` inside SplFixedArray took it to
-   * SplFixedArray::count, turning a builtin into a false edge.
+   * SplFixedArray::count, turning a builtin into a false edge. Nor is the
+   * variable in `const match = text.match(...)` what the call reaches.
    */
   const kindSanity = `
     -- On an unknown object, a method spelled the same way is the better match.
@@ -1926,6 +1970,7 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
     NOT (w.klass = 'method'   AND s.klass = 'function')
     AND NOT (w.klass = 'function' AND s.klass = 'method')
     AND NOT (s.lang = 'php' AND w.klass <> s.klass)
+    AND NOT (w.klass = 'method'   AND s.id IN (SELECT id FROM symbols WHERE kind = 'variable'))
     AND (w.member IS NULL OR lower(substr('\\' || s.qname, -length(w.member))) = lower(w.member))
     AND ${IN_REACH}`;
 
@@ -3116,7 +3161,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_module_name', '_filegrp', '_filens', '_extmod', '_target_files',
-    '_recv', '_family', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_package', '_related', '_shared', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
+    '_recv', '_family', '_returned', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_package', '_related', '_shared', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names', '_spelling',
     '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref', '_platform_name', '_built', '_init', '_init_cand', '_late_list',
   ];

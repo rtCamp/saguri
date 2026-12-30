@@ -286,7 +286,8 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
     if (heritage.type !== 'class_heritage') continue;
     for (const clause of heritage.namedChildren) {
       const role = clause.type === 'implements_clause' ? 'implements' : 'extends';
-      for (const target of clause.namedChildren) {
+      // Plain JavaScript names the parent right here, with no clause around it.
+      for (const target of clause.type.endsWith('_clause') ? clause.namedChildren : [clause]) {
         if (!['identifier', 'type_identifier', 'member_expression'].includes(target.type)) continue;
         const p = positionOf(target);
         ctx.refs.push({
@@ -764,7 +765,7 @@ function instanceofNarrowing(condition: Node | null): { name: string; type: stri
 
 /** The callee of a call expression, whose reference carries its resolution. */
 function innerCallee(call: Node): Node | null {
-  const target = field(call, 'function') ?? field(call, 'constructor');
+  const target = calleeOf(call) ?? field(call, 'constructor');
   if (!target) return null;
   if (target.type === 'member_expression') return field(target, 'property');
   return target.type === 'identifier' ? target : null;
@@ -793,8 +794,14 @@ function annotatedType(node: Node): string | null {
   return NON_NOMINAL_TYPES.has(inner.text) ? null : inner.text;
 }
 
+/** What a call names. The grammar reads `await get<T>(x)` as a call of `await get`, so the `await` is stepped over. */
+function calleeOf(call: Node): Node | null {
+  const target = field(call, 'function');
+  return target?.type === 'await_expression' ? target.namedChildren[0] ?? null : target;
+}
+
 function visitCall(node: Node, ctx: Context): void {
-  const target = field(node, 'function');
+  const target = calleeOf(node);
   if (!target) return;
 
   if (target.type === 'identifier') {
@@ -878,7 +885,8 @@ function push(
   extra: Record<string, unknown> = {},
 ): void {
   const pos = positionOf(node);
-  const call = node.parent?.type === 'member_expression' ? node.parent.parent : node.parent;
+  const callee = node.parent?.type === 'member_expression' ? node.parent : node;
+  const call = callee.parent?.type === 'await_expression' ? callee.parent.parent : callee.parent;
   const args = argumentMeta(call).meta ?? {};
   // The call expression itself is what an assignment's right-hand side is, and
   // `push` is handed the callee -- so the offset compared here is the outer node's.
