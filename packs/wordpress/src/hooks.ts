@@ -248,6 +248,12 @@ export function runHookPass(db: GraphDb): HookPassResult {
       }
       if (classes.length) continue;
     }
+    // `add_action( 'init', [ $logger, 'start' ] )`: the class `$logger` holds.
+    const callback = callbackAt === undefined ? undefined : args[callbackAt];
+    if (callback?.kind === 'array' && /^&?\$(?!this$)\w+$/.test(String(callback.value[0]))) {
+      const classes = classesOf(raw, db.info.root, owner, { kind: 'expr', value: String(callback.value[0]).replace('&', '') });
+      if (classes.length === 1) args[callbackAt!] = { ...callback, value: [classes[0]!, ...callback.value.slice(1)] };
+    }
     // `register_post_type( static::get_slug(), ... )` in a base class names
     // one entity per subclass that returns a literal slug.
     const nameIndex = hook?.nameArg ?? entity?.nameArg;

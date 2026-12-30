@@ -151,6 +151,8 @@ export interface PlatformCatalog {
   readonly markers: readonly string[];
   /** Name -> `function` | `class` | `interface` | `trait`. Loaded on first use. */
   readonly declarations: () => ReadonlyMap<string, string>;
+  /** Global variables the platform sets -> the class each one holds. */
+  readonly globals?: Readonly<Record<string, string>>;
 }
 
 /**
