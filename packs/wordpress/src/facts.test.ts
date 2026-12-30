@@ -69,6 +69,16 @@ function stop() { wp_clear_scheduled_hook( 'acme_sync' ); wp_safe_remote_get( 'h
   ]);
 });
 
+test('a stored name that is partly built in code is a pattern, unless too little of it is written', async () => {
+  expect(await uses(`
+function store( $id ) { update_option( 'acme_report_' . $id, 1 ); }
+function read( $id ) { return get_option( "acme_report_{$id}" ); }
+function note( $id ) { return get_post_meta( $id, "acme_{$id}_note", true ); }
+function unknown( $a, $b ) { return get_option( $a . '_' . $b ); }
+function variable( $key ) { return get_option( $key ); }`))
+    .toEqual(['note reads meta acme_*_note', 'read reads option acme_report_*', 'store writes option acme_report_*']);
+});
+
 test("a plugin's own method counts when it checks a capability or passes the name on to WordPress", async () => {
   expect(await uses(`
 class Acme_Utils {
