@@ -1042,6 +1042,7 @@ function pick($tool) {
 });
 
 describe("what the repository says about its own layout", () => {
+
   test('a tsconfig path alias is first-party, not a dependency', async () => {
     // `@/lib/util` names no directory in the index, so the file-tree test calls
     // it a dependency and takes the reference off the ladder -- losing a real
@@ -1293,6 +1294,109 @@ describe('an index built by an older build', () => {
 });
 
 describe('names the language defines', () => {
+  test('a bare PHP name means the namespace it is written in or the global one', async () => {
+    const { db } = await build({
+      'http.php': `<?php namespace Vendor\\Http; function json_decode() {} class Client {}`,
+      'one/Archive.php': `<?php namespace One; class Archive { public static function open() {} }`,
+      'two/Archive.php': `<?php namespace Two; class Archive { public static function open() {} }`,
+      'one/Page.php': `<?php namespace One; class Page { public static function open() { Archive::open(); } }`,
+      'copy/a.php': `<?php class Copy { public static function log() {} public static function run() { Copy::log(); } }`,
+      'copy/b.php': `<?php class Copy { public static function log() {} public static function run() { Copy::log(); } }`,
+      'plain.php': `<?php function plain() { json_decode(''); new Client(); collect(1); }`,
+      'real.php': `<?php function collect($a) {}`,
+      'one/blocks.php': `<?php namespace One\\Blocks; function register() {}`,
+      'other/blocks.php': `<?php namespace Two\\Blocks; function register() {}`,
+      'one/Boot.php': `<?php namespace One; use Two as T; class Boot { public static function halt() {} public static function instance() { Blocks\\register(); Elsewhere::instance(); boot::halt(); Parts\\Menu::show(); T\\Archive::open(); } }`,
+      'one/Menu.php': `<?php namespace One\\Parts; class Menu { public static function show() {} }`,
+      'two/Menu.php': `<?php namespace Two\\Parts; class Menu { public static function show() {} }`,
+      'stub.php': `<?php function collect() { return func_get_args(); }`,
+    });
+    const calls = db.db.query<{ name: string; qname: string }, []>(`SELECT r.name, s.qname FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.confidence >= 0.5`).all();
+    expect(calls.map((call) => call.qname).sort()).toEqual(['Copy::log', 'Copy::log', 'One\\Archive::open', 'One\\Blocks\\register', 'One\\Boot::halt', 'One\\Parts\\Menu::show', 'Two\\Archive::open']);
+    // Each copy's call stays in its own file.
+    expect(db.db.query(`SELECT count(*) c FROM refs r JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'log' AND s.file_id = r.file_id`).get()).toEqual({ c: 2 });
+  });
+
+  test('a PHP class named in full is that class, in a parent and in a return type', async () => {
+    const { db } = await build({
+      'lib.php': `<?php namespace Lib\\One; class Report {} class Csv {}`,
+      'other.php': `<?php namespace Lib\\Two; class Report {}`,
+      'make.php': `<?php namespace App;
+class Make {
+  /** @return \\Lib\\One\\Report */
+  public function doc() {}
+  public function code(): \\Lib\\Two\\Report {}
+}`,
+      'plain.php': `<?php class Sheet extends Lib\\One\\Csv {}
+/** @return Lib\\One\\Csv */
+function sheet() {}`,
+    });
+    const links = db.db.query<{ src: string; type: string; dst: string }, []>(`SELECT s.name src, e.type, d.qname dst FROM edges e
+      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type IN ('returns', 'extends') AND e.confidence >= 0.5`).all();
+    expect(links.map((l) => `${l.src} ${l.type} ${l.dst}`).sort()).toEqual([
+      'Sheet extends Lib\\One\\Csv', 'code returns Lib\\Two\\Report', 'doc returns Lib\\One\\Report', 'sheet returns Lib\\One\\Csv']);
+  });
+
+  test('PHP names match in any mix of cases, and JavaScript names do not', async () => {
+    const { db } = await build({
+      'field.php': `<?php class acf_field { function setUp() {} } function WC() {}`,
+      'user.php': `<?php class User extends ACF_Field { function run() { $this->setup(); wc(); new Acf_Field(); } }`,
+      'a.js': `function WC2() {}`, 'b.js': `wc2();`,
+    });
+    const refs = db.db.query<{ name: string; qname: string }, []>(`SELECT r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.confidence >= 0.5 AND r.role IN ('extends', 'call', 'new') ORDER BY r.off`).all();
+    expect(refs).toEqual([{ name: 'ACF_Field', qname: 'acf_field' }, { name: 'setup', qname: 'acf_field::setUp' },
+      { name: 'wc', qname: 'WC' }, { name: 'Acf_Field', qname: 'acf_field' }]);
+  });
+
+  test('a PHP function and a class spelled alike but for case are told apart', async () => {
+    const { db } = await build({
+      'scripts.php': `<?php function wp_scripts(): WP_Scripts { return new WP_Scripts(); }`,
+      'class.php': `<?php class WP_Scripts { function add() {} }`,
+      'trim.php': `<?php class Trim { function run() { return trim( 'a' ); } }`,
+      'use.php': `<?php wp_scripts()->add();`,
+    });
+    const refs = db.db.query<{ name: string; kind: string }, []>(`SELECT r.name, s.kind FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.confidence >= 0.5 ORDER BY r.file_id, r.off`).all();
+    expect(refs.map((r) => `${r.name} ${r.kind}`).sort()).toEqual(['WP_Scripts class', 'WP_Scripts class', 'add method', 'wp_scripts function']);
+  });
+
+  test('a class shipped twice returns the copy in its own file', async () => {
+    const copy = `<?php namespace Lib; class Query { public function where(): Query {} }`;
+    const { db } = await build({ 'one/query.php': copy, 'two/query.php': copy });
+    expect(db.db.query(`SELECT count(*) c FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'return-type' AND s.file_id = r.file_id`).get()).toEqual({ c: 2 });
+  });
+
+  test('importing a PHP built-in never reaches another class or language of that name', async () => {
+    const { db } = await build({
+      'format.js': `function sprintf() {}`,
+      'errors.php': `<?php namespace Vendor; class LogicException { public static function make() {} }`,
+      'a.php': `<?php namespace App;
+use LogicException;
+use function sprintf;
+function run() { sprintf('%s', 1); LogicException::make(); throw new LogicException(); }`,
+    });
+    expect(db.db.query(`SELECT count(*) c FROM refs WHERE role IN ('call', 'new') AND confidence > 0`).get()).toEqual({ c: 0 });
+  });
+
+  test('a PHP name written as global is only ever the global declaration', async () => {
+    const { db } = await build({
+      'timer.js': `var count = 1; function reset() {}`,
+      'Vendor/errors.php': `<?php namespace Vendor; class RuntimeException { public static function make() {} } function chr() {}`,
+      'polyfill.php': `<?php function str_contains() {}`,
+      'a.php': `<?php namespace App;
+use Vendor\\RuntimeException;
+function run() { \\count([]); \\reset([]); \\chr(1); \\str_contains(); new \\RuntimeException(); }
+function mine() { new RuntimeException(); }`,
+    });
+    const targets = (from: string) => db.db.query<{ qname: string }, [string]>(`SELECT d.qname FROM edges e
+      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE s.qname = ?`).all(from).map((row) => row.qname);
+    expect(targets('App\\run')).toEqual(['str_contains']);
+    expect(targets('App\\mine')).toEqual(['Vendor\\RuntimeException']);
+  });
+
   test('a builtin is not answered with a candidate list', async () => {
     // The largest single group in the ambiguous tier on WordPress core:
     // `substr($s, 0, 3)` was being answered with sodium_compat's

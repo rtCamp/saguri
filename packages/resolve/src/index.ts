@@ -402,6 +402,11 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: R
         SELECT file_id FROM _target_files UNION SELECT d.file_id FROM deps d JOIN affected a ON d.depends_on=a.id
       ) INSERT OR IGNORE INTO _target_files SELECT id FROM affected`);
     }
+    // PHP code may spell a changed name in another case.
+    raw.exec(`INSERT OR IGNORE INTO _changed_names
+      SELECT 'php', w.name, substr(n.qname, 1, length(n.qname) - length(n.name)) || w.name
+        FROM _changed_names n JOIN (SELECT DISTINCT name FROM refs) w ON lower(w.name) = lower(n.name) AND w.name != n.name
+       WHERE n.lang = 'php'`);
     // Candidate populations affect successful and ambiguous lookups too, not
     // just names previously marked undeclared. Include receivers and binding
     // names so a new type can change member resolution without a direct call.
@@ -589,6 +594,17 @@ function buildLanguageGroups(raw: Raw, interop: ReadonlyMap<string, string> | un
       FROM files f LEFT JOIN _langgroup g ON g.lang = f.lang
   `);
   raw.exec(`CREATE UNIQUE INDEX _filegrp_file ON _filegrp(file_id)`);
+
+  // The namespace each PHP file is written in, as a prefix like `App\`, or empty.
+  // A file with several has no one answer and is left out.
+  raw.exec(`DROP TABLE IF EXISTS _filens`);
+  raw.exec(`CREATE TEMP TABLE _filens (file_id INTEGER PRIMARY KEY, prefix TEXT NOT NULL)`);
+  raw.exec(`
+    INSERT INTO _filens
+    SELECT f.id, COALESCE(MIN(n.name) || '\\', '')
+      FROM files f LEFT JOIN scopes n ON n.file_id = f.id AND n.kind = 'namespace'
+     WHERE f.lang = 'php' GROUP BY f.id HAVING count(n.id) <= 1
+  `);
 }
 
 /**
@@ -621,6 +637,20 @@ function buildSymbolTable(raw: Raw): void {
       LEFT JOIN scopes sc ON sc.id = symbols.scope_id
      WHERE symbols.kind != 'file'
   `);
+  // PHP reads a class, function or method name in any mix of cases, so a
+  // declaration is also listed under each other spelling the code uses.
+  raw.exec(`DROP TABLE IF EXISTS _spelling`);
+  raw.exec(`CREATE TEMP TABLE _spelling (low TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (low, name)) WITHOUT ROWID`);
+  raw.exec(`INSERT INTO _spelling SELECT DISTINCT lower(name), name FROM refs
+             WHERE file_id IN (SELECT id FROM files WHERE lang = 'php')`);
+  raw.exec(`ALTER TABLE _sym ADD COLUMN respelled INTEGER NOT NULL DEFAULT 0`);
+  raw.exec(`
+    INSERT INTO _sym
+    SELECT s.id, s.file_id, w.name, substr(s.qname, 1, length(s.qname) - length(s.name)) || w.name, s.lang, s.meta,
+           s.scope_id, s.grp, s.is_module, s.klass, s.filelocal, 1
+      FROM _sym s JOIN _spelling w ON w.low = lower(s.name) AND w.name != s.name
+     WHERE s.lang = 'php' AND s.klass != 'member'
+  `);
   raw.exec(`CREATE INDEX _sym_name ON _sym(name, klass, grp)`);
   raw.exec(`CREATE INDEX _sym_file ON _sym(file_id, name, klass)`);
   raw.exec(`CREATE INDEX _sym_qname ON _sym(qname)`);
@@ -631,7 +661,7 @@ function buildSymbolTable(raw: Raw): void {
   // this that join scans the whole symbol table once per receiver -- 316s of a
   // 321s resolve on a 200k-line tree, and invisible on a repository the size of
   // WordPress core because the scan is still small there.
-  raw.exec(`CREATE UNIQUE INDEX _sym_id ON _sym(id)`);
+  raw.exec(`CREATE INDEX _sym_id ON _sym(id)`);
   // Deliberately no ANALYZE here. Statistics on these temp tables look like the
   // obvious next step and are a coin flip on repository shape: with this index
   // already in place, `ANALYZE temp` takes a 200k-line synthetic tree from 67s
@@ -986,7 +1016,8 @@ function resolveBindingRound(raw: Raw): void {
      GROUP BY b.rowid
   `);
 
-  // Last resort: a globally unique type of that name.
+  // Last resort: a globally unique type of that name. A `use` states the whole
+  // name, so it has no shorter one to match.
   applyBindingPass(raw, `
     SELECT b.rowid AS rid, MIN(s.id) AS sym
       FROM bindings b
@@ -997,6 +1028,7 @@ function resolveBindingRound(raw: Raw): void {
      WHERE b.target_symbol IS NULL AND b.target_qname IS NOT NULL
        AND b.scope_id IN (SELECT scope_id FROM _sc)
        AND ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED}
+       AND b.kind != 'use'
        AND (s.file_id=bf.id OR (bg.is_module=0 AND s.is_module=0))
      GROUP BY b.rowid HAVING count(DISTINCT s.id) = 1
   `);
@@ -1081,12 +1113,27 @@ function buildReceivers(raw: Raw): void {
   `);
 }
 
+/**
+ * Not a name written as global, like PHP's `\count()` or `\RuntimeException`.
+ * It means that one declaration, so a same-named symbol elsewhere is never it.
+ */
+const NOT_GLOBAL = `COALESCE(instr(json_extract(r.meta, '$.qualified'), '\\'), 1) != 0`;
+
+/**
+ * Whether a bare name in this file can mean the function or class `s`. PHP only
+ * looks in the file's own namespace and the global one, so `json_decode()` is
+ * never `Vendor\Http\json_decode`. Imports have had their turn by now.
+ */
+const nameable = (file: string): string => `(s.klass NOT IN ('function', 'type') OR NOT EXISTS (
+  SELECT 1 FROM _filens n WHERE n.file_id = ${file} AND s.qname NOT IN (s.name, n.prefix || s.name)))`;
+
 function resolveQualified(raw: Raw): void {
   applyPass(raw, `
-    SELECT r.id AS ref_id, MIN(s.id) AS sym
+    SELECT r.id AS ref_id, COALESCE(MIN(CASE WHEN s.file_id = r.file_id THEN s.id END), MIN(s.id)) AS sym
       FROM refs r
       JOIN _target_files t ON r.file_id = t.file_id
-      JOIN _sym s ON s.qname = json_extract(r.meta, '$.qualified')
+      JOIN _filegrp fg ON fg.file_id = r.file_id
+      JOIN _sym s ON s.qname = json_extract(r.meta, '$.qualified') AND s.grp = fg.grp
      WHERE r.resolved_symbol IS NULL AND json_extract(r.meta, '$.qualified') IS NOT NULL
      GROUP BY r.id
   `, 1.0);
@@ -1113,7 +1160,7 @@ function resolveViaBindings(raw: Raw): void {
       FROM _chain c
       JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
       JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.name
-     WHERE b.target_symbol IS NOT NULL
+     WHERE b.target_symbol IS NOT NULL AND ${NOT_GLOBAL}
      GROUP BY c.ref_id
   `, 0.95);
 
@@ -1125,8 +1172,9 @@ function resolveViaBindings(raw: Raw): void {
       FROM _chain c
       JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
       JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.name
-      JOIN _sym s     ON s.qname = b.target_qname
-     WHERE ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED}
+      JOIN _filegrp fg ON fg.file_id = r.file_id
+      JOIN _sym s     ON s.qname = b.target_qname AND s.grp = fg.grp
+     WHERE ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED} AND ${NOT_GLOBAL}
      GROUP BY c.ref_id
   `, 0.95);
 }
@@ -1156,8 +1204,10 @@ function resolveInScope(raw: Raw): void {
         FROM _chain c
         JOIN refs r ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
         JOIN _sym s ON s.scope_id = c.scope_id AND s.name = r.name
-       WHERE json_extract(r.meta, '$.external') IS NULL
+       WHERE json_extract(r.meta, '$.external') IS NULL AND ${NOT_GLOBAL}
          AND NOT (s.klass = 'method' AND r.role = 'call')
+         -- PHP ignores case, so new WP_Scripts() and wp_scripts() are spelled alike.
+         AND NOT (s.lang = 'php' AND s.klass = CASE WHEN r.role = 'call' THEN 'type' ELSE 'function' END AND r.role NOT IN ('read','write'))
        GROUP BY c.ref_id, c.depth
     ) WHERE n = 1
     GROUP BY ref_id HAVING depth = MIN(depth)
@@ -1212,7 +1262,7 @@ function resolveTypeNames(raw: Raw): void {
       FROM refs r
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN _sym s ON s.name = r.name AND s.klass = 'type' AND s.file_id = r.file_id
-     WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
+     WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES} AND ${NOT_GLOBAL} AND ${nameable('r.file_id')}
        AND json_extract(r.meta, '$.external') IS NULL
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
   `, 0.60);
@@ -1223,7 +1273,7 @@ function resolveTypeNames(raw: Raw): void {
       JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN _sym s ON s.name = r.name AND s.klass = 'type' AND s.grp = fg.grp
-     WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES}
+     WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES} AND ${NOT_GLOBAL} AND ${nameable('r.file_id')}
        AND json_extract(r.meta, '$.external') IS NULL
        AND (s.file_id=r.file_id OR (s.is_module=0 AND fg.is_module=0))
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
@@ -1341,8 +1391,8 @@ function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean)
  * (a variable starts with `$`); in JavaScript and Python a local could shadow a
  * class name, and if one does, its binding wins here.
  *
- * The type must be unambiguous -- declared in this file, or unique in the
- * interop group. Two classes of that name and this abstains, because picking one
+ * The type must be unambiguous -- declared in this file, in its PHP namespace,
+ * or unique in the interop group. Otherwise this abstains, because picking one
  * is exactly the guess the ladder below already makes worse.
  */
 function buildStaticCandidates(raw: Raw): void {
@@ -1350,29 +1400,35 @@ function buildStaticCandidates(raw: Raw): void {
   raw.exec(`
     CREATE TEMP TABLE _static_candidates AS
     WITH candidates AS (
-      SELECT r.id ref_id, t.id sym, t.file_id = r.file_id local
+      SELECT r.id ref_id, t.id sym, t.file_id = r.file_id local, t.qname = n.prefix || t.name near
         FROM refs r
         JOIN _target_files tf ON tf.file_id = r.file_id
         JOIN _filegrp fg ON fg.file_id = r.file_id
+        LEFT JOIN _filens n ON n.file_id = r.file_id
         JOIN _sym t ON t.klass = 'type' AND t.grp = fg.grp
                    AND t.name = r.receiver
                    AND (t.file_id=r.file_id OR (t.is_module=0 AND fg.is_module=0))
+                   AND (n.prefix IS NULL OR t.qname IN (t.name, n.prefix || t.name))
        WHERE r.receiver IS NOT NULL
       UNION ALL
-      SELECT r.id ref_id, t.id sym, t.file_id = r.file_id local
+      SELECT r.id ref_id, t.id sym, t.file_id = r.file_id local, t.qname = n.prefix || t.name near
         FROM refs r
         JOIN _target_files tf ON tf.file_id = r.file_id
         JOIN _filegrp fg ON fg.file_id = r.file_id
+        LEFT JOIN _filens n ON n.file_id = r.file_id
         JOIN _sym t ON t.klass = 'type' AND t.grp = fg.grp
                    AND t.qname = ltrim(r.receiver, '\\')
                    AND (t.file_id=r.file_id OR (t.is_module=0 AND fg.is_module=0))
        WHERE r.receiver IS NOT NULL
     )
-    SELECT ref_id,
-      CASE WHEN count(DISTINCT CASE WHEN local THEN sym END) = 1
-           THEN MIN(CASE WHEN local THEN sym END) ELSE MIN(sym) END sym
+    -- Its own file first, then its own namespace, then the only one there is.
+    SELECT ref_id, CASE
+        WHEN count(DISTINCT CASE WHEN local THEN sym END) = 1 THEN MIN(CASE WHEN local THEN sym END)
+        WHEN count(DISTINCT CASE WHEN near THEN sym END) = 1 THEN MIN(CASE WHEN near THEN sym END)
+        ELSE MIN(sym) END sym
       FROM candidates GROUP BY ref_id
     HAVING count(DISTINCT sym) = 1 OR count(DISTINCT CASE WHEN local THEN sym END) = 1
+        OR count(DISTINCT CASE WHEN near THEN sym END) = 1
   `);
   raw.exec('CREATE UNIQUE INDEX _static_candidates_ref ON _static_candidates(ref_id)');
 }
@@ -1504,7 +1560,7 @@ function buildReturnTypes(raw: Raw, weakest: number): void {
     SELECT o.symbol_id AS sym, MIN(t.id) AS type_sym, MIN(t.qname) AS type_qname
       FROM refs r
       JOIN _scope_owner o ON o.scope_id = r.scope_id
-      JOIN _sym t        ON t.id = r.resolved_symbol AND t.klass = 'type'
+      JOIN _sym t        ON t.id = r.resolved_symbol AND t.klass = 'type' AND t.respelled = 0
      WHERE r.role = 'return-type' AND r.confidence >= ${weakest}
      GROUP BY o.symbol_id
     HAVING count(DISTINCT r.resolved_symbol) = 1
@@ -1562,7 +1618,10 @@ function buildWorklist(raw: Raw): void {
              WHEN r.role IN ('new','extends','implements','return-type') THEN 'type'
              WHEN r.receiver IS NOT NULL THEN 'method'
              ELSE 'function'
-           END AS klass
+           END AS klass,
+           -- PHP's Name::method() says whose method it is.
+           CASE WHEN fg.grp = 'php' AND r.receiver NOT GLOB '*[^A-Za-z0-9_\\]*'
+             THEN '\\' || ltrim(r.receiver, '\\') || '::' || r.name END AS member
       FROM refs r
       JOIN _filegrp fg ON fg.file_id = r.file_id
       JOIN _target_files t ON r.file_id = t.file_id
@@ -1572,6 +1631,7 @@ function buildWorklist(raw: Raw): void {
        -- same-named local symbol for it.
        AND json_extract(r.meta, '$.external') IS NULL
        AND json_extract(r.meta, '$.runtime') IS NULL
+       AND ${NOT_GLOBAL}
   `);
   raw.exec(`CREATE UNIQUE INDEX _want_ref ON _want(ref_id)`);
   raw.exec(`CREATE INDEX _want_name ON _want(name, klass)`);
@@ -1639,7 +1699,7 @@ const ARITY_OK = `
  * evidence used. The same-file rungs already restrict by file; this restricts
  * the global ones and the candidate list.
  */
-const IN_REACH = `(s.filelocal = 0 OR s.file_id = w.file_id)`;
+const IN_REACH = `(s.filelocal = 0 OR s.file_id = w.file_id) AND ${nameable('w.file_id')}`;
 
 function resolveByName(raw: Raw, progress: (phase: string) => void): void {
   buildWorklist(raw);
@@ -1665,8 +1725,12 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
    * SplFixedArray::count, turning a builtin into a false edge.
    */
   const kindSanity = `
+    -- On an unknown object, a method spelled the same way is the better match.
+    NOT (s.respelled = 1 AND s.klass = 'method') AND
     NOT (w.klass = 'method'   AND s.klass = 'function')
     AND NOT (w.klass = 'function' AND s.klass = 'method')
+    AND NOT (s.lang = 'php' AND (w.klass = 'type' AND s.klass = 'function' OR w.klass = 'function' AND s.klass = 'type'))
+    AND (w.member IS NULL OR lower(substr('\\' || s.qname, -length(w.member))) = lower(w.member))
     AND ${IN_REACH}`;
 
   for (const pass of passes) {
@@ -2499,7 +2563,7 @@ function buildInitializerEdges(raw: Raw): void {
       ) c
       JOIN symbols k ON k.id = c.ancestor AND k.kind != 'interface'
       JOIN scopes sc ON sc.symbol_id = c.ancestor
-      JOIN _sym m    ON m.scope_id = sc.id AND m.klass IN ('method', 'function')
+      JOIN _sym m    ON m.scope_id = sc.id AND m.klass IN ('method', 'function') AND m.respelled = 0
                     AND json_extract(m.meta, '$.initializer') = 1
   `);
   // The nearest one, but only when every other candidate is above it on its own
@@ -2593,7 +2657,7 @@ function buildOverrideEdges(raw: Raw): void {
       JOIN scopes msc      ON msc.symbol_id = a.child
       JOIN _sym m          ON m.scope_id = msc.id AND m.name = r.name AND m.klass IN ('method', 'function')
       JOIN _scope_owner o  ON o.scope_id = r.scope_id
-      LEFT JOIN _sym bound ON bound.id = r.resolved_symbol
+      LEFT JOIN symbols bound ON bound.id = r.resolved_symbol
       LEFT JOIN scopes bsc ON bsc.id = bound.scope_id
      WHERE r.role = 'call'
        AND o.symbol_id != m.id
@@ -2769,9 +2833,9 @@ function confidenceHistogram(raw: Raw): Record<string, number> {
 function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
-    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_extmod', '_target_files',
+    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_filens', '_extmod', '_target_files',
     '_recv', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
-    '_changed_names',
+    '_changed_names', '_spelling',
     '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref', '_platform_name', '_built', '_init', '_init_cand', '_late_list',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
