@@ -127,6 +127,15 @@ function routePart(arg: Literal | undefined, local?: (variable: string) => strin
   return text ? { text, pattern: true, confidence: 1 } : null;
 }
 
+/** Stored data, whose names often end with an ID. */
+const STORED = ['option', 'theme_mod', 'transient', 'meta'];
+
+/** `'acme_report_' . $id` as `acme_report_*`. Null for a full name, or when too little is written to tell names apart. */
+function partialName(arg: Literal | undefined): string | null {
+  const part = routePart(arg);
+  return part?.pattern && /[a-z0-9]{3}/i.test(part.text) ? part.text : null;
+}
+
 /**
  * The option sets of a route: one array of options, or a list of them (one
  * per method), as `register_rest_route` accepts both.
@@ -367,9 +376,10 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     const rule = RULES[call.name];
     if (rule && (call.receiver === null || METHODS.includes(call.name) || passesName(call, rule[1], facts))) {
       const [kind,index,edge] = rule;
-      const name = index === -1 ? 'serialize_block' : literal(call.args[index]);
+      const partial = STORED.includes(kind) ? partialName(call.args[index]) : null;
+      const name = index === -1 ? 'serialize_block' : literal(call.args[index]) ?? partial;
       if (name) {
-        const node = facts.entity(kind,name,edge === 'registers' ? call.owner : null,site); facts.edge(call.owner,node,edge,1,site);
+        const node = facts.entity(kind,name,edge === 'registers' ? call.owner : null,site); facts.edge(call.owner,node,edge,partial ? 0.7 : 1,site);
         if (kind === 'script' || kind === 'style') {
           const deps = call.args[2];
           for (const dep of deps?.kind === 'array' && Array.isArray(deps.value) ? deps.value : []) {
