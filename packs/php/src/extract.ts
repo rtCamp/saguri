@@ -62,6 +62,8 @@ class Context {
    * call carries the name it assigns and the resolver joins the two up.
    */
   assignTo: { off: number; name: string } | null = null;
+  /** `$this->config = $config`, a typed parameter: the property's type when nothing else states one. */
+  readonly parameterFields: ExtractedBinding[] = [];
   /**
    * Properties each class assigns through `$this->name = ...`, by class. A
    * property's declared default is only its value while nothing reassigns it,
@@ -143,10 +145,9 @@ function qualify(namespace: string, name: string): string {
   return namespace ? `${namespace}\\${name}` : name;
 }
 
-/** Strips PHP's sigil so a receiver reads as an identifier. */
+/** A receiver on one line: `$this`, `->mailer` and `->send()` may each have their own. */
 function receiverText(node: Node | null): string | null {
-  if (!node) return null;
-  return node.text;
+  return node ? node.text.replace(/\s*(\??->|::)\s*/g, '$1') : null;
 }
 
 const elementKey = (text: string) => text.replace(/\[[^\]]*\]/g, '[]');
@@ -189,6 +190,8 @@ export function extractPhp(input: ExtractInput): ExtractResult {
 
   visitChildren(input.root, ctx, input);
   ctx.closeScope();
+  const stated = new Set(ctx.bindings.map((b) => `${b.scopeLocalId} ${b.localName}`));
+  ctx.bindings.push(...ctx.parameterFields.filter((b) => !stated.has(`${b.scopeLocalId} ${b.localName}`)));
   for (const symbol of ctx.symbols) {
     const written = ctx.propertyWrites.get(symbol.qname);
     if (written && symbol.kind !== 'property') symbol.meta = { ...symbol.meta, assigns: [...written].sort() };
@@ -566,7 +569,9 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   // (WP-CLI subcommands, for one) must be able to tell them apart.
   const isProtected = isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'protected');
   const isStatic = isMethod && node.namedChildren.some((c) => c.type === 'static_modifier');
-  const facts = { ...(constructor ? { initializer: true } : {}), ...(isPrivate ? { visibility: 'private' } : isProtected ? { visibility: 'protected' } : {}), ...(isStatic ? { static: true } : {}) };
+  const doc = docOf(node, input).doc;
+  const returnsSelf = isMethod && /^\??(self|static|\$this)$/i.test(returnType?.text ?? /@return\s+([^\s*]+)/.exec(doc ?? '')?.[1] ?? '');
+  const facts = { ...(returnsSelf ? { returnsSelf } : {}), ...(constructor ? { initializer: true } : {}), ...(isPrivate ? { visibility: 'private' } : isProtected ? { visibility: 'protected' } : {}), ...(isStatic ? { static: true } : {}) };
   const arity = arityOf(node).meta;
   ctx.addSymbol({
     scopeLocalId: outer,
@@ -578,13 +583,12 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
     ...docOf(node, input),
     ...signatureOf(node, input, name),
     ...inlineOf(node, input),
-    ...(arity || constructor || isPrivate || isProtected || isStatic ? { meta: { ...(arity ?? {}), ...facts } } : {}),
+    ...(arity || Object.keys(facts).length ? { meta: { ...(arity ?? {}), ...facts } } : {}),
   });
   const callable = ctx.callable;
   ctx.callable = ctx.symbols.at(-1) as { meta?: Record<string, unknown> };
 
   // Declared return type, inside the function scope so it attributes here.
-  const doc = docOf(node, input).doc;
   if (returnType) pushReturnTypeRef(ctx, returnType);
   else pushDocReturnTypeRef(ctx, doc, node);
   bindParameters(node, ctx, doc);
@@ -860,7 +864,15 @@ function bindAssignment(node: Node, ctx: Context): void {
   // what types `$GLOBALS['plug']->boot()` in the same scope, as before. Only a
   // plain `$x = new Foo()` binds a type the resolver reads for the global.
   recordGlobalWrite(left, ctx, type !== null && left.type === 'variable_name');
-  if (!type) return;
+  if (!type) {
+    if (right.type === 'variable_name' && ctx.containerScope !== null && /^\$this->\w+$/.test(left.text)) {
+      const parameter = ctx.bindings.findLast((b) => b.scopeLocalId === ctx.scope && b.kind === 'param' && b.localName === right.text);
+      if (parameter?.targetQname) {
+        ctx.parameterFields.push({ scopeLocalId: ctx.containerScope, localName: left.text, targetQname: parameter.targetQname, kind: 'field' });
+      }
+    }
+    return;
+  }
 
   if (left.text.includes('[') && ctx.scope !== null) {
     const element = receiverText(left);
@@ -1328,9 +1340,14 @@ function visitMethodCall(node: Node, ctx: Context): void {
   // what it returns is the only thing that says what this one is called on.
   // Recorded as the offset of the inner call's own reference, which the resolver
   // can join to once that reference has an answer.
-  const inner = receiverNode && CALL_EXPRESSIONS.includes(receiverNode.type)
-    ? field(receiverNode, 'name') ?? field(receiverNode, 'function')
-    : null;
+  // `( new Job() )->run()` is the same with a class in place of the call.
+  const made = receiverNode?.type === 'parenthesized_expression' ? receiverNode.namedChildren[0] : receiverNode;
+  const inner = made && CALL_EXPRESSIONS.includes(made.type)
+    ? field(made, 'name') ?? field(made, 'function')
+    : made?.type === 'object_creation_expression' ? made.namedChildren[0] ?? null : null;
+  // `shop()->cart->add()`: the property of what the inner call returns.
+  const holder = receiverNode?.type === 'member_access_expression' ? field(receiverNode, 'object') : null;
+  const holderCall = holder && CALL_EXPRESSIONS.includes(holder.type) ? field(holder, 'name') ?? field(holder, 'function') : null;
 
   const listed = node.type === 'scoped_call_expression' && receiverNode?.type === 'variable_name'
     ? ctx.loopClasses.get(receiverNode.text)
@@ -1379,6 +1396,7 @@ function visitMethodCall(node: Node, ctx: Context): void {
     off: pos.offStart,
     ...callMeta(node, ctx, {
       ...(inner ? { receiverRefOff: positionOf(inner).offStart } : {}),
+      ...(holderCall ? { holderRefOff: positionOf(holderCall).offStart } : {}),
       // `static::m()` looks `m` up on the runtime class even where the class it
       // is written in declares a private `m`; `$this->m()` would not.
       ...(node.type === 'scoped_call_expression' && writtenReceiver === 'static' ? { lateBound: true } : {}),

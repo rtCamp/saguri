@@ -811,7 +811,8 @@ function resolveImportedFiles(raw: Raw, locate: SpecifierResolver): void {
          FROM bindings b
          JOIN scopes sc ON sc.id = b.scope_id
          JOIN files f   ON f.id = sc.file_id
-        WHERE b.kind IN ('import','use') AND b.source_module IS NOT NULL AND b.target_symbol IS NULL`,
+        -- A PHP use names a namespace, which is no file even where a folder of that name holds an index.php.
+        WHERE b.kind = 'import' AND b.source_module IS NOT NULL AND b.target_symbol IS NULL`,
     )
     .all() as { rid: number; module: string; path: string }[];
 
@@ -985,6 +986,20 @@ function resolveBindingRound(raw: Raw): void {
     GROUP BY b.rowid
   `);
 
+  // PHP reads a type nothing imported as one of the file's own namespace.
+  applyBindingPass(raw, `
+    SELECT b.rowid AS rid, COALESCE(MIN(CASE WHEN s.file_id = bsc.file_id THEN s.id END), MIN(s.id)) AS sym
+      FROM bindings b
+      JOIN scopes bsc ON bsc.id = b.scope_id
+      JOIN _filens n  ON n.file_id = bsc.file_id AND n.prefix != ''
+      JOIN _sym s     ON s.qname = n.prefix || b.target_qname AND s.klass = 'type' AND s.lang = 'php'
+     WHERE b.target_symbol IS NULL AND b.kind NOT IN ('import', 'use')
+       AND b.scope_id IN (SELECT scope_id FROM _sc)
+       AND NOT EXISTS (SELECT 1 FROM _sc c JOIN bindings u ON u.scope_id = c.anc AND u.local_name = b.target_qname
+                        WHERE c.scope_id = b.scope_id AND u.kind = 'use')
+     GROUP BY b.rowid
+  `);
+
   raw.exec(`
     UPDATE bindings SET target_symbol = (
       SELECT s.id FROM symbols s
@@ -1136,13 +1151,18 @@ const NOT_GLOBAL = `COALESCE(instr(json_extract(r.meta, '$.qualified'), '\\'), 1
 const nameable = (file: string): string => `(s.klass NOT IN ('function', 'type') OR NOT EXISTS (
   SELECT 1 FROM _filens n WHERE n.file_id = ${file} AND s.qname NOT IN (s.name, n.prefix || s.name)))`;
 
+/** PHP ignores case, so `new WP_Scripts()` and `wp_scripts()` are spelled alike: one is a class, the other a function.
+ * A class can also give a constant and a method one name, and a call only ever reaches the method. */
+const KIND_FITS = `(s.lang <> 'php' OR r.role IN ('read','write') OR s.klass = 'member' AND r.role <> 'call'
+  OR s.klass = CASE WHEN r.role <> 'call' THEN 'type' WHEN r.receiver IS NULL THEN 'function' ELSE 'method' END)`;
+
 function resolveQualified(raw: Raw): void {
   applyPass(raw, `
     SELECT r.id AS ref_id, COALESCE(MIN(CASE WHEN s.file_id = r.file_id THEN s.id END), MIN(s.id)) AS sym
       FROM refs r
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN _filegrp fg ON fg.file_id = r.file_id
-      JOIN _sym s ON s.qname = json_extract(r.meta, '$.qualified') AND s.grp = fg.grp
+      JOIN _sym s ON s.qname = json_extract(r.meta, '$.qualified') AND s.grp = fg.grp AND ${KIND_FITS}
      WHERE r.resolved_symbol IS NULL AND json_extract(r.meta, '$.qualified') IS NOT NULL
      GROUP BY r.id
   `, 1.0);
@@ -1256,8 +1276,7 @@ function resolveInScope(raw: Raw): void {
         JOIN _sym s ON s.scope_id = c.scope_id AND s.name = r.name
        WHERE json_extract(r.meta, '$.external') IS NULL AND ${NOT_GLOBAL}
          AND NOT (s.klass = 'method' AND r.role = 'call')
-         -- PHP ignores case, so new WP_Scripts() and wp_scripts() are spelled alike.
-         AND NOT (s.lang = 'php' AND s.klass = CASE WHEN r.role = 'call' THEN 'type' ELSE 'function' END AND r.role NOT IN ('read','write'))
+         AND ${KIND_FITS}
        GROUP BY c.ref_id, c.depth
     ) WHERE n = 1
     GROUP BY ref_id HAVING depth = MIN(depth)
@@ -1273,7 +1292,7 @@ function resolveTypedReceivers(raw: Raw, revisitWeak = false): void {
                      AND (r.resolved_symbol IS NULL${revisitWeak ? ` OR r.confidence < 0.90` : ``})
       CROSS JOIN _sym bt    ON bt.id = v.target_symbol
       CROSS JOIN scopes csc ON csc.symbol_id = bt.id
-      CROSS JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
+      CROSS JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
   `, 0.90);
 }
@@ -1337,12 +1356,13 @@ function resolveTypeNames(raw: Raw): void {
  * earlier run left in files it does not revisit.
  * `rank` orders where an inherited member is looked up: nearest first, a trait
  * before the parent class, and an interface, which holds no code, after both.
+ * Parents equally near are looked up in the order the class names them.
  */
 function buildAncestors(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _parent`);
   raw.exec(`
     CREATE TEMP TABLE _parent AS
-    SELECT owner.id AS child, p.id AS ancestor
+    SELECT owner.id AS child, p.id AS ancestor, ROW_NUMBER() OVER (PARTITION BY owner.id ORDER BY MIN(r.off)) / 100.0 AS place
       FROM refs r
       JOIN scopes sc  ON sc.id = r.scope_id
       JOIN _sym owner ON owner.id = sc.symbol_id
@@ -1355,18 +1375,72 @@ function buildAncestors(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _ancestors`);
   raw.exec(`
     CREATE TEMP TABLE _ancestors AS
-    WITH RECURSIVE up(child, ancestor, depth) AS (
-      SELECT child, ancestor, 1 FROM _parent
+    WITH RECURSIVE up(child, ancestor, depth, place) AS (
+      SELECT child, ancestor, 1, place FROM _parent
       UNION
-      SELECT u.child, p.ancestor, u.depth + 1
+      SELECT u.child, p.ancestor, u.depth + 1, u.place + p.place / pow(100, u.depth)
         FROM up u JOIN _parent p ON p.child = u.ancestor
        WHERE u.depth < ${MAX_CHAIN_DEPTH}
     )
     SELECT child, ancestor, MIN(depth) AS depth,
-           MIN(depth) * 2 + CASE k.kind WHEN 'trait' THEN 0 WHEN 'interface' THEN ${MAX_CHAIN_DEPTH * 4} ELSE 1 END AS rank
+           MIN(depth * 2 + place) + CASE k.kind WHEN 'trait' THEN 0 WHEN 'interface' THEN ${MAX_CHAIN_DEPTH * 4} ELSE 1 END AS rank
       FROM up JOIN symbols k ON k.id = ancestor GROUP BY child, ancestor
   `);
   raw.exec(`CREATE INDEX _anc_child ON _ancestors(child, depth)`);
+}
+
+/** `$this->log->write()` where a parent class states what `$this->log` holds. */
+function typeInheritedProperties(raw: Raw): number {
+  return Number(raw.prepare(`
+    INSERT OR IGNORE INTO _recv (ref_id, target_symbol, target_qname, kind, name)
+    SELECT r.id, b.target_symbol, b.target_qname, b.kind, b.local_name
+      FROM refs r
+      JOIN _target_files t ON t.file_id = r.file_id
+      JOIN _chain c        ON c.ref_id = r.id
+      JOIN scopes sc       ON sc.id = c.scope_id AND sc.kind = 'class'
+      CROSS JOIN _ancestors a    ON a.child = sc.symbol_id
+      CROSS JOIN scopes asc      ON asc.symbol_id = a.ancestor
+      CROSS JOIN bindings b      ON b.scope_id = asc.id AND b.local_name = r.receiver
+     WHERE (r.receiver LIKE '$this->%' OR r.receiver LIKE 'this.%' OR r.receiver LIKE 'self.%')
+     ORDER BY c.depth, a.rank
+  `).run().changes);
+}
+
+/**
+ * `$this->model->term->save()` and `shop()->cart->add()`: the class of the
+ * object holding the property, or a parent of it, states what the property is.
+ */
+function typeNestedProperties(raw: Raw): number {
+  return Number(raw.prepare(`
+    INSERT OR IGNORE INTO _recv (ref_id, target_symbol, target_qname, kind, name)
+    WITH nested AS MATERIALIZED (
+      SELECT r.id AS ref_id, r.file_id, json_extract(r.meta, '$.holderRefOff') AS holder_off,
+             substr(r.receiver, 1, length(p.path) - 2) AS holder, '$this->' || substr(r.receiver, length(p.path) + 1) AS prop
+        FROM refs r
+        JOIN _target_files t ON t.file_id = r.file_id
+        JOIN (SELECT id, rtrim(receiver, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_') AS path
+                FROM refs WHERE receiver LIKE '%->%') p ON p.id = r.id
+       WHERE r.role = 'call' AND r.resolved_symbol IS NULL AND p.path LIKE '%->' AND p.path != '$this->'
+         AND r.id NOT IN (SELECT ref_id FROM _recv)
+    ), held AS (
+      SELECT n.ref_id, n.prop, (
+               SELECT b.target_symbol FROM _chain c JOIN _bind b ON b.scope_id = c.scope_id AND b.local_name = n.holder
+                WHERE c.ref_id = n.ref_id ORDER BY c.depth, b.target_symbol IS NULL, b.inferred LIMIT 1) AS type_sym
+        FROM nested n WHERE n.holder_off IS NULL
+      UNION ALL
+      SELECT n.ref_id, n.prop, rt.type_sym
+        FROM nested n
+        CROSS JOIN refs i ON i.file_id = n.file_id AND i.off = n.holder_off
+        JOIN _rettype rt  ON rt.sym = i.resolved_symbol
+    )
+    SELECT h.ref_id, b.target_symbol, b.target_qname, b.kind, b.local_name
+      FROM held h
+      JOIN (SELECT child, ancestor, rank FROM _ancestors UNION ALL SELECT id, id, 0 FROM symbols WHERE kind = 'class') a ON a.child = h.type_sym
+      JOIN scopes asc ON asc.symbol_id = a.ancestor
+      JOIN bindings b ON b.scope_id = asc.id AND b.local_name = h.prop
+     WHERE h.type_sym IS NOT NULL
+     ORDER BY a.rank
+  `).run().changes);
 }
 
 /** `abstract function get();` only asks for a `get`, so one with code comes first. */
@@ -1380,9 +1454,9 @@ function resolveInherited(raw: Raw, revisitWeak = false): void {
       JOIN refs r       ON r.id = v.ref_id
                        AND (r.resolved_symbol IS NULL${revisitWeak ? ` OR r.confidence < 0.88` : ``})
       JOIN _sym bt      ON bt.id = v.target_symbol
-      JOIN _ancestors a ON a.child = bt.id
-      JOIN scopes asc   ON asc.symbol_id = a.ancestor
-      JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name
+      CROSS JOIN _ancestors a ON a.child = bt.id
+      CROSS JOIN scopes asc   ON asc.symbol_id = a.ancestor
+      CROSS JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
   `, 0.88);
 }
@@ -1416,6 +1490,7 @@ function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean)
       progress('ancestors');
       buildAncestors(raw);
     }
+    if (typeInheritedProperties(raw) + typeNestedProperties(raw) > 0) resolveTypedReceivers(raw, !first);
 
     progress('inherited members');
     resolveInherited(raw, !first);
@@ -1512,7 +1587,7 @@ function resolveStaticReceivers(raw: Raw): void {
       FROM _recvtype v
       JOIN refs r     ON r.id = v.ref_id AND r.resolved_symbol IS NULL
       JOIN scopes csc ON csc.symbol_id = v.sym
-      JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name
+      JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
   `, 0.87);
 
@@ -1522,7 +1597,7 @@ function resolveStaticReceivers(raw: Raw): void {
       JOIN refs r       ON r.id = v.ref_id AND r.resolved_symbol IS NULL
       JOIN _ancestors a ON a.child = v.sym
       JOIN scopes asc   ON asc.symbol_id = a.ancestor
-      JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name
+      JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
   `, 0.86);
 }
@@ -1553,32 +1628,41 @@ function buildCallShapes(raw: Raw): void {
 }
 
 function resolveChainedReceivers(raw: Raw): void {
-  applyPass(raw, `
-    SELECT o.id AS ref_id, MIN(s.id) AS sym
-      FROM _call_shape c
-      CROSS JOIN refs o ON o.id=c.ref_id
-      CROSS JOIN refs i ON i.file_id=o.file_id AND i.off=c.receiver_off
-      JOIN _rettype rt ON rt.sym = i.resolved_symbol
-      JOIN scopes csc  ON csc.symbol_id = rt.type_sym
-      JOIN _sym s      ON s.scope_id = csc.id AND s.name = o.name
-     WHERE o.resolved_symbol IS NULL
-       AND c.receiver_off IS NOT NULL
-     GROUP BY o.id
-  `, 0.89);
+  // A construction hands on the class itself, a call what it returns.
+  const HANDED_ON = `CASE WHEN k.kind = 'class' THEN k.id ELSE rt.type_sym END`;
 
-  applyPass(raw, `
-    SELECT o.id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
-      FROM _call_shape c
-      CROSS JOIN refs o ON o.id=c.ref_id
-      CROSS JOIN refs i ON i.file_id=o.file_id AND i.off=c.receiver_off
-      JOIN _rettype rt  ON rt.sym = i.resolved_symbol
-      JOIN _ancestors a ON a.child = rt.type_sym
-      JOIN scopes asc   ON asc.symbol_id = a.ancestor
-      JOIN _sym s       ON s.scope_id = asc.id AND s.name = o.name
-     WHERE o.resolved_symbol IS NULL
-       AND c.receiver_off IS NOT NULL
-     GROUP BY o.id
-  `, 0.89);
+  // `$this->a()->b()->c()` settles one call per pass.
+  const settled = () => count(raw, `SELECT count(*) c FROM _call_shape c JOIN refs r ON r.id = c.ref_id WHERE r.resolved_symbol IS NOT NULL`);
+  for (let hop = 0, before = -1, now = settled(); hop < MAX_CHAIN_DEPTH && now !== before; hop++, before = now, now = settled()) {
+    applyPass(raw, `
+      SELECT o.id AS ref_id, MIN(s.id) AS sym
+        FROM _call_shape c
+        CROSS JOIN refs o ON o.id=c.ref_id
+        CROSS JOIN refs i ON i.file_id=o.file_id AND i.off=c.receiver_off
+        JOIN symbols k   ON k.id = i.resolved_symbol AND i.confidence >= 0.45
+        LEFT JOIN _rettype rt ON rt.sym = k.id
+        CROSS JOIN scopes csc  ON csc.symbol_id = ${HANDED_ON}
+        CROSS JOIN _sym s      ON s.scope_id = csc.id AND s.name = o.name AND (s.lang <> 'php' OR s.klass = 'method')
+       WHERE o.resolved_symbol IS NULL
+         AND c.receiver_off IS NOT NULL
+       GROUP BY o.id
+    `, 0.89);
+
+    applyPass(raw, `
+      SELECT o.id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
+        FROM _call_shape c
+        CROSS JOIN refs o ON o.id=c.ref_id
+        CROSS JOIN refs i ON i.file_id=o.file_id AND i.off=c.receiver_off
+        JOIN symbols k    ON k.id = i.resolved_symbol AND i.confidence >= 0.45
+        LEFT JOIN _rettype rt ON rt.sym = k.id
+        CROSS JOIN _ancestors a ON a.child = ${HANDED_ON}
+        CROSS JOIN scopes asc   ON asc.symbol_id = a.ancestor
+        CROSS JOIN _sym s       ON s.scope_id = asc.id AND s.name = o.name AND (s.lang <> 'php' OR s.klass = 'method')
+       WHERE o.resolved_symbol IS NULL
+         AND c.receiver_off IS NOT NULL
+       GROUP BY o.id
+    `, 0.89);
+  }
 }
 
 /**
@@ -1621,6 +1705,9 @@ function buildReturnTypes(raw: Raw, weakest: number): void {
      WHERE r.role = 'return-type' AND r.confidence >= ${weakest}
      GROUP BY o.symbol_id
     HAVING count(DISTINCT r.resolved_symbol) = 1
+    UNION ALL
+    SELECT m.id, k.id, k.qname FROM symbols m JOIN scopes sc ON sc.id = m.scope_id JOIN symbols k ON k.id = sc.symbol_id
+     WHERE json_extract(m.meta, '$.returnsSelf') = 1
   `);
   raw.exec(`CREATE UNIQUE INDEX _rettype_sym ON _rettype(sym)`);
 }
@@ -1786,7 +1873,7 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
     NOT (s.respelled = 1 AND s.klass = 'method') AND
     NOT (w.klass = 'method'   AND s.klass = 'function')
     AND NOT (w.klass = 'function' AND s.klass = 'method')
-    AND NOT (s.lang = 'php' AND (w.klass = 'type' AND s.klass = 'function' OR w.klass = 'function' AND s.klass = 'type'))
+    AND NOT (s.lang = 'php' AND w.klass <> s.klass)
     AND (w.member IS NULL OR lower(substr('\\' || s.qname, -length(w.member))) = lower(w.member))
     AND ${IN_REACH}`;
 
