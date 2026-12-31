@@ -1075,6 +1075,12 @@ function resolveQualified(raw: Raw): void {
      WHERE r.resolved_symbol IS NULL AND json_extract(r.meta, '$.qualified') IS NOT NULL
      GROUP BY r.id
   `, 1.0);
+  // PHP's `Foo::class` spells out the whole name: a class called Foo elsewhere is never it.
+  raw.exec(`
+    UPDATE refs SET meta = json_set(meta, '$.external', json_extract(meta, '$.qualified'))
+     WHERE role = 'read' AND receiver IS NULL AND resolved_symbol IS NULL
+       AND file_id IN (SELECT file_id FROM _target_files) AND json_extract(meta, '$.qualified') IS NOT NULL
+  `);
 }
 
 /**

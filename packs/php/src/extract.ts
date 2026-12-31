@@ -256,10 +256,17 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
     case 'array_creation_expression':
       // A callable stored for later (`'item' => array( $this, 'process_post' )`).
       // One inside a call's arguments, at any depth (`register_rest_route( ..., [
-      // 'callback' => [ $this, 'm' ] ] )`), is handed to that call: a
-      // registration, which the callee or a framework pass reads, not a call.
-      if (!insideArguments(node)) callableArrayRef(node, ctx);
+      // 'callback' => [ $this, 'm' ] ] )`), is handed to that call: the method
+      // is named here, not called.
+      callableArrayRef(node, ctx, insideArguments(node) ? 'read' : 'call');
       break;
+    case 'class_constant_access_expression': {
+      // `Foo::class` names a class without constructing it.
+      const named = classReference(node, ctx);
+      const pos = positionOf(node);
+      if (named) ctx.addRef({ scopeLocalId: ctx.scope, name: named.split('\\').pop()!, receiver: null, role: 'read', line: pos.lineStart, col: pos.colStart, off: pos.offStart, qualified: named });
+      break;
+    }
     case 'return_statement': {
       const value = node.namedChildren[0];
       const classes = value?.type === 'array_creation_expression' ? onlyClassNames(value) : [];
@@ -1530,7 +1537,7 @@ function insideArguments(node: Node): boolean {
  * written as a value: a callable the enclosing code calls later, recorded as a
  * call of that method so the method that holds it reaches it.
  */
-function callableArrayRef(node: Node, ctx: Context): void {
+function callableArrayRef(node: Node, ctx: Context, role: 'call' | 'read'): void {
   if (ctx.scope === null) return;
   const elements = node.namedChildren.filter((child) => child.type === 'array_element_initializer');
   if (elements.length !== 2 || elements.some((element) => element.namedChildren.length !== 1)) return;
@@ -1544,7 +1551,7 @@ function callableArrayRef(node: Node, ctx: Context): void {
   else if (first.type === 'class_constant_access_expression' && /::class$/i.test(written)) receiver = written.slice(0, -7);
   if (!receiver) return;
   const pos = positionOf(second);
-  ctx.addRef({ scopeLocalId: ctx.scope, name: method, receiver, role: 'call', line: pos.lineStart, col: pos.colStart, off: pos.offStart, meta: { callable: true } });
+  ctx.addRef({ scopeLocalId: ctx.scope, name: method, receiver, role, line: pos.lineStart, col: pos.colStart, off: pos.offStart, meta: { callable: true } });
 }
 
 /** Every entry an `X::class`; `[ Foo::class, 'method' ]` is a callback, not a list. */

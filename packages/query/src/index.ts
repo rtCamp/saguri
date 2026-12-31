@@ -411,7 +411,7 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
   // Call-like edges a language pack derives (a closure a method defines, a
   // callable it hands on, a virtual dispatch) answer "what does this reach"
   // too; each keeps its own type so the answer can say how.
-  const types = options.types ?? ['calls', 'constructs', ...callLikeKinds(db)];
+  const types = options.types ?? ['calls', 'constructs', ...callLikeKinds(db), ...(direction === 'in' ? ['reads'] : [])];
   const typeList = types.map((t) => `'${t.replace(/'/g, "")}'`).join(',');
   const wanted = options.provenance;
   const provenanceFilter = wanted && wanted.length > 0
@@ -419,6 +419,11 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
     : '';
 
   const [self, other] = direction === 'in' ? ['dst', 'src'] : ['src', 'dst'];
+  // Naming a symbol adds nothing where the same code also calls it, or registers
+  // the hook or route that dispatches to it.
+  const notRepeated = `AND (e.type != 'reads'
+    OR NOT EXISTS (SELECT 1 FROM edges c WHERE c.src = e.src AND c.dst = e.dst AND c.type != 'reads')
+   AND NOT EXISTS (SELECT 1 FROM edges c JOIN entities n ON n.id = c.dst JOIN edges d ON d.src = n.id AND d.dst = e.dst WHERE c.src = e.src))`;
   // Calls into the platform the repository runs on end at a leaf with no symbol
   // row; they answer "what does this call" after this repository's own callees.
   const leafType = `CASE json_extract(e.meta, '$.role') WHEN 'new' THEN 'constructs' ELSE 'calls' END`;
@@ -440,9 +445,9 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
          FROM edges e
          JOIN symbols s ON s.id = e.${other}
          JOIN files f   ON f.id = s.file_id
-        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter}
+        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter} ${notRepeated}
        ${leaves})
-        ORDER BY leaf, confidence DESC, weight DESC, CASE WHEN leaf = 1 THEN id END
+        ORDER BY leaf, type = 'reads', confidence DESC, weight DESC, CASE WHEN leaf = 1 THEN id END
         LIMIT ?`,
     )
     .all(...params, n + 1) as (Omit<Relation, 'callSites'> & { meta: string })[];
@@ -453,7 +458,7 @@ function relations(db: GraphDb, id: string, direction: 'in' | 'out', options: Re
        SELECT e.${other} FROM edges e
          JOIN symbols s ON s.id = e.${other}
          JOIN files f   ON f.id = s.file_id
-        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter}
+        WHERE e.${self} = ? AND e.confidence >= ? AND e.type IN (${typeList}) ${provenanceFilter} ${notRepeated}
        ${leafFrom ? `UNION ALL SELECT e.dst ${leafFrom}` : ''})`,
     )
     .get(...params) as { c: number };
@@ -730,7 +735,7 @@ export function contextPack(
       if (!push(c.id, `called by ${seed.name}`)) break;
     }
     if(!requested.length)for (const c of callers(db, seed.id, { limit: 3 }).items) {
-      if (!push(c.id, `calls ${seed.name}`)) break;
+      if (!push(c.id, `${c.type === 'reads' ? 'names' : 'calls'} ${seed.name}`)) break;
     }
   }
 
