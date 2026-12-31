@@ -21,6 +21,9 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings",
+    "format": "oxfmt 'packages/*/src/**/*.ts' 'packs/*/src/**/*.ts' 'scripts/*.ts'",
+    "format:check": "oxfmt --check 'packages/*/src/**/*.ts' 'packs/*/src/**/*.ts' 'scripts/*.ts'",
     "test": "node --test packages/*/src/*.test.ts packs/*/src/*.test.ts",
     "build": "node scripts/build.ts",
     "build:local": "node scripts/build.ts",
@@ -29,6 +32,8 @@
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@wp-hooks/wordpress-core": "1.13.0",
+    "oxfmt": "^0.85.0",
+    "oxlint": "^1.100.0",
     "typescript": "^7.0.2"
   },
   "engines": {

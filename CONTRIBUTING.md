@@ -27,11 +27,15 @@ Run the same checks as CI:
 
 ```sh
 npm run typecheck
+npm run lint
+npm run format:check
 npm test
 node scripts/check-pack-isolation.ts
 node scripts/score-labels.ts packages/resolve/ground-truth/fixtures packages/resolve/ground-truth/labels.json
 npm run build
 ```
+
+`npm run format` fixes the formatting for you.
 
 Keep these rules in mind:
 
