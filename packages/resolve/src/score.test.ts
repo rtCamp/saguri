@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { describe, test } from 'node:test';
 import { expect } from '../../../scripts/test-assert.ts';
 import { join } from 'node:path';
@@ -75,7 +75,10 @@ describe('resolution ground truth', () => {
     const { score } = await scoreFixtures();
     const crossLanguage = score.sites.filter((s) => s.at.startsWith('js/typed.ts'));
     expect(crossLanguage).toHaveLength(2);
-    expect(crossLanguage.filter((s) => s.expect !== null).every((s) => s.outcome === 'correct'), explainFailures(score)).toBe(true);
+    expect(
+      crossLanguage.filter((s) => s.expect !== null).every((s) => s.outcome === 'correct'),
+      explainFailures(score),
+    ).toBe(true);
     expect(crossLanguage.find((s) => s.at.endsWith(':run'))?.outcome).toBe('abstained');
   });
 });

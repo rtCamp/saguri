@@ -229,7 +229,8 @@ function setup() {
 });
 
 test('pattern segments link both fire directions and fully variable hooks retain candidates', async () => {
-  const { db } = await build({'p.php': `<?php
+  const { db } = await build({
+    'p.php': `<?php
 function concrete_fire() { do_action('save_post_book_done'); }
 function pattern_fire($type) { do_action("publish_{$type}_done"); }
 function dynamic_fire($hook) { do_action($hook); }
@@ -237,34 +238,59 @@ function handler() {}
 add_action("save_post_{$type}_done", 'handler');
 add_action('publish_book_done', 'handler');
 add_action('save_post_book_wrong', 'handler');
-`});
+`,
+  });
   try {
     expect(entity(db, 'action', 'save_post_*_done')).toBeTruthy();
-    const matches = db.db.prepare("SELECT a.name src,b.name dst,e.confidence FROM edges e JOIN entities a ON a.id=e.src JOIN entities b ON b.id=e.dst WHERE e.type='wp:matches' ORDER BY a.name").all() as {src:string;dst:string;confidence:number}[];
+    const matches = db.db
+      .prepare(
+        "SELECT a.name src,b.name dst,e.confidence FROM edges e JOIN entities a ON a.id=e.src JOIN entities b ON b.id=e.dst WHERE e.type='wp:matches' ORDER BY a.name",
+      )
+      .all() as { src: string; dst: string; confidence: number }[];
     expect(matches.length).toBe(2);
     expect(matches.every((edge) => edge.confidence >= 0.5 && edge.confidence < 1)).toBe(true);
     expect(matches.some((edge) => edge.dst.includes('wrong'))).toBe(false);
-    for (const name of ['concrete_fire','pattern_fire']) expect(shortestPath(db,lookup(db,name)!,lookup(db,'handler')!)!.at(-1)!.confidence).toBeGreaterThanOrEqual(0.5);
-    const dynamic = db.db.prepare("SELECT meta FROM refs WHERE name='do_action' AND json_extract(meta,'$.dynamic_hook.unresolved')=1").get() as {meta:string};
+    for (const name of ['concrete_fire', 'pattern_fire'])
+      expect(
+        shortestPath(db, lookup(db, name)!, lookup(db, 'handler')!)!.at(-1)!.confidence,
+      ).toBeGreaterThanOrEqual(0.5);
+    const dynamic = db.db
+      .prepare(
+        "SELECT meta FROM refs WHERE name='do_action' AND json_extract(meta,'$.dynamic_hook.unresolved')=1",
+      )
+      .get() as { meta: string };
     expect(JSON.parse(dynamic.meta).dynamic_hook.candidates.length).toBe(3);
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 });
 
 test('authenticated and public AJAX callbacks are distinct entry kinds', async () => {
-  const { db } = await build({'p.php': `<?php function authenticated() {} function public_handler() {} add_action('wp_ajax_save', 'authenticated'); add_action('wp_ajax_nopriv_save', 'public_handler');`});
+  const { db } = await build({
+    'p.php': `<?php function authenticated() {} function public_handler() {} add_action('wp_ajax_save', 'authenticated'); add_action('wp_ajax_nopriv_save', 'public_handler');`,
+  });
   try {
-    const entries = db.db.prepare("SELECT s.name,e.kind FROM entry_points e JOIN symbols s ON s.id=e.symbol_id ORDER BY s.name").all();
-    expect(entries).toEqual([{name:'authenticated',kind:'wordpress:ajax'},{name:'public_handler',kind:'wordpress:ajax_public'}]);
-  } finally { db.close(); }
+    const entries = db.db
+      .prepare('SELECT s.name,e.kind FROM entry_points e JOIN symbols s ON s.id=e.symbol_id ORDER BY s.name')
+      .all();
+    expect(entries).toEqual([
+      { name: 'authenticated', kind: 'wordpress:ajax' },
+      { name: 'public_handler', kind: 'wordpress:ajax_public' },
+    ]);
+  } finally {
+    db.close();
+  }
 });
 
 test('external callbacks retain names and registration coordinates without invented definitions', async () => {
-  const {db} = await build({'footer.php': `<?php
+  const { db } = await build({
+    'footer.php': `<?php
 add_filter('nav_menu_item_id', '__return_empty_string', 20);
 remove_filter('nav_menu_item_id', '__return_empty_string', 20);
 add_filter('nav_menu_item_id', 'client_missing_handler', 30);
-`});
-  const hook = resolveHook(db,'nav_menu_item_id')[0]!;
+`,
+  });
+  const hook = resolveHook(db, 'nav_menu_item_id')[0]!;
   expect(hook.handlers.length).toBe(2);
   expect(hook.handlers[0]!.qname).toBe('__return_empty_string');
   expect(hook.handlers[0]!.resolution).toBe('external');
@@ -278,27 +304,31 @@ add_filter('nav_menu_item_id', 'client_missing_handler', 30);
   expect(hook.removals[0]!.callback_name).toBe('__return_empty_string');
 });
 test('removal-only callbacks create neither a dispatch nor AJAX entry', async () => {
-  const {db} = await build({'plugin.php': `<?php
+  const { db } = await build({
+    'plugin.php': `<?php
 function removed_callback() {}
 remove_action('wp_ajax_removed', 'removed_callback');
-`});
-  const hook = resolveHook(db,'wp_ajax_removed')[0]!;
+`,
+  });
+  const hook = resolveHook(db, 'wp_ajax_removed')[0]!;
   expect(hook.handlers.length).toBe(0);
   expect(hook.removals.length).toBe(1);
-  expect((db.db.prepare('SELECT count(*) c FROM entry_points').get() as {c:number}).c).toBe(0);
+  expect((db.db.prepare('SELECT count(*) c FROM entry_points').get() as { c: number }).c).toBe(0);
 });
 
 test('repeated callback priorities and both nested hook caps remain explicit', async () => {
-  const {db}=await build({'plugin.php': `<?php
+  const { db } = await build({
+    'plugin.php': `<?php
 function callback() {}
 add_action('multiple','callback',10);
 add_action('multiple','callback',20);
 function fire_one() { do_action('multiple'); }
 function fire_two() { do_action('multiple'); }
-`});
-  const full=resolveHook(db,'multiple')[0]!;
-  expect(full.handlers.map(item=>item.priority)).toEqual([10,20]);
-  const bounded=resolveHook(db,'multiple',1)[0]!;
+`,
+  });
+  const full = resolveHook(db, 'multiple')[0]!;
+  expect(full.handlers.map((item) => item.priority)).toEqual([10, 20]);
+  const bounded = resolveHook(db, 'multiple', 1)[0]!;
   expect(bounded.handlersTotal).toBe(2);
   expect(bounded.firedByTotal).toBe(2);
   expect(bounded.handlers.length).toBe(1);
@@ -309,7 +339,13 @@ function fire_two() { do_action('multiple'); }
 describe('constant hook names', () => {
   const notStatic = (notes: string[]) => notes.filter((n) => n.includes('not statically known'));
   const edgeConfidence = (db: GraphDb, kind: string, name: string, type: string) =>
-    (db.db.prepare(`SELECT e.confidence c FROM entities en JOIN edges e ON (e.src = en.id OR e.dst = en.id) AND e.type = ? WHERE en.kind = ? AND en.name = ?`).get(type, kind, name) as { c: number } | undefined)?.c;
+    (
+      db.db
+        .prepare(
+          `SELECT e.confidence c FROM entities en JOIN edges e ON (e.src = en.id OR e.dst = en.id) AND e.type = ? WHERE en.kind = ? AND en.name = ?`,
+        )
+        .get(type, kind, name) as { c: number } | undefined
+    )?.c;
 
   test('a hook named by a class constant is linked (audit repro)', async () => {
     const { db, pass } = await build({
@@ -324,8 +360,9 @@ class ExampleCronJob {
 }`,
     });
     try {
-      expect(handlers(db, 'action', 'project_name_features_daily_cleanup').map((h) => h.qname))
-        .toContain('ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::run');
+      expect(handlers(db, 'action', 'project_name_features_daily_cleanup').map((h) => h.qname)).toContain(
+        'ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::run',
+      );
       expect(entity(db, 'cron_event', 'project_name_features_daily_cleanup')).toBeTruthy();
       expect(notStatic(pass.notes)).toEqual([]);
       expect(edgeConfidence(db, 'action', 'project_name_features_daily_cleanup', 'wp:listens')).toBe(1);
@@ -335,10 +372,18 @@ class ExampleCronJob {
       // The engine registers the pack's control edge kinds; this test runs the passes directly.
       db.db.run("INSERT OR REPLACE INTO control_kinds VALUES('wordpress:schedules', 8)");
       const scheduler = lookup(db, 'ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::maybe_schedule')!;
-      const scheduled = db.db.prepare(`SELECT en.name FROM edges e JOIN entities en ON en.id = e.dst WHERE e.src = ? AND e.type = 'wordpress:schedules'`).all(scheduler) as { name: string }[];
+      const scheduled = db.db
+        .prepare(
+          `SELECT en.name FROM edges e JOIN entities en ON en.id = e.dst WHERE e.src = ? AND e.type = 'wordpress:schedules'`,
+        )
+        .all(scheduler) as { name: string }[];
       expect(scheduled.map((r) => r.name)).toEqual(['project_name_features_daily_cleanup']);
-      expect(shortestPath(db, scheduler, lookup(db, 'ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::run')!)).toBeTruthy();
-    } finally { db.close(); }
+      expect(
+        shortestPath(db, scheduler, lookup(db, 'ProjectName\\Features\\Modules\\Cron\\ExampleCronJob::run')!),
+      ).toBeTruthy();
+    } finally {
+      db.close();
+    }
   });
 
   test('constants declared in another file or after use fold too', async () => {
@@ -356,7 +401,9 @@ class Later { public function r() { add_filter(self::LATE, [$this, 'f']); } publ
       expect(firedBy(db, 'boot_done')).toContain('go');
       expect(handlers(db, 'action', 'saved').map((h) => h.qname)).toContain('h');
       expect(handlers(db, 'filter', 'late_filter').map((h) => h.qname)).toContain('Later::f');
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('inherited and parent constants fold through the class hierarchy', async () => {
@@ -371,7 +418,9 @@ class Child extends Base {
     });
     try {
       expect(handlers(db, 'action', 'inh').map((h) => h.qname)).toEqual(['Child::other', 'Child::run']);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('non-foldable constants stay unresolved and are not guessed', async () => {
@@ -390,10 +439,16 @@ class K {
       expect(notStatic(pass.notes).length).toBe(4);
       expect(pass.notes.some((n) => n.includes('self::P'))).toBe(true);
       expect(pass.notes.some((n) => /X.*conflicting/.test(n))).toBe(true);
-      const unresolved = (db.db.prepare("SELECT count(*) c FROM refs WHERE json_extract(meta,'$.dynamic_hook.unresolved')=1").get() as { c: number }).c;
+      const unresolved = (
+        db.db
+          .prepare("SELECT count(*) c FROM refs WHERE json_extract(meta,'$.dynamic_hook.unresolved')=1")
+          .get() as { c: number }
+      ).c;
       expect(unresolved).toBe(4);
       for (const name of ['a', 'b', '_x', 'base_x', '3']) expect(entity(db, 'action', name)).toBeFalsy();
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a namespaced constant with an unreadable value blocks the global fallback', async () => {
@@ -405,7 +460,9 @@ namespace App { const HOOK = 'local' . '_hook'; function f() { do_action(HOOK); 
     try {
       expect(entity(db, 'action', 'global')).toBeFalsy();
       expect(notStatic(pass.notes).length).toBe(1);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a define() with an unreadable value competes with a literal one', async () => {
@@ -417,7 +474,9 @@ function f() { do_action(HOOK); }`,
     try {
       expect(entity(db, 'action', 'fake')).toBeFalsy();
       expect(notStatic(pass.notes).length).toBe(1);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('only the builtin define() defines a constant', async () => {
@@ -436,7 +495,9 @@ function g() { do_action(HOOK3); }`,
     });
     try {
       for (const name of ['fake', 'fake2', 'fake3']) expect(entity(db, 'action', name)).toBeFalsy();
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('use const and namespace aliases reach the imported constant', async () => {
@@ -452,7 +513,9 @@ namespace App {
     });
     try {
       expect(firedBy(db, 'aliased')).toEqual(['App\\f', 'App\\g']);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('parent:: looks in the parent class, not in a used trait', async () => {
@@ -466,7 +529,9 @@ class Child extends Base { use T; function f() { do_action(parent::HOOK); } }`,
       expect(firedBy(db, 'base')).toEqual(['Child::f']);
       expect(entity(db, 'action', 'trait')).toBeFalsy();
       expect(notStatic(pass.notes)).toEqual([]);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a constant from a used trait, nested or direct, wins over an inherited one', async () => {
@@ -493,7 +558,9 @@ class C3 extends P3 { function reg() { add_action(self::HOOK3, [$this, 'h']); } 
       expect(handlers(db, 'action', 'from_parent_trait').map((h) => h.qname)).toEqual(['C3::h']);
       expect(pass.notes.filter((n) => n.includes('conflicting'))).toEqual([]);
       expect(notStatic(pass.notes)).toEqual([]);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('an explicitly global \\define() counts even when a namespaced define() exists', async () => {
@@ -504,7 +571,9 @@ namespace { \\define('HOOK', 'actual'); function reg() { add_action(HOOK, 'h'); 
     });
     try {
       expect(handlers(db, 'action', 'actual').map((h) => h.qname)).toEqual(['h']);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('class names in a constant reference match case-insensitively; constant names do not', async () => {
@@ -516,7 +585,9 @@ function f() { do_action(hooks::HOOK); do_action(Hooks::LOWER); }`,
     try {
       expect(firedBy(db, 'case_hook')).toEqual(['f']);
       expect(entity(db, 'action', 'nope')).toBeFalsy();
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a grouped use import reaches the imported class, not a same-named local one', async () => {
@@ -530,7 +601,9 @@ namespace App2 { use Lib\\{K as Alias}; function reg() { do_action(Alias::HOOK);
     try {
       expect(firedBy(db, 'actual')).toEqual(['App2\\reg', 'App\\reg']);
       expect(entity(db, 'action', 'wrong')).toBeFalsy();
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('self:: and parent:: in a trait method resolve in the consuming class', async () => {
@@ -548,7 +621,9 @@ class D extends Base { use Up; const UP = 'own'; }`,
       expect(handlers(db, 'action', 'parent_actual').map((h) => h.qname)).toEqual(['h']);
       expect(entity(db, 'action', 'own')).toBeFalsy();
       expect(notStatic(pass.notes)).toEqual([]);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a trait constant reference abstains when its consuming classes disagree', async () => {
@@ -567,7 +642,9 @@ function h() {}`,
       expect(entity(db, 'action', 'b')).toBeFalsy();
       expect(entity(db, 'action', 'same')).toBeTruthy();
       expect(notStatic(pass.notes).length).toBe(1);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a mixed-case PARENT:: looks in the parent class', async () => {
@@ -579,7 +656,9 @@ class C extends P { const HOOK = 'wrong'; function reg() { do_action(PARENT::HOO
     try {
       expect(firedBy(db, 'actual')).toEqual(['C::reg']);
       expect(firedBy(db, 'wrong')).toEqual(['C::reg']);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a static:: hook name carries less confidence than self::', async () => {
@@ -594,7 +673,9 @@ class S {
     try {
       expect(edgeConfidence(db, 'action', 'self_hook', 'wp:fires')).toBe(1);
       expect(edgeConfidence(db, 'action', 'static_hook', 'wp:fires')).toBe(0.9);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a static:: entity name carries less confidence than self::', async () => {
@@ -609,7 +690,9 @@ class S {
     try {
       expect(edgeConfidence(db, 'post_type', 'self_type', 'wp:registers')).toBe(1);
       expect(edgeConfidence(db, 'post_type', 'static_type', 'wp:registers')).toBe(0.9);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 
   test('a ref that folds on a later pass drops its stale dynamic marker', async () => {
@@ -617,11 +700,21 @@ class S {
       'p.php': `<?php class T { const H = 'later'; function f() { do_action(self::H); } }`,
     });
     try {
-      const ref = db.db.prepare("SELECT id, meta FROM refs WHERE name='do_action'").get() as { id: number; meta: string };
-      db.db.run('UPDATE refs SET meta=? WHERE id=?', [JSON.stringify({ ...JSON.parse(ref.meta), dynamic_hook: { unresolved: true, candidates: [] } }), ref.id]);
+      const ref = db.db.prepare("SELECT id, meta FROM refs WHERE name='do_action'").get() as {
+        id: number;
+        meta: string;
+      };
+      db.db.run('UPDATE refs SET meta=? WHERE id=?', [
+        JSON.stringify({ ...JSON.parse(ref.meta), dynamic_hook: { unresolved: true, candidates: [] } }),
+        ref.id,
+      ]);
       runHookPass(db);
-      const after = JSON.parse((db.db.prepare('SELECT meta FROM refs WHERE id=?').get(ref.id) as { meta: string }).meta);
+      const after = JSON.parse(
+        (db.db.prepare('SELECT meta FROM refs WHERE id=?').get(ref.id) as { meta: string }).meta,
+      );
       expect(after.dynamic_hook).toBe(undefined);
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 });

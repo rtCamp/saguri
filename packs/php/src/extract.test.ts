@@ -160,7 +160,12 @@ use Vendor\\Base;
 class C extends Base implements Runner, Countable {}
 `);
     expect(r.refs.find((x) => x.role === 'extends')?.name).toBe('Base');
-    expect(r.refs.filter((x) => x.role === 'implements').map((x) => x.name).sort()).toEqual(['Countable', 'Runner']);
+    expect(
+      r.refs
+        .filter((x) => x.role === 'implements')
+        .map((x) => x.name)
+        .sort(),
+    ).toEqual(['Countable', 'Runner']);
   });
 
   test('new records a constructor reference', () => {
@@ -216,14 +221,19 @@ add_action('b', function() {});
     // Reporting `save_post_` as a literal would invent a hook of that name and
     // attach every handler to it.
     const r = run(`<?php do_action("save_post_{$type}");`);
-    const args = r.refs.find((x) => x.name === 'do_action')?.meta?.args as { kind: string; prefix?: string }[];
+    const args = r.refs.find((x) => x.name === 'do_action')?.meta?.args as {
+      kind: string;
+      prefix?: string;
+    }[];
     expect(args[0]?.kind).toBe('pattern');
     expect(args[0]?.prefix).toBe('save_post_');
   });
 
   test('escapes and multi-part literals still read as one complete string', () => {
     const r = run(`<?php do_action('a_b'); do_action("plain");`);
-    const values = r.refs.filter((x) => x.name === 'do_action').map((x) => (x.meta?.args as { value: string }[])[0]?.value);
+    const values = r.refs
+      .filter((x) => x.name === 'do_action')
+      .map((x) => (x.meta?.args as { value: string }[])[0]?.value);
     expect(values).toEqual(['a_b', 'plain']);
   });
 
@@ -265,14 +275,21 @@ class Ctl {
     const r = run(`<?php
 namespace App;
 class Ctl { function f() { register_rest_route( $this->namespace . '/v' . self::V, '/' . $x, [ Items::class, 'get' ] ); } }`);
-    const args = r.refs.find((x) => x.name === 'register_rest_route')!.meta!.args as { kind: string; value: unknown; concat?: unknown[] }[];
+    const args = r.refs.find((x) => x.name === 'register_rest_route')!.meta!.args as {
+      kind: string;
+      value: unknown;
+      concat?: unknown[];
+    }[];
     expect(args[0]!.kind).toBe('expr');
     expect(args[0]!.concat).toEqual([
       { kind: 'property', target: 'App\\Ctl::$namespace', raw: '$this->namespace', late: true },
       { kind: 'string', value: '/v' },
       { kind: 'const', target: 'App\\Ctl::V', raw: 'self::V' },
     ]);
-    expect(args[1]!.concat).toEqual([{ kind: 'string', value: '/' }, { kind: 'expr', value: '$x' }]);
+    expect(args[1]!.concat).toEqual([
+      { kind: 'string', value: '/' },
+      { kind: 'expr', value: '$x' },
+    ]);
     expect(args[2]!.value).toEqual(['App\\Items', 'get']);
   });
 
@@ -280,13 +297,16 @@ class Ctl { function f() { register_rest_route( $this->namespace . '/v' . self::
     const r = run(`<?php
 acf_add_local_field_group( [ 'key' => 'g', 'fields' => [ [ 'key' => 'f1', 'sub_fields' => [ [ 'key' => 's1' ] ] ], [ 'key' => 'f2' ] ] ] );
 register_rest_route( 'a/v1', '/x', [ [ 'methods' => 'GET', 'callback' => 'get_x' ], [ 'methods' => 'POST', 'callback' => 'post_x' ] ] );`);
-    const meta = (name: string) => r.refs.find((x) => x.name === name)!.meta!.args as Record<string, unknown>[];
+    const meta = (name: string) =>
+      r.refs.find((x) => x.name === name)!.meta!.args as Record<string, unknown>[];
     // Nested lists of arrays (ACF fields, sub_fields) are not duplicated as `items`.
     const group = meta('acf_add_local_field_group')[0]!;
     expect(group.items).toBe(undefined);
     expect(JSON.stringify(group).includes('"items"')).toBe(false);
     // The routes argument of register_rest_route is, and keeps each option set.
-    const routes = meta('register_rest_route')[2]! as { items?: { properties: Record<string, { value: unknown }> }[] };
+    const routes = meta('register_rest_route')[2]! as {
+      items?: { properties: Record<string, { value: unknown }> }[];
+    };
     expect(routes.items?.map((item) => item.properties.callback!.value)).toEqual(['get_x', 'post_x']);
   });
 
@@ -308,14 +328,21 @@ class Cron extends Base {
   }
 }
 `);
-    const first = r.refs.filter((x) => x.name === 'add_action' || x.name === 'f').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    const first = r.refs
+      .filter((x) => x.name === 'add_action' || x.name === 'f')
+      .map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
     expect(first[0]).toEqual({ kind: 'const', target: 'App\\Cron::HOOK', raw: 'self::HOOK' });
     expect(first[1]).toEqual({ kind: 'const', target: 'App\\Cron::HOOK', raw: 'static::HOOK', late: true });
     expect(first[2]).toEqual({ kind: 'const', target: 'App\\Cron::HOOK', raw: 'parent::HOOK', parent: true });
     expect(first[3]).toEqual({ kind: 'const', target: 'App\\Other::HOOK', raw: 'Other::HOOK' });
     expect(first[4]).toEqual({ kind: 'const', target: 'Lib\\Hooks::SAVED', raw: 'H::SAVED' });
     expect(first[5]).toEqual({ kind: 'const', target: 'Abs\\K::X', raw: '\\Abs\\K::X' });
-    expect(first[6]).toEqual({ kind: 'const', target: 'App\\MY_CONST', fallback: 'MY_CONST', raw: 'MY_CONST' });
+    expect(first[6]).toEqual({
+      kind: 'const',
+      target: 'App\\MY_CONST',
+      fallback: 'MY_CONST',
+      raw: 'MY_CONST',
+    });
     expect(first[7]).toEqual({ kind: 'const', target: 'GLOBAL_C', raw: '\\GLOBAL_C' });
     expect(first[8]?.kind).toBe('expr');
   });
@@ -339,7 +366,9 @@ function f() {
   g(Klass\\Sub::C);
 }
 `);
-    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    const first = r.refs
+      .filter((x) => x.name === 'g')
+      .map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
     // `use const` names one constant: no namespace prefix and no global fallback.
     expect(first[0]).toEqual({ kind: 'const', target: 'Lib\\HOOK', raw: 'H' });
     // A qualified name's first segment goes through class/namespace imports, case-insensitively,
@@ -363,22 +392,31 @@ use const Lib\\{HOOK as H};
 use Lib\\{const PLAIN, function fn_x};
 function f() { g(K::HOOK); g(O::HOOK); g(H); g(PLAIN); g(Fn_x\\Y::Z); }
 `);
-    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    const first = r.refs
+      .filter((x) => x.name === 'g')
+      .map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
     expect(first[0]).toEqual({ kind: 'const', target: 'Lib\\K::HOOK', raw: 'K::HOOK' });
     expect(first[1]).toEqual({ kind: 'const', target: 'Lib\\Sub\\Other::HOOK', raw: 'O::HOOK' });
     expect(first[2]).toEqual({ kind: 'const', target: 'Lib\\HOOK', raw: 'H' });
     expect(first[3]).toEqual({ kind: 'const', target: 'Lib\\PLAIN', raw: 'PLAIN' });
     // A grouped `function` import is not a class alias.
     expect(first[4]).toEqual({ kind: 'const', target: 'App\\Fn_x\\Y::Z', raw: 'Fn_x\\Y::Z' });
-    expect(r.bindings.filter((b) => b.kind === 'use').map((b) => [b.localName, b.targetQname]))
-      .toEqual([['K', 'Lib\\K'], ['O', 'Lib\\Sub\\Other'], ['H', 'Lib\\HOOK'], ['PLAIN', 'Lib\\PLAIN'], ['fn_x', 'Lib\\fn_x']]);
+    expect(r.bindings.filter((b) => b.kind === 'use').map((b) => [b.localName, b.targetQname])).toEqual([
+      ['K', 'Lib\\K'],
+      ['O', 'Lib\\Sub\\Other'],
+      ['H', 'Lib\\HOOK'],
+      ['PLAIN', 'Lib\\PLAIN'],
+      ['fn_x', 'Lib\\fn_x'],
+    ]);
   });
 
   test('self, static and parent are recognised in any case', () => {
     const r = run(`<?php
 class C extends P { function f() { g(PARENT::HOOK); g(Self::HOOK); g(STATIC::HOOK); } }
 `);
-    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    const first = r.refs
+      .filter((x) => x.name === 'g')
+      .map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
     expect(first[0]).toEqual({ kind: 'const', target: 'C::HOOK', raw: 'PARENT::HOOK', parent: true });
     expect(first[1]).toEqual({ kind: 'const', target: 'C::HOOK', raw: 'Self::HOOK' });
     expect(first[2]).toEqual({ kind: 'const', target: 'C::HOOK', raw: 'STATIC::HOOK', late: true });
@@ -388,10 +426,24 @@ class C extends P { function f() { g(PARENT::HOOK); g(Self::HOOK); g(STATIC::HOO
     const r = run(`<?php
 trait T { function f() { g(self::HOOK); g(parent::HOOK); g(static::HOOK); g(T::HOOK); } }
 `);
-    const first = r.refs.filter((x) => x.name === 'g').map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
+    const first = r.refs
+      .filter((x) => x.name === 'g')
+      .map((x) => (x.meta?.args as Record<string, unknown>[])[0]);
     expect(first[0]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'self::HOOK', trait: true });
-    expect(first[1]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'parent::HOOK', parent: true, trait: true });
-    expect(first[2]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'static::HOOK', late: true, trait: true });
+    expect(first[1]).toEqual({
+      kind: 'const',
+      target: 'T::HOOK',
+      raw: 'parent::HOOK',
+      parent: true,
+      trait: true,
+    });
+    expect(first[2]).toEqual({
+      kind: 'const',
+      target: 'T::HOOK',
+      raw: 'static::HOOK',
+      late: true,
+      trait: true,
+    });
     expect(first[3]).toEqual({ kind: 'const', target: 'T::HOOK', raw: 'T::HOOK' });
   });
 });
@@ -470,7 +522,10 @@ $f = function () {};
 $a = new class {};
 $b = new class {};
 `);
-    const names = r.symbols.filter((s) => s.meta?.anonymous).map((s) => s.qname).sort();
+    const names = r.symbols
+      .filter((s) => s.meta?.anonymous)
+      .map((s) => s.qname)
+      .sort();
     expect(names).toEqual(['test.php:{class#0}', 'test.php:{class#1}', 'test.php:{closure#0}']);
   });
 });
@@ -708,7 +763,10 @@ add_action("cleanup\\x5fjob", 'h');
     expect(consts.find((s) => s.name === 'HOOK')?.meta?.value).toBe('cleanup_job');
     expect(consts.find((s) => s.name === 'OK')?.meta?.value).toBe('cleanup_job');
     const call = r.refs.find((x) => x.name === 'add_action');
-    expect((call?.meta?.args as unknown[] | undefined)?.[0]).toEqual({ kind: 'string', value: 'cleanup_job' });
+    expect((call?.meta?.args as unknown[] | undefined)?.[0]).toEqual({
+      kind: 'string',
+      value: 'cleanup_job',
+    });
   });
 
   test('escapes decode by quote style and stay literals, never a bogus prefix pattern', () => {
@@ -730,7 +788,12 @@ add_action("pre\\x5f{$x}_post", 'h');
     expect(first[3]).toEqual({ kind: 'string', value: 'c_d\n\\e$fAA\\q' });
     expect(first[4]).toEqual({ kind: 'string', value: "'lead" });
     // A raw byte is not text: no literal, and the escape is a wildcard, not dropped.
-    expect(first[5]).toEqual({ kind: 'pattern', prefix: 'bin', segments: ['bin', '*', 'ary'], raw: '"bin\\xffary"' });
+    expect(first[5]).toEqual({
+      kind: 'pattern',
+      prefix: 'bin',
+      segments: ['bin', '*', 'ary'],
+      raw: '"bin\\xffary"',
+    });
     expect((first[6] as { prefix: string }).prefix).toBe('pre_');
     expect((first[6] as { segments: string[] }).segments.join('')).toBe('pre_*_post');
   });
@@ -839,13 +902,19 @@ class Base {
 class Child extends Base { const MODULES = [ B::class ]; }
 class Plain { const MODULES = [ C::class ]; }`);
     const created = r.refs.filter((x) => x.role === 'new');
-    expect(created.map((x) => [x.name, x.meta?.staticList ?? null, x.meta?.listClass ?? null, x.meta?.listedIn ?? null]))
-      .toEqual([
-        ['A', 'MODULES', 'App\\Base', null],
-        ['A', null, null, null],
-        // Only a class that extends another can be redeclaring a parent's list.
-        ['B', null, null, 'MODULES'],
-      ]);
+    expect(
+      created.map((x) => [
+        x.name,
+        x.meta?.staticList ?? null,
+        x.meta?.listClass ?? null,
+        x.meta?.listedIn ?? null,
+      ]),
+    ).toEqual([
+      ['A', 'MODULES', 'App\\Base', null],
+      ['A', null, null, null],
+      // Only a class that extends another can be redeclaring a parent's list.
+      ['B', null, null, 'MODULES'],
+    ]);
     expect(created[2]!.qualified).toBe('App\\B');
   });
 
@@ -884,14 +953,18 @@ class Example extends Base implements Shape, Sub\\Marker, Lib\\Thing, \\Countabl
 });
 
 describe('loader lists, as PHP reads them', () => {
-  const news = (r: ExtractResult) => r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
+  const news = (r: ExtractResult) =>
+    r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
 
   test('a keyed registry lists its values', () => {
     const r = run(`<?php class L {
   const MODULES = [ 'mailer' => Mailer::class, 'cache' => Cache::class, ...self::MORE ];
   public function load() { foreach ( self::MODULES as $slug => $c ) { new $c(); } }
 }`);
-    expect(news(r)).toEqual([['Mailer', null], ['Cache', null]]);
+    expect(news(r)).toEqual([
+      ['Mailer', null],
+      ['Cache', null],
+    ]);
   });
 
   test('entries resolve against the namespace and its imports', () => {
@@ -909,7 +982,10 @@ class L {
       ['Abs', 'Root\\Abs'],
     ]);
     expect(r.refs.filter((x) => x.name === 'boot').map((x) => x.receiver)).toEqual([
-      '\\App\\Local', '\\App\\Modules\\Nested', 'Imported', '\\Root\\Abs',
+      '\\App\\Local',
+      '\\App\\Modules\\Nested',
+      'Imported',
+      '\\Root\\Abs',
     ]);
   });
 
@@ -939,7 +1015,10 @@ class L {
     }
   }
 }`);
-    expect(news(r)).toEqual([['A', null], ['A', null]]);
+    expect(news(r)).toEqual([
+      ['A', null],
+      ['A', null],
+    ]);
   });
 });
 
@@ -964,7 +1043,8 @@ describe('method facts the hierarchy needs', () => {
 });
 
 describe('loader lists, round two', () => {
-  const news = (r: ExtractResult) => r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
+  const news = (r: ExtractResult) =>
+    r.refs.filter((x) => x.role === 'new').map((x) => [x.name, x.qualified ?? null]);
 
   test('an imported namespace prefix expands', () => {
     const r = run(`<?php

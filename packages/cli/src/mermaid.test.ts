@@ -22,12 +22,18 @@ let root: string;
 before(async () => {
   root = mkdtempSync(join(tmpdir(), 'saguri-mermaid-'));
   writeFileSync(join(root, 'a.php'), PHP);
-  writeFileSync(join(root, 'widget.php'), '<?php\nclass Widget extends WP_Widget { public function widget() {} }\n');
+  writeFileSync(
+    join(root, 'widget.php'),
+    '<?php\nclass Widget extends WP_Widget { public function widget() {} }\n',
+  );
   assert.equal((await ingest(root, new Map([['no-parallel', true]]))).status, 'ok');
 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const sgr = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, 'bin.ts'), ...args, '--repo', root], { encoding: 'utf8' });
+const sgr = (...args: string[]) =>
+  spawnSync(process.execPath, [join(import.meta.dirname, 'bin.ts'), ...args, '--repo', root], {
+    encoding: 'utf8',
+  });
 function draw(...args: string[]): string {
   const result = sgr(...args, '--format', 'mermaid');
   assert.equal(result.status, 0, result.stderr);
@@ -36,7 +42,9 @@ function draw(...args: string[]): string {
 }
 /** Edges as `from label to`, by node label. */
 function edges(text: string): string[] {
-  const names = new Map([...text.matchAll(/^  (\w+)[[(]+"(.*?)"/gm)].map((m) => [m[1]!, m[2]!.split('<br/>')[0]!]));
+  const names = new Map(
+    [...text.matchAll(/^  (\w+)[[(]+"(.*?)"/gm)].map((m) => [m[1]!, m[2]!.split('<br/>')[0]!]),
+  );
   return [...text.matchAll(/^  (\w+) (-->|-\.->)\|"(\S+?)(?: [\d.]+)?"\| (\w+)$/gm)].map((m) => {
     assert.ok(names.has(m[1]!) && names.has(m[4]!), 'every edge joins two drawn nodes');
     return `${names.get(m[1]!)} ${m[3]} ${names.get(m[4]!)}`;
@@ -65,7 +73,10 @@ test('impact keeps the hooks between the symbol and what reaches it', () => {
 
 test('impact draws overrides and subclasses as dashed arrows', () => {
   assert.ok(edges(draw('impact', 'Base::__init__')).some((edge) => edge.includes(' overrides ')));
-  assert.deepEqual(edges(draw('impact', 'Acme\\Base')).filter((edge) => edge.includes(' extends ')), ['Acme\\\\Child extends Acme\\\\Base', 'Acme\\\\Grandchild extends Acme\\\\Child']);
+  assert.deepEqual(
+    edges(draw('impact', 'Acme\\Base')).filter((edge) => edge.includes(' extends ')),
+    ['Acme\\\\Child extends Acme\\\\Base', 'Acme\\\\Grandchild extends Acme\\\\Child'],
+  );
   const external = draw('impact', 'WP_Widget');
   assert.match(external, /WP_Widget<br\/>not in this index/);
   assert.deepEqual(edges(external), ['Widget extends WP_Widget']);
@@ -86,8 +97,15 @@ test('empty and cut-off results say so inside the diagram', () => {
 });
 
 test('--format refuses other values, commands and output flags', () => {
-  for (const args of [['path', 'a', 'b', '--format', 'svg'], ['refs', 'finish', '--format', 'mermaid'], ['trace', 'start', '--format', 'mermaid', '--json'], ['trace', 'start', '--format', 'mermaid', '--budget', '-1']]) {
+  for (const args of [
+    ['path', 'a', 'b', '--format', 'svg'],
+    ['refs', 'finish', '--format', 'mermaid'],
+    ['trace', 'start', '--format', 'mermaid', '--json'],
+    ['trace', 'start', '--format', 'mermaid', '--budget', '-1'],
+  ]) {
     const result = sgr(...args);
-    assert.equal(result.status, 1); assert.equal(result.stdout, ''); assert.match(result.stderr, /^error: .*(format|budget)/);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^error: .*(format|budget)/);
   }
 });

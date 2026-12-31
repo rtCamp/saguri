@@ -52,7 +52,7 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
 
   const paths: string[] = [];
   const pattern = '**/package.json';
-  for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
+  for await (const path of glob(pattern, { cwd: root, exclude: (path) => SKIP.test(path) })) {
     if (!SKIP.test(path)) paths.push(path);
   }
 
@@ -89,7 +89,8 @@ export async function workspaceModuleMap(root: string): Promise<ModuleMapping[]>
     // is.
     out.push({ prefix: name, directory: `${base}${entry}` });
     // A published package points at its build, which the repository does not hold: `build/index.js` is made from `src/index.ts`.
-    if (/^(?!src\/)[^/]+\//.test(entry)) out.push({ prefix: name, directory: `${base}${entry.replace(/^[^/]+/, 'src')}` });
+    if (/^(?!src\/)[^/]+\//.test(entry))
+      out.push({ prefix: name, directory: `${base}${entry.replace(/^[^/]+/, 'src')}` });
 
     const directory = subpathDirectory(parsed) ?? directoryOf(entry);
     out.push({ prefix: `${name}/`, directory: `${base}${directory}` });

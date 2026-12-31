@@ -9,7 +9,7 @@ import type {
   ExtractedSymbol,
   Node,
 } from '@saguri/parse';
-import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf, walk } from '@saguri/parse';
+import { docCommentAbove, field, fieldText, inlineSourceOf, positionOf } from '@saguri/parse';
 
 import type { ScopeKind } from '@saguri/core';
 
@@ -65,9 +65,14 @@ class Context {
     const localId = this.#next++;
     const pos = positionOf(node);
     this.scopes.push({
-      localId, parentLocalId: this.scope, kind, name,
-      lineStart: pos.lineStart, lineEnd: pos.lineEnd,
-      offStart: pos.offStart, offEnd: pos.offEnd,
+      localId,
+      parentLocalId: this.scope,
+      kind,
+      name,
+      lineStart: pos.lineStart,
+      lineEnd: pos.lineEnd,
+      offStart: pos.offStart,
+      offEnd: pos.offEnd,
     });
     this.stack.push(localId);
     return localId;
@@ -91,7 +96,11 @@ export function extractJsTs(input: ExtractInput): ExtractResult {
     name: input.path.split('/').pop() ?? input.path,
     qname: input.path,
     opensScopeLocalId: fileScope,
-    meta: { module: input.root.namedChildren.some((node) => node.type === 'import_statement' || node.type === 'export_statement') },
+    meta: {
+      module: input.root.namedChildren.some(
+        (node) => node.type === 'import_statement' || node.type === 'export_statement',
+      ),
+    },
     ...positionOf(input.root),
   });
 
@@ -99,8 +108,11 @@ export function extractJsTs(input: ExtractInput): ExtractResult {
   ctx.closeScope();
 
   return {
-    scopes: ctx.scopes, symbols: ctx.symbols, bindings: ctx.bindings,
-    refs: ctx.refs, imports: ctx.imports,
+    scopes: ctx.scopes,
+    symbols: ctx.symbols,
+    bindings: ctx.bindings,
+    refs: ctx.refs,
+    imports: ctx.imports,
   };
 }
 
@@ -183,10 +195,23 @@ function visitImport(node: Node, ctx: Context): void {
   for (const child of clause.namedChildren) {
     if (child.type === 'identifier') {
       // Default import: `import Foo from './foo'`.
-      ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: 'default', kind: 'import', ...from });
+      ctx.bindings.push({
+        scopeLocalId: scope,
+        localName: child.text,
+        targetQname: 'default',
+        kind: 'import',
+        ...from,
+      });
     } else if (child.type === 'namespace_import') {
       const alias = child.namedChildren.find((c) => c.type === 'identifier');
-      if (alias) ctx.bindings.push({ scopeLocalId: scope, localName: alias.text, targetQname: null, kind: 'import', ...from });
+      if (alias)
+        ctx.bindings.push({
+          scopeLocalId: scope,
+          localName: alias.text,
+          targetQname: null,
+          kind: 'import',
+          ...from,
+        });
     } else if (child.type === 'named_imports') {
       for (const spec of child.namedChildren) {
         if (spec.type !== 'import_specifier') continue;
@@ -227,8 +252,13 @@ function visitReexport(node: Node, ctx: Context): void {
   const specifier = source?.namedChildren.find((c) => c.type === 'string_fragment')?.text;
   if (node.children.some((c) => c.type === 'default')) {
     const value = field(node, 'value');
-    const name = value ? (value.type === 'identifier' ? value.text : null) : fieldText(field(node, 'declaration') ?? node, 'name');
-    if (name) ctx.bindings.push({ scopeLocalId: scope, localName: '=default', targetQname: name, kind: 'alias' });
+    const name = value
+      ? value.type === 'identifier'
+        ? value.text
+        : null
+      : fieldText(field(node, 'declaration') ?? node, 'name');
+    if (name)
+      ctx.bindings.push({ scopeLocalId: scope, localName: '=default', targetQname: name, kind: 'alias' });
     return;
   }
 
@@ -291,8 +321,13 @@ function visitClassLike(node: Node, ctx: Context, input: ExtractInput): void {
         if (!['identifier', 'type_identifier', 'member_expression'].includes(target.type)) continue;
         const p = positionOf(target);
         ctx.refs.push({
-          scopeLocalId: ctx.scope, name: target.text.split('.').pop()!, receiver: null,
-          role, line: p.lineStart, col: p.colStart, off: p.offStart,
+          scopeLocalId: ctx.scope,
+          name: target.text.split('.').pop()!,
+          receiver: null,
+          role,
+          line: p.lineStart,
+          col: p.colStart,
+          off: p.offStart,
         });
       }
     }
@@ -317,7 +352,8 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.symbols.push({
     scopeLocalId: outer,
     kind: isMethod ? 'method' : 'function',
-    name, qname,
+    name,
+    qname,
     opensScopeLocalId: opened,
     ...pos,
     ...docOf(node, input),
@@ -362,9 +398,8 @@ function visitObjectMethod(node: Node, ctx: Context, input: ExtractInput): boole
   if (!key || !value) return false;
   if (!['arrow_function', 'function_expression', 'function'].includes(value.type)) return false;
 
-  const name = key.type === 'string'
-    ? key.namedChildren.find((c) => c.type === 'string_fragment')?.text
-    : key.text;
+  const name =
+    key.type === 'string' ? key.namedChildren.find((c) => c.type === 'string_fragment')?.text : key.text;
   if (!name) return false;
 
   const outer = ctx.scope;
@@ -378,7 +413,10 @@ function visitObjectMethod(node: Node, ctx: Context, input: ExtractInput): boole
     ...positionOf(node),
     ...docOf(node, input),
     ...inlineOf(value, input),
-    meta: { ...arityOf(value), ...(namespaceObjectOf(node) ? { namespaceObject: namespaceObjectOf(node) } : {}) },
+    meta: {
+      ...arityOf(value),
+      ...(namespaceObjectOf(node) ? { namespaceObject: namespaceObjectOf(node) } : {}),
+    },
   });
 
   bindParameters(value, ctx);
@@ -459,33 +497,44 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.closeScope();
 }
 
+/** `const save = () => ...` declares a function called `save`. */
+function visitNamedFunction(node: Node, name: string, value: Node, ctx: Context, input: ExtractInput): void {
+  const outer = ctx.scope;
+  const opened = ctx.openScope('function', name, value);
+  ctx.symbols.push({
+    scopeLocalId: outer,
+    kind: 'function',
+    name,
+    qname: qualify(ctx.container, name),
+    opensScopeLocalId: opened,
+    ...positionOf(node),
+    ...docOf(node.parent ?? node, input),
+    ...inlineOf(node, input),
+    meta: arityOf(value),
+  });
+  bindParameters(value, ctx);
+  visitChildren(value, ctx, input);
+  ctx.closeScope();
+}
+
 function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
   const name = fieldText(node, 'name');
   const value = field(node, 'value');
   if (!name) return;
 
-  const isCallable = value && ['arrow_function', 'function_expression', 'function'].includes(value.type);
-  const outer = ctx.scope;
-  const pos = positionOf(node);
-
-  if (isCallable) {
-    const opened = ctx.openScope('function', name, value);
-    ctx.symbols.push({
-      scopeLocalId: outer, kind: 'function', name, qname: qualify(ctx.container, name),
-      opensScopeLocalId: opened, ...pos,
-      ...docOf(node.parent ?? node, input), ...inlineOf(node, input),
-      meta: arityOf(value),
-    });
-    bindParameters(value, ctx);
-    visitChildren(value, ctx, input);
-    ctx.closeScope();
-    return;
-  }
+  if (value && ['arrow_function', 'function_expression', 'function'].includes(value.type))
+    return visitNamedFunction(node, name, value, ctx, input);
 
   ctx.symbols.push({
-    scopeLocalId: outer, kind: 'variable', name, qname: qualify(ctx.container, name), ...pos,
+    scopeLocalId: ctx.scope,
+    kind: 'variable',
+    name,
+    qname: qualify(ctx.container, name),
+    ...positionOf(node),
     // The written text of a constant string, so a framework pass can read a path or name built from it.
-    ...(value && ['string', 'template_string'].includes(value.type) && node.parent?.child(0)?.type === 'const' ? { meta: { value: value.text.slice(0, 512) } } : {}),
+    ...(value && ['string', 'template_string'].includes(value.type) && node.parent?.child(0)?.type === 'const'
+      ? { meta: { value: value.text.slice(0, 512) } }
+      : {}),
   });
 
   // `const q = new Q()` and `const q: Q = make()` both state what `q` is; and
@@ -499,12 +548,15 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
   const module = requiredModule(value);
   if (pattern && module && ctx.scope !== null) {
     bindRequired(pattern, module, ctx.scope, ctx);
-  }
-  else if (pattern && pattern.type !== 'identifier' && ctx.scope !== null) {
+  } else if (pattern && pattern.type !== 'identifier' && ctx.scope !== null) {
     // `const { onSend } = props` names what is on that object; what `useDraft()` returned, nobody here says.
-    bindPattern(pattern, value && ['identifier', 'member_expression'].includes(value.type) ? 'alias' : 'assign', ctx.scope, ctx);
-  }
-  else if (stated && ctx.scope !== null) {
+    bindPattern(
+      pattern,
+      value && ['identifier', 'member_expression'].includes(value.type) ? 'alias' : 'assign',
+      ctx.scope,
+      ctx,
+    );
+  } else if (stated && ctx.scope !== null) {
     ctx.bindings.push({ scopeLocalId: ctx.scope, localName: name, targetQname: stated, kind: 'assign' });
   }
 
@@ -551,8 +603,19 @@ function visitField(node: Node, ctx: Context, input: ExtractInput): void {
  * are not in the index, and a call on one really should abstain.
  */
 const NON_NOMINAL_TYPES = new Set([
-  'any', 'unknown', 'never', 'void', 'undefined', 'null',
-  'string', 'number', 'boolean', 'bigint', 'symbol', 'object', 'this',
+  'any',
+  'unknown',
+  'never',
+  'void',
+  'undefined',
+  'null',
+  'string',
+  'number',
+  'boolean',
+  'bigint',
+  'symbol',
+  'object',
+  'this',
 ]);
 
 /**
@@ -565,8 +628,7 @@ const NON_NOMINAL_TYPES = new Set([
  * `arguments`, removes it.
  */
 function arityOf(node: Node): { arity: { min: number; max: number | null } } | Record<string, never> {
-  const params = field(node, 'parameters')
-    ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
+  const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
   // `x => x` has a single bare identifier where the parameter list would be.
   if (!params) {
     const bare = field(node, 'parameter');
@@ -600,8 +662,21 @@ function pushReturnTypeRef(node: Node, ctx: Context): void {
   const annotation = field(node, 'return_type');
   const inner = annotation?.namedChildren[0] ?? null;
   if (!inner || inner.type !== 'type_identifier') {
-    const type=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===ctx.scope)?.doc).returns[0]?.match(/^\{([A-Za-z_$][\w$]*)\}/)?.[1];
-    if(type&&!NON_NOMINAL_TYPES.has(type)){const pos=positionOf(node);ctx.refs.push({scopeLocalId:ctx.scope,name:type,receiver:null,role:'return-type',line:pos.lineStart,col:pos.colStart,off:pos.offStart});}
+    const type = parseDoc(
+      ctx.symbols.find((symbol) => symbol.opensScopeLocalId === ctx.scope)?.doc,
+    ).returns[0]?.match(/^\{([A-Za-z_$][\w$]*)\}/)?.[1];
+    if (type && !NON_NOMINAL_TYPES.has(type)) {
+      const pos = positionOf(node);
+      ctx.refs.push({
+        scopeLocalId: ctx.scope,
+        name: type,
+        receiver: null,
+        role: 'return-type',
+        line: pos.lineStart,
+        col: pos.colStart,
+        off: pos.offStart,
+      });
+    }
     return;
   }
   if (NON_NOMINAL_TYPES.has(inner.text)) return;
@@ -621,19 +696,23 @@ function pushReturnTypeRef(node: Node, ctx: Context): void {
 /** The module in `require('./x')` or `await import('./x')`. */
 function requiredModule(value: Node | null): string | null {
   const call = value?.type === 'await_expression' ? value.namedChildren[0] : value;
-  if (call?.type !== 'call_expression' || !/^(require|import)$/.test(field(call, 'function')?.text ?? '')) return null;
+  if (call?.type !== 'call_expression' || !/^(require|import)$/.test(field(call, 'function')?.text ?? ''))
+    return null;
   const [module] = field(call, 'arguments')?.namedChildren ?? [];
   return module?.type === 'string' ? module.text.slice(1, -1) : null;
 }
 
 /** `const { run, stop: halt } = require('./x')` names what an import of the same file would. */
 function bindRequired(pattern: Node, sourceModule: string, scope: number, ctx: Context): void {
-  const bind = (localName: string, targetQname: string | null) => { ctx.bindings.push({ scopeLocalId: scope, localName, targetQname, sourceModule, kind: 'import' }); };
+  const bind = (localName: string, targetQname: string | null) => {
+    ctx.bindings.push({ scopeLocalId: scope, localName, targetQname, sourceModule, kind: 'import' });
+  };
   if (pattern.type === 'identifier') bind(pattern.text, null);
   for (const part of pattern.namedChildren) {
     const value = field(part, 'value');
     if (part.type === 'shorthand_property_identifier_pattern') bind(part.text, part.text);
-    else if (part.type === 'pair_pattern' && value?.type === 'identifier') bind(value.text, fieldText(part, 'key'));
+    else if (part.type === 'pair_pattern' && value?.type === 'identifier')
+      bind(value.text, fieldText(part, 'key'));
   }
 }
 
@@ -641,8 +720,14 @@ function bindRequired(pattern: Node, sourceModule: string, scope: number, ctx: C
 function bindPattern(pattern: Node, kind: 'prop' | 'alias' | 'assign', scope: number, ctx: Context): void {
   if (pattern.type === 'identifier' || pattern.type === 'shorthand_property_identifier_pattern') {
     // `{ onChange: n }` renames it, so nothing else spelled `n` is meant.
-    const renamed = pattern.parent?.type === 'pair_pattern' && field(pattern.parent, 'key')?.text !== pattern.text;
-    ctx.bindings.push({ scopeLocalId: scope, localName: pattern.text, targetQname: null, kind: renamed ? 'assign' : kind });
+    const renamed =
+      pattern.parent?.type === 'pair_pattern' && field(pattern.parent, 'key')?.text !== pattern.text;
+    ctx.bindings.push({
+      scopeLocalId: scope,
+      localName: pattern.text,
+      targetQname: null,
+      kind: renamed ? 'assign' : kind,
+    });
   }
   // `{ cards = defaultCards() }` names only `cards`: the default is read, not bound.
   const left = pattern.type.endsWith('assignment_pattern') ? field(pattern, 'left') : null;
@@ -652,29 +737,27 @@ function bindPattern(pattern: Node, kind: 'prop' | 'alias' | 'assign', scope: nu
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
-  const docs=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===scope)?.doc);
-  const params = field(node, 'parameters')
-    ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
+  const docs = parseDoc(ctx.symbols.find((symbol) => symbol.opensScopeLocalId === scope)?.doc);
+  const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
   const single = field(node, 'parameter');
   if (!params && !single) return;
 
   for (const param of params?.namedChildren ?? [single!]) {
-    const pattern = field(param, 'pattern') ?? param.namedChildren.find((c) => c.type === 'identifier') ?? param;
+    const pattern =
+      field(param, 'pattern') ?? param.namedChildren.find((c) => c.type === 'identifier') ?? param;
     if (pattern.type !== 'identifier') {
       bindPattern(pattern, 'prop', scope, ctx);
       continue;
     }
     const typeNode = field(param, 'type');
     const typeName = typeNode
-      ? typeNode.namedChildren[0]?.text ?? typeNode.text.replace(/^:\s*/, '')
-      : docs.params.find((param)=>param.name===pattern.text)?.type ?? null;
+      ? (typeNode.namedChildren[0]?.text ?? typeNode.text.replace(/^:\s*/, ''))
+      : (docs.params.find((param) => param.name === pattern.text)?.type ?? null);
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: pattern.text,
       targetQname:
-        typeName && /^[A-Za-z_$][\w$]*$/.test(typeName) && !NON_NOMINAL_TYPES.has(typeName)
-          ? typeName
-          : null,
+        typeName && /^[A-Za-z_$][\w$]*$/.test(typeName) && !NON_NOMINAL_TYPES.has(typeName) ? typeName : null,
       kind: 'param',
     });
   }
@@ -714,7 +797,10 @@ function bindAssignment(node: Node, ctx: Context): void {
   const name = thisPropertyName(left);
   if (name && ctx.containerScope !== null) {
     ctx.bindings.push({
-      scopeLocalId: ctx.containerScope, localName: `this.${name}`, targetQname: type, kind: 'field',
+      scopeLocalId: ctx.containerScope,
+      localName: `this.${name}`,
+      targetQname: type,
+      kind: 'field',
     });
   }
 }
@@ -737,7 +823,10 @@ function visitIf(node: Node, ctx: Context, input: ExtractInput): void {
     if (isBody && narrowing && ctx.scope !== null) {
       ctx.openScope('block', null, child);
       ctx.bindings.push({
-        scopeLocalId: ctx.scope!, localName: narrowing.name, targetQname: narrowing.type, kind: 'assign',
+        scopeLocalId: ctx.scope!,
+        localName: narrowing.name,
+        targetQname: narrowing.type,
+        kind: 'assign',
       });
       visitChildren(child, ctx, input);
       ctx.closeScope();
@@ -797,7 +886,7 @@ function annotatedType(node: Node): string | null {
 /** What a call names. The grammar reads `await get<T>(x)` as a call of `await get`, so the `await` is stepped over. */
 function calleeOf(call: Node): Node | null {
   const target = field(call, 'function');
-  return target?.type === 'await_expression' ? target.namedChildren[0] ?? null : target;
+  return target?.type === 'await_expression' ? (target.namedChildren[0] ?? null) : target;
 }
 
 function visitCall(node: Node, ctx: Context): void {
@@ -814,8 +903,14 @@ function visitCall(node: Node, ctx: Context): void {
     // as the offset of the inner call's own reference.
     const inner = object && CALL_EXPRESSIONS.includes(object.type) ? innerCallee(object) : null;
     if (property) {
-      push(ctx, property, property.text, object?.text ?? null, 'call',
-        inner ? { receiverRefOff: positionOf(inner).offStart } : {});
+      push(
+        ctx,
+        property,
+        property.text,
+        object?.text ?? null,
+        'call',
+        inner ? { receiverRefOff: positionOf(inner).offStart } : {},
+      );
     }
   }
   // Anything else (`(await x)()`, computed access) is dynamic; recording a
@@ -896,8 +991,13 @@ function push(
 
   const meta = { ...args, ...assigns, ...extra };
   ctx.refs.push({
-    scopeLocalId: ctx.scope, name, receiver, role,
-    line: pos.lineStart, col: pos.colStart, off: pos.offStart,
+    scopeLocalId: ctx.scope,
+    name,
+    receiver,
+    role,
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
     ...(Object.keys(meta).length > 0 ? { meta } : {}),
   });
 }
@@ -912,9 +1012,7 @@ function argumentMeta(call: Node | null): { meta: Record<string, unknown> } | Re
   // unknown, and an unknown count must filter nothing, so it goes unrecorded.
   const given = args.namedChildren.filter((a) => a.type !== 'comment');
   const spread = given.some((a) => a.type === 'spread_element');
-  const argc = spread
-    ? {}
-    : { argc: given.length };
+  const argc = spread ? {} : { argc: given.length };
 
   const values = given.map((a) => {
     if (a.type === 'string') {
@@ -947,7 +1045,10 @@ function argumentMeta(call: Node | null): { meta: Record<string, unknown> } | Re
  */
 function documentable(node: Node): Node {
   let current = node;
-  while (current.parent && ['export_statement', 'lexical_declaration', 'variable_declaration'].includes(current.parent.type)) {
+  while (
+    current.parent &&
+    ['export_statement', 'lexical_declaration', 'variable_declaration'].includes(current.parent.type)
+  ) {
     current = current.parent;
   }
   return current;
@@ -965,7 +1066,8 @@ function inlineOf(node: Node, input: ExtractInput): { inlineSource: string } | R
 
 function signatureOf(node: Node, input: ExtractInput): { signature: string } | Record<string, never> {
   const body = node.namedChildren.find((c) =>
-    ['statement_block', 'class_body', 'interface_body', 'enum_body', 'object_type'].includes(c.type));
+    ['statement_block', 'class_body', 'interface_body', 'enum_body', 'object_type'].includes(c.type),
+  );
   const end = body ? body.startIndex : node.endIndex;
   const text = input.source.slice(node.startIndex, end).trim().replace(/\s+/g, ' ');
   if (text.length === 0 || text.length > 400) return {};
@@ -973,16 +1075,27 @@ function signatureOf(node: Node, input: ExtractInput): { signature: string } | R
 }
 
 function argumentLiteral(node: Node, depth = 0): Record<string, unknown> {
-  if (node.type === 'string') return {kind:'string',value:node.namedChildren.find((part)=>part.type==='string_fragment')?.text??''};
-  if (node.type === 'number') return {kind:'int',value:Number(node.text)};
-  if (['arrow_function','function_expression','function'].includes(node.type)) return {kind:'closure',line:node.startPosition.row+1};
+  if (node.type === 'string')
+    return {
+      kind: 'string',
+      value: node.namedChildren.find((part) => part.type === 'string_fragment')?.text ?? '',
+    };
+  if (node.type === 'number') return { kind: 'int', value: Number(node.text) };
+  if (['arrow_function', 'function_expression', 'function'].includes(node.type))
+    return { kind: 'closure', line: node.startPosition.row + 1 };
   if (node.type === 'object' && depth < 8) {
     const value: Record<string, unknown> = {};
-    for (const pair of node.namedChildren) {const key=field(pair,'key'),child=field(pair,'value');if(key&&child)value[key.text.replace(/^['"]|['"]$/g,'')]=argumentLiteral(child,depth+1);
+    for (const pair of node.namedChildren) {
+      const key = field(pair, 'key'),
+        child = field(pair, 'value');
+      if (key && child) value[key.text.replace(/^['"]|['"]$/g, '')] = argumentLiteral(child, depth + 1);
       // `{ method }` and `{ ...options }`: named, but not readable here.
-      else if(pair.type==='shorthand_property_identifier'||pair.type==='spread_element')value[pair.text]={kind:'expr',value:pair.text};}
-    return {kind:'object',value};
+      else if (pair.type === 'shorthand_property_identifier' || pair.type === 'spread_element')
+        value[pair.text] = { kind: 'expr', value: pair.text };
+    }
+    return { kind: 'object', value };
   }
-  if(node.type==='array'&&depth<8)return {kind:'array',value:node.namedChildren.map((child)=>argumentLiteral(child,depth+1))};
-  return {kind:'expr',value:node.text.slice(0,512)};
+  if (node.type === 'array' && depth < 8)
+    return { kind: 'array', value: node.namedChildren.map((child) => argumentLiteral(child, depth + 1)) };
+  return { kind: 'expr', value: node.text.slice(0, 512) };
 }

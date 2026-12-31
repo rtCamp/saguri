@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "printWidth": 110,
+  "sortPackageJson": false,
+  "ignorePatterns": ["demos/**", "packages/resolve/ground-truth/**", "**/*.generated.ts"]
+}

@@ -86,14 +86,7 @@ export interface BindingRow {
   kind: BindingKind;
 }
 
-export type RefRole =
-  | 'call'
-  | 'new'
-  | 'extends'
-  | 'implements'
-  | 'return-type'
-  | 'read'
-  | 'write';
+export type RefRole = 'call' | 'new' | 'extends' | 'implements' | 'return-type' | 'read' | 'write';
 
 export interface RefRow {
   id: number;

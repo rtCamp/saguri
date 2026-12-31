@@ -109,7 +109,12 @@ def f(dep):
 
   test('base classes become extends references', () => {
     const r = run(`class Child(Base, Mixin):\n    pass`);
-    expect(r.refs.filter((x) => x.role === 'extends').map((x) => x.name).sort()).toEqual(['Base', 'Mixin']);
+    expect(
+      r.refs
+        .filter((x) => x.role === 'extends')
+        .map((x) => x.name)
+        .sort(),
+    ).toEqual(['Base', 'Mixin']);
   });
 
   test('a capitalised bare call is treated as construction', () => {
@@ -139,7 +144,10 @@ enqueue(
 )
 `);
     const call = r.refs.find((x) => x.name === 'enqueue');
-    expect(call?.meta?.args).toEqual([{ kind: 'string', value: 'app.jobs.close' }, { kind: 'int', value: 5 }]);
+    expect(call?.meta?.args).toEqual([
+      { kind: 'string', value: 'app.jobs.close' },
+      { kind: 'int', value: 5 },
+    ]);
     expect(call?.meta?.argc).toBe(2);
   });
 });
@@ -210,8 +218,20 @@ class Klass: pass
 del gone
 `);
     expect(writes(r)).toEqual([
-      'Klass', 'alias', 'err', 'fn', 'handle', 'head', 'left', 'os', 'plain', 'rest', 'right',
-      'spread', 'system', 'walrus',
+      'Klass',
+      'alias',
+      'err',
+      'fn',
+      'handle',
+      'head',
+      'left',
+      'os',
+      'plain',
+      'rest',
+      'right',
+      'spread',
+      'system',
+      'walrus',
     ]);
   });
 

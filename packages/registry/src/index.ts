@@ -5,8 +5,17 @@ export { definePack, PROVENANCES } from './pack.ts';
 export { CORE_EDGE_KINDS, CORE_SYMBOL_KINDS } from './kinds.ts';
 export type { EdgeKind, SymbolKind } from './kinds.ts';
 export type {
-  Pack, LanguagePack, ResolverPack, FileReaderPack, PassPack, PackVocabulary, PassResult, ModuleMapping,
-  Provenance, ProvenanceRule, PlatformCatalog,
+  Pack,
+  LanguagePack,
+  ResolverPack,
+  FileReaderPack,
+  PassPack,
+  PackVocabulary,
+  PassResult,
+  ModuleMapping,
+  Provenance,
+  ProvenanceRule,
+  PlatformCatalog,
 } from './pack.ts';
 
 /**
@@ -48,9 +57,7 @@ export class Registry {
         if (claimed) {
           // A later pack must not silently take over an extension that a
           // language already claimed. Fail loudly instead.
-          throw new Error(
-            `pack "${pack.id}" claims "${ext}", already claimed by language "${claimed.id}"`,
-          );
+          throw new Error(`pack "${pack.id}" claims "${ext}", already claimed by language "${claimed.id}"`);
         }
         this.#byExtension.set(ext, language);
       }
@@ -93,8 +100,10 @@ export class Registry {
    * In pack registration order, and a later rule overrides an earlier one -- so a
    * pack states its broad rule first and its exceptions after it.
    */
-  provenanceRules(root?:string): ProvenanceRule[] {
-    return this.packs().flatMap((pack) => root && pack.provenanceForRoot ? pack.provenanceForRoot(root) : pack.provenance ?? []);
+  provenanceRules(root?: string): ProvenanceRule[] {
+    return this.packs().flatMap((pack) =>
+      root && pack.provenanceForRoot ? pack.provenanceForRoot(root) : (pack.provenance ?? []),
+    );
   }
 
   /**

@@ -116,7 +116,13 @@ export interface FileReaderPack {
 export type Provenance = 'first_party' | 'third_party' | 'platform' | 'generated' | 'test';
 
 /** Every provenance value, for validating rules and query filters. */
-export const PROVENANCES: readonly Provenance[] = ['first_party', 'third_party', 'platform', 'generated', 'test'];
+export const PROVENANCES: readonly Provenance[] = [
+  'first_party',
+  'third_party',
+  'platform',
+  'generated',
+  'test',
+];
 
 export interface ProvenanceRule {
   /** Glob-ish, matched against repo-relative paths: `*` within a segment, `**` across. */
@@ -175,14 +181,6 @@ export interface PassResult {
   notes?: string[];
 }
 
-export interface PassContext {
-  /** The open database. Typed loosely so the registry does not depend on core. */
-  readonly db: { db: unknown };
-  /** Repository root, for packs that must read non-source files such as
-   *  configuration or schema definitions. */
-  readonly root: string;
-}
-
 export interface PassPack {
   readonly id: string;
   /** Pass ids that must run before this one. */
@@ -229,7 +227,7 @@ export interface Pack {
    * first and its exceptions after.
    */
   readonly provenance?: readonly ProvenanceRule[];
-  readonly provenanceForRoot?: (root:string) => readonly ProvenanceRule[];
+  readonly provenanceForRoot?: (root: string) => readonly ProvenanceRule[];
   /** Platform declarations for code written against a platform not in the tree. */
   readonly platforms?: readonly PlatformCatalog[];
   readonly passes?: readonly PassPack[];

@@ -27,9 +27,22 @@ export function vueScript(source: string): string {
 export function runVueComponentPass(db: GraphDb): { aliases: number } {
   const raw = db.db;
   raw.run("DELETE FROM aliases WHERE kind = 'symbol' AND json_extract(meta, '$.by') = 'vue'");
-  const rows = raw.prepare(`SELECT s.id, f.path FROM symbols s JOIN files f ON f.id = s.file_id
-     WHERE s.kind = 'file' AND f.path GLOB '*.vue'`).all() as { id: string; path: string }[];
-  const insert = raw.prepare(`INSERT OR IGNORE INTO aliases (alias, target, kind, meta) VALUES (?, ?, 'symbol', '{"by":"vue"}')`);
-  for (const row of rows) insert.run(row.path.split('/').pop()!.replace(/\.vue$/, ''), row.id);
+  const rows = raw
+    .prepare(
+      `SELECT s.id, f.path FROM symbols s JOIN files f ON f.id = s.file_id
+     WHERE s.kind = 'file' AND f.path GLOB '*.vue'`,
+    )
+    .all() as { id: string; path: string }[];
+  const insert = raw.prepare(
+    `INSERT OR IGNORE INTO aliases (alias, target, kind, meta) VALUES (?, ?, 'symbol', '{"by":"vue"}')`,
+  );
+  for (const row of rows)
+    insert.run(
+      row.path
+        .split('/')
+        .pop()!
+        .replace(/\.vue$/, ''),
+      row.id,
+    );
   return { aliases: rows.length };
 }

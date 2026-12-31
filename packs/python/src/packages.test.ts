@@ -42,9 +42,7 @@ describe('python package roots', () => {
   });
 
   test('a subpackage is reached through its parent, not mapped on its own', async () => {
-    const map = await pythonModuleMap(
-      tree(['src/requests/__init__.py', 'src/requests/compat/__init__.py']),
-    );
+    const map = await pythonModuleMap(tree(['src/requests/__init__.py', 'src/requests/compat/__init__.py']));
     expect(find(map, 'compat')).toBeUndefined();
     expect(find(map, 'requests')).toBeTruthy();
   });

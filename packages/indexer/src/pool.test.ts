@@ -124,51 +124,65 @@ describe('ParserPool wired into index()', () => {
     dirs.push(root);
     writeFixture(root, fixture(72));
     const original = Writer.prototype.write;
-    Writer.prototype.write = function(input) {
+    Writer.prototype.write = function (input) {
       if (input.path === 'src/Module15.php') throw new Error('injected file failure');
       return original.call(this, input);
     };
-    const db = GraphDb.open({path:':memory:',root});
+    const db = GraphDb.open({ path: ':memory:', root });
     try {
-      const report = await index({root,db,registry:buildRegistry(),parallel:4});
-      assert.equal(report.parsed,143);
-      assert.deepEqual(report.failed,[{path:'src/Module15.php',error:'injected file failure'}]);
-      assert.equal((db.db.prepare('SELECT count(*) n FROM files').get() as {n:number}).n,143);
-      assert.equal(report.changedPaths.length,143);
+      const report = await index({ root, db, registry: buildRegistry(), parallel: 4 });
+      assert.equal(report.parsed, 143);
+      assert.deepEqual(report.failed, [{ path: 'src/Module15.php', error: 'injected file failure' }]);
+      assert.equal((db.db.prepare('SELECT count(*) n FROM files').get() as { n: number }).n, 143);
+      assert.equal(report.changedPaths.length, 143);
       assert.ok(db.db.prepare("SELECT id FROM files WHERE path='src/module71.js'").get());
-    } finally {Writer.prototype.write=original;db.close();}
+    } finally {
+      Writer.prototype.write = original;
+      db.close();
+    }
   });
 
-  test('a transaction failure shuts down queued lookahead parsing', {timeout:10000}, async () => {
+  test('a transaction failure shuts down queued lookahead parsing', { timeout: 10000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'sgr-pool-abort-'));
     dirs.push(root);
     writeFixture(root, fixture(72));
-    const db = GraphDb.open({path:':memory:',root});
+    const db = GraphDb.open({ path: ':memory:', root });
     const original = db.transactionAsync.bind(db);
     let transactions = 0;
-    db.transactionAsync = async fn => {
+    db.transactionAsync = async (fn) => {
       if (++transactions === 1) throw new Error('injected transaction failure');
       return original(fn);
     };
     try {
-      await assert.rejects(index({root,db,registry:buildRegistry(),parallel:4}), /injected transaction failure/);
-      assert.equal((db.db.prepare('SELECT count(*) n FROM files').get() as {n:number}).n,0);
-    } finally {db.close();}
+      await assert.rejects(
+        index({ root, db, registry: buildRegistry(), parallel: 4 }),
+        /injected transaction failure/,
+      );
+      assert.equal((db.db.prepare('SELECT count(*) n FROM files').get() as { n: number }).n, 0);
+    } finally {
+      db.close();
+    }
   });
 
-  test('a lookahead cache failure rejects cleanly and closes the pool', {timeout:10000}, async () => {
+  test('a lookahead cache failure rejects cleanly and closes the pool', { timeout: 10000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'sgr-pool-cache-abort-'));
     dirs.push(root);
     writeFixture(root, fixture(72));
-    const db = GraphDb.open({path:':memory:',root});
+    const db = GraphDb.open({ path: ':memory:', root });
     const original = ParseCache.prototype.set;
-    ParseCache.prototype.set = function(key, outcome) {
+    ParseCache.prototype.set = function (key, outcome) {
       // All PHP files sort before JS: this result belongs to the second batch.
       if (outcome.path === 'src/module15.js') throw new Error('injected cache failure');
       return original.call(this, key, outcome);
     };
     try {
-      await assert.rejects(index({root,db,registry:buildRegistry(),parallel:4}), /injected cache failure/);
-    } finally {ParseCache.prototype.set=original;db.close();}
+      await assert.rejects(
+        index({ root, db, registry: buildRegistry(), parallel: 4 }),
+        /injected cache failure/,
+      );
+    } finally {
+      ParseCache.prototype.set = original;
+      db.close();
+    }
   });
 });

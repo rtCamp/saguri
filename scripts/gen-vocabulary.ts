@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 /**
  * Regenerate the vendored language vocabularies by asking the language runtimes.
  *
@@ -36,7 +36,10 @@ const list = (name: string, values: readonly string[]): string => {
   let line = ' ';
   for (const value of sorted) {
     const next = ` '${value}',`;
-    if (line.length + next.length > 98) { lines.push(line); line = ' '; }
+    if (line.length + next.length > 98) {
+      lines.push(line);
+      line = ' ';
+    }
     line += next;
   }
   if (line.trim()) lines.push(line);
@@ -44,29 +47,52 @@ const list = (name: string, values: readonly string[]): string => {
 };
 
 // PHP: internal functions and internal classes, straight from the interpreter.
-const php = JSON.parse(execFileSync('php', ['-r',
-  'echo json_encode(["functions" => get_defined_functions()["internal"], "classes" => array_values(array_filter(get_declared_classes(), fn($c) => (new ReflectionClass($c))->isInternal())), "interfaces" => get_declared_interfaces()]);'
-], { encoding: 'utf8' })) as { functions: string[]; classes: string[]; interfaces: string[] };
+const php = JSON.parse(
+  execFileSync(
+    'php',
+    [
+      '-r',
+      'echo json_encode(["functions" => get_defined_functions()["internal"], "classes" => array_values(array_filter(get_declared_classes(), fn($c) => (new ReflectionClass($c))->isInternal())), "interfaces" => get_declared_interfaces()]);',
+    ],
+    { encoding: 'utf8' },
+  ),
+) as { functions: string[]; classes: string[]; interfaces: string[] };
 
 const phpNames = [...php.functions, ...php.classes, ...php.interfaces];
 await writeFile(
   'packs/php/src/builtins.generated.ts',
-  HEADER(`the PHP interpreter's own get_defined_functions(), get_declared_classes() and get_declared_interfaces()`, phpNames.length)
-    + '\n' + list('PHP_INTERNAL', phpNames),
+  HEADER(
+    `the PHP interpreter's own get_defined_functions(), get_declared_classes() and get_declared_interfaces()`,
+    phpNames.length,
+  ) +
+    '\n' +
+    list('PHP_INTERNAL', phpNames),
 );
 console.log(`php:    ${phpNames.length} names`);
 
 // Python: builtins, plus every stdlib module name (an unresolved `os.path.join`
 // is a call on `os`, and knowing `os` is the standard library is the point).
-const python = JSON.parse(execFileSync('python3', ['-c',
-  'import builtins, json, sys; print(json.dumps({"builtins": [n for n in dir(builtins) if not n.startswith("_")], "modules": sorted(sys.stdlib_module_names)}))'
-], { encoding: 'utf8' })) as { builtins: string[]; modules: string[] };
+const python = JSON.parse(
+  execFileSync(
+    'python3',
+    [
+      '-c',
+      'import builtins, json, sys; print(json.dumps({"builtins": [n for n in dir(builtins) if not n.startswith("_")], "modules": sorted(sys.stdlib_module_names)}))',
+    ],
+    { encoding: 'utf8' },
+  ),
+) as { builtins: string[]; modules: string[] };
 
 await writeFile(
   'packs/python/src/builtins.generated.ts',
-  HEADER(`Python's own dir(builtins) and sys.stdlib_module_names`, python.builtins.length + python.modules.length)
-    + '\n' + list('PYTHON_INTERNAL', python.builtins)
-    + '\n' + list('PYTHON_STDLIB_MODULES', python.modules),
+  HEADER(
+    `Python's own dir(builtins) and sys.stdlib_module_names`,
+    python.builtins.length + python.modules.length,
+  ) +
+    '\n' +
+    list('PYTHON_INTERNAL', python.builtins) +
+    '\n' +
+    list('PYTHON_STDLIB_MODULES', python.modules),
 );
 console.log(`python: ${python.builtins.length} builtins, ${python.modules.length} stdlib modules`);
 
@@ -78,7 +104,8 @@ console.log(`python: ${python.builtins.length} builtins, ${python.modules.length
 const jsGlobals = Object.getOwnPropertyNames(globalThis).filter((name) => /^[A-Za-z]/.test(name));
 await writeFile(
   'packs/js-ts/src/builtins.generated.ts',
-  HEADER("the JavaScript runtime's own globalThis", jsGlobals.length)
-    + '\n' + list('JS_RUNTIME_GLOBALS', jsGlobals),
+  HEADER("the JavaScript runtime's own globalThis", jsGlobals.length) +
+    '\n' +
+    list('JS_RUNTIME_GLOBALS', jsGlobals),
 );
 console.log(`js:     ${jsGlobals.length} globals`);

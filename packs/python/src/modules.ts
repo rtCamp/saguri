@@ -15,12 +15,22 @@ import type { GraphDb } from '@saguri/core';
 export function runModuleAliasPass(db: GraphDb): { aliases: number } {
   const raw = db.db;
   raw.run("DELETE FROM aliases WHERE kind = 'symbol' AND json_extract(meta, '$.by') = 'python'");
-  const rows = raw.prepare(`SELECT s.id, s.qname, s.kind, f.path FROM symbols s JOIN files f ON f.id = s.file_id
-     WHERE f.lang = 'python' AND s.kind IN ('function','class','method') AND s.qname NOT GLOB '*{*'`).all() as { id: string; qname: string; kind: string; path: string }[];
-  const insert = raw.prepare(`INSERT OR IGNORE INTO aliases (alias, target, kind, meta) VALUES (?, ?, 'symbol', '{"by":"python"}')`);
+  const rows = raw
+    .prepare(
+      `SELECT s.id, s.qname, s.kind, f.path FROM symbols s JOIN files f ON f.id = s.file_id
+     WHERE f.lang = 'python' AND s.kind IN ('function','class','method') AND s.qname NOT GLOB '*{*'`,
+    )
+    .all() as { id: string; qname: string; kind: string; path: string }[];
+  const insert = raw.prepare(
+    `INSERT OR IGNORE INTO aliases (alias, target, kind, meta) VALUES (?, ?, 'symbol', '{"by":"python"}')`,
+  );
   let aliases = 0;
   for (const row of rows) {
-    const module = row.path.replace(/\.pyi?$/, '').replace(/\/__init__$/, '').split('/').join('.');
+    const module = row.path
+      .replace(/\.pyi?$/, '')
+      .replace(/\/__init__$/, '')
+      .split('/')
+      .join('.');
     if (!module || !/^[A-Za-z_][\w.]*$/.test(module)) continue;
     insert.run(`${module}.${row.qname}`, row.id);
     aliases++;

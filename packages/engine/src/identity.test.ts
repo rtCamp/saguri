@@ -24,26 +24,33 @@ test('archive source SHA is a caller assertion, survives no-op, and clears after
     assert.equal(original.snapshot_verified, true);
     assert.equal(original.git_head, null);
     const noOp = await indexGraph(root, { parallel: false });
-    assert.ok('parsed' in noOp);assert.equal(noOp.parsed, 0);
+    assert.ok('parsed' in noOp);
+    assert.equal(noOp.parsed, 0);
     assert.equal(snapshot(root).source_sha, 'd4545fb0bf13');
     writeFileSync(join(root, 'app.js'), 'export function start(){return 2;}');
     await indexGraph(root, { parallel: false });
     const edited = snapshot(root).snapshot_identity;
     assert.notEqual(edited.indexed_content_hash, original.indexed_content_hash);
     assert.equal(edited.source_sha, null);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('Git cleanliness excludes Saguri output and records dirty source honestly', async () => {
   const root = mkdtempSync(join(tmpdir(), 'saguri-source-git-'));
   const git = (...args: string[]) => {
     const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr); return result.stdout.trim();
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
   };
   try {
-    git('init'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+    git('init');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
     writeFileSync(join(root, 'app.js'), 'export function start(){return 1;}');
-    git('add', 'app.js'); git('commit', '-m', 'fixture');
+    git('add', 'app.js');
+    git('commit', '-m', 'fixture');
     await indexGraph(root, { parallel: false });
     const clean = snapshot(root).snapshot_identity;
     assert.equal(clean.source_sha, git('rev-parse', 'HEAD'));
@@ -62,7 +69,9 @@ test('Git cleanliness excludes Saguri output and records dirty source honestly',
     await indexGraph(root, { clustersOnly: true });
     assert.equal(snapshot(root).indexed_head, head);
     assert.equal(snapshot(root).snapshot_identity.source_sha, head);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('snapshot identity rejects unstable Git observations and validates caller SHAs', () => {
@@ -73,13 +82,17 @@ test('snapshot identity rejects unstable Git observations and validates caller S
     const identity = snapshotIdentity(db, {
       before: { head: 'a'.repeat(40), clean: true, state: '' },
       after: { head: 'b'.repeat(40), clean: true, state: '' },
-      verified: true, indexedAt: null, pipelineStamp: 'test',
+      verified: true,
+      indexedAt: null,
+      pipelineStamp: 'test',
     });
     assert.equal(identity.snapshot_verified, false);
     assert.equal(identity.source_sha_verified, false);
     assert.equal(identity.source_sha, null);
     assert.equal(identity.git_head, null);
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 });
 
 test('source identity remains outside canonical graph bytes', async () => {
@@ -94,60 +107,120 @@ test('source identity remains outside canonical graph bytes', async () => {
     assert.ok(bytes.equals(readFileSync(join(root, '.saguri', 'graph.sqlite'))));
     assert.equal(snapshot(root).source_sha, 'b'.repeat(40));
     assert.equal(snapshot(root).snapshot_identity.indexed_at, indexedAt);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('clean Git refuses ignored indexed bytes and excludes tracked symlinks from discovery', async () => {
-  const root=mkdtempSync(join(tmpdir(),'saguri-source-blobs-'));
-  const git=(...args:string[])=>{const result=spawnSync('git',['-C',root,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);return result.stdout.trim();};
-  try{
-    git('init');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
-    writeFileSync(join(root,'.gitignore'),'ignored.js\n');
-    writeFileSync(join(root,'ignored.js'),'export function ignored(){return 1;}');
-    writeFileSync(join(root,'target.txt'),'export function linked(){return 2;}');
-    symlinkSync('target.txt',join(root,'linked.js'));
-    git('add','.gitignore','target.txt','linked.js');git('commit','-m','fixture');
-    const observed=observeGit(root);assert.equal(observed.clean,true);
-    const db=GraphDb.open({root,path:':memory:'});
-    try{
-      db.db.run('INSERT INTO files(path,lang,content_hash,size,indexed_at) VALUES(?,NULL,?,0,0)',['ignored.js',fileContentHash(readFileSync(join(root,'ignored.js')))]);
-      const identity=snapshotIdentity(db,{before:observed,after:observed,verified:true,indexedAt:1,pipelineStamp:'test'});
-      assert.equal(identity.clean,true);assert.equal(identity.source_sha_verified,false);assert.equal(verifyGitIndexedBlobs(db,observed.head!),false);
-    }finally{db.close();}
-    await indexGraph(root,{parallel:false});
-    const identity=snapshot(root).snapshot_identity;
-    assert.equal(identity.clean,true);assert.equal(identity.snapshot_verified,true);assert.equal(identity.source_sha_verified,true);
-    const indexed=GraphDb.open({root,local:true,readonly:true});
-    try { assert.ok(!indexed.db.prepare('SELECT path FROM files WHERE path=?').get('linked.js')); }
-    finally { indexed.close(); }
-  }finally{rmSync(root,{recursive:true,force:true});}
+  const root = mkdtempSync(join(tmpdir(), 'saguri-source-blobs-'));
+  const git = (...args: string[]) => {
+    const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  try {
+    git('init');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+    writeFileSync(join(root, '.gitignore'), 'ignored.js\n');
+    writeFileSync(join(root, 'ignored.js'), 'export function ignored(){return 1;}');
+    writeFileSync(join(root, 'target.txt'), 'export function linked(){return 2;}');
+    symlinkSync('target.txt', join(root, 'linked.js'));
+    git('add', '.gitignore', 'target.txt', 'linked.js');
+    git('commit', '-m', 'fixture');
+    const observed = observeGit(root);
+    assert.equal(observed.clean, true);
+    const db = GraphDb.open({ root, path: ':memory:' });
+    try {
+      db.db.run('INSERT INTO files(path,lang,content_hash,size,indexed_at) VALUES(?,NULL,?,0,0)', [
+        'ignored.js',
+        fileContentHash(readFileSync(join(root, 'ignored.js'))),
+      ]);
+      const identity = snapshotIdentity(db, {
+        before: observed,
+        after: observed,
+        verified: true,
+        indexedAt: 1,
+        pipelineStamp: 'test',
+      });
+      assert.equal(identity.clean, true);
+      assert.equal(identity.source_sha_verified, false);
+      assert.equal(verifyGitIndexedBlobs(db, observed.head!), false);
+    } finally {
+      db.close();
+    }
+    await indexGraph(root, { parallel: false });
+    const identity = snapshot(root).snapshot_identity;
+    assert.equal(identity.clean, true);
+    assert.equal(identity.snapshot_verified, true);
+    assert.equal(identity.source_sha_verified, true);
+    const indexed = GraphDb.open({ root, local: true, readonly: true });
+    try {
+      assert.ok(!indexed.db.prepare('SELECT path FROM files WHERE path=?').get('linked.js'));
+    } finally {
+      indexed.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('caller SHA inheritance requires unchanged provenance as well as content', () => {
-  const db=GraphDb.open({path:':memory:'});
-  const observed={head:null,clean:null,state:null};
-  try{
-    db.setMeta('provenance_signature','first');
-    const previous=snapshotIdentity(db,{before:observed,after:observed,verified:true,indexedAt:1,pipelineStamp:'test',sourceSha:'abcdef123'});
-    db.setMeta('provenance_signature','second');
-    const identity=snapshotIdentity(db,{before:observed,after:observed,verified:true,indexedAt:2,pipelineStamp:'test',previous});
-    assert.equal(identity.source_sha,null);assert.equal(identity.provenance_signature,'second');
-  }finally{db.close();}
+  const db = GraphDb.open({ path: ':memory:' });
+  const observed = { head: null, clean: null, state: null };
+  try {
+    db.setMeta('provenance_signature', 'first');
+    const previous = snapshotIdentity(db, {
+      before: observed,
+      after: observed,
+      verified: true,
+      indexedAt: 1,
+      pipelineStamp: 'test',
+      sourceSha: 'abcdef123',
+    });
+    db.setMeta('provenance_signature', 'second');
+    const identity = snapshotIdentity(db, {
+      before: observed,
+      after: observed,
+      verified: true,
+      indexedAt: 2,
+      pipelineStamp: 'test',
+      previous,
+    });
+    assert.equal(identity.source_sha, null);
+    assert.equal(identity.provenance_signature, 'second');
+  } finally {
+    db.close();
+  }
 });
 
 test('non-UTF-8 indexed files still verify against committed blobs', async () => {
   const root = mkdtempSync(join(tmpdir(), 'saguri-source-latin1-'));
   const git = (...args: string[]) => {
     const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr); return result.stdout.trim();
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
   };
   try {
-    git('init'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
-    writeFileSync(join(root, 'app.js'), Buffer.concat([Buffer.from('// caf'), Buffer.from([0xe9, 0xff]), Buffer.from('\nexport function start(){return 1;}\n')]));
-    git('add', 'app.js'); git('commit', '-m', 'fixture');
+    git('init');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+    writeFileSync(
+      join(root, 'app.js'),
+      Buffer.concat([
+        Buffer.from('// caf'),
+        Buffer.from([0xe9, 0xff]),
+        Buffer.from('\nexport function start(){return 1;}\n'),
+      ]),
+    );
+    git('add', 'app.js');
+    git('commit', '-m', 'fixture');
     await indexGraph(root, { parallel: false });
     const identity = snapshot(root).snapshot_identity;
     assert.equal(identity.snapshot_verified, true);
     assert.equal(identity.source_sha_verified, true);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -76,7 +76,9 @@ export function provenanceClassifier(
 
 /** One winning rule controls ownership and indexing, including omitted flags. */
 export function indexingClassifier(packRules: readonly ProvenanceRule[] = []): (path: string) => {
-  provenance: Provenance; index: boolean; pattern: string | null;
+  provenance: Provenance;
+  index: boolean;
+  pattern: string | null;
 } {
   const rules = [...GENERIC, ...packRules].map((rule) => ({
     test: globToRegExp(rule.pattern),
@@ -86,9 +88,15 @@ export function indexingClassifier(packRules: readonly ProvenanceRule[] = []): (
   }));
 
   return (path) => {
-    let answer: {provenance: Provenance; index: boolean; pattern: string | null} = {provenance: 'first_party', index: true, pattern: null};
+    let answer: { provenance: Provenance; index: boolean; pattern: string | null } = {
+      provenance: 'first_party',
+      index: true,
+      pattern: null,
+    };
     // Last match wins, so an exception written after a broad rule overrides it.
-    for (const rule of rules) if (rule.test.test(path)) answer = {provenance:rule.provenance, index:rule.index, pattern:rule.pattern};
+    for (const rule of rules)
+      if (rule.test.test(path))
+        answer = { provenance: rule.provenance, index: rule.index, pattern: rule.pattern };
     return answer;
   };
 }
@@ -107,26 +115,50 @@ function globToRegExp(pattern: string): RegExp {
 }
 
 /** Ordered rules from the checked-in ownership config, followed by caller overrides. */
-export function effectiveProvenanceRules(root: string, registry: Registry, overrides: readonly ProvenanceRule[] = []): readonly ProvenanceRule[] {
+export function effectiveProvenanceRules(
+  root: string,
+  registry: Registry,
+  overrides: readonly ProvenanceRule[] = [],
+): readonly ProvenanceRule[] {
   let config: unknown;
-  try { config = JSON.parse(readFileSync(join(root, '.saguri.json'), 'utf8')); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`.saguri.json: ${(error as Error).message}`); }
-  if (config !== undefined && (!config || typeof config !== 'object' || Array.isArray(config))) throw new Error('.saguri.json must contain an object');
-  const configured = (config as {provenance?: unknown} | undefined)?.provenance;
+  try {
+    config = JSON.parse(readFileSync(join(root, '.saguri.json'), 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      throw new Error(`.saguri.json: ${(error as Error).message}`);
+  }
+  if (config !== undefined && (!config || typeof config !== 'object' || Array.isArray(config)))
+    throw new Error('.saguri.json must contain an object');
+  const configured = (config as { provenance?: unknown } | undefined)?.provenance;
   const rules = configured === undefined ? [] : configured;
   const validate = (value: unknown): readonly ProvenanceRule[] => {
     if (!Array.isArray(value)) throw new Error('provenance must be an ordered array of rules');
     for (const rule of value) {
-      if (!rule || typeof rule.pattern !== 'string' || !rule.pattern || rule.pattern.startsWith('/') || rule.pattern.includes('\\') || rule.pattern.split('/').includes('..') ||
-          !PROVENANCES.includes(rule.provenance) || (rule.why !== undefined && typeof rule.why !== 'string') || (rule.index !== undefined && typeof rule.index !== 'boolean')) {
-        throw new Error('invalid provenance rule: expected a relative glob, valid provenance and optional boolean index');
+      if (
+        !rule ||
+        typeof rule.pattern !== 'string' ||
+        !rule.pattern ||
+        rule.pattern.startsWith('/') ||
+        rule.pattern.includes('\\') ||
+        rule.pattern.split('/').includes('..') ||
+        !PROVENANCES.includes(rule.provenance) ||
+        (rule.why !== undefined && typeof rule.why !== 'string') ||
+        (rule.index !== undefined && typeof rule.index !== 'boolean')
+      ) {
+        throw new Error(
+          'invalid provenance rule: expected a relative glob, valid provenance and optional boolean index',
+        );
       }
     }
     return value;
   };
   return [...registry.provenanceRules(root), ...validate(rules), ...validate(overrides)];
 }
-export function provenanceSignature(root: string, registry: Registry, overrides: readonly ProvenanceRule[] = []): string {
+export function provenanceSignature(
+  root: string,
+  registry: Registry,
+  overrides: readonly ProvenanceRule[] = [],
+): string {
   return provenanceRulesSignature(effectiveProvenanceRules(root, registry, overrides));
 }
 
@@ -141,7 +173,7 @@ const GLOB_SEMANTICS = 2;
 
 /** Hash the already-read effective rules so a config edit cannot split classification and stamp. */
 export function provenanceRulesSignature(rules: readonly ProvenanceRule[]): string {
-  return fileContentHash(JSON.stringify({glob: GLOB_SEMANTICS, rules: [...GENERIC, ...rules]}));
+  return fileContentHash(JSON.stringify({ glob: GLOB_SEMANTICS, rules: [...GENERIC, ...rules] }));
 }
 
 /** The signature stores written before GLOB_SEMANTICS existed carry; for tests of the upgrade. */

@@ -50,13 +50,19 @@ export function pruneTestFacts(db: GraphDb): { edges: number; entities: number; 
       WHERE e.type LIKE '%:%' AND EXISTS (SELECT 1 FROM entities en WHERE en.id=e.src);
     INSERT OR IGNORE INTO _test_candidates SELECT en.id FROM entities en WHERE en.defined_by IN (SELECT id FROM _test_symbols)
       OR COALESCE(json_extract(en.meta,'$.header_path'),json_extract(en.meta,'$.path')) IN (SELECT path FROM files WHERE provenance='test')`);
-  const edges = raw.prepare(`DELETE FROM edges WHERE type LIKE '%:%' AND (src IN (SELECT id FROM _test_symbols) OR dst IN (SELECT id FROM _test_symbols))`).run().changes;
+  const edges = raw
+    .prepare(
+      `DELETE FROM edges WHERE type LIKE '%:%' AND (src IN (SELECT id FROM _test_symbols) OR dst IN (SELECT id FROM _test_symbols))`,
+    )
+    .run().changes;
   // Survivors keep their production evidence; a test is not their definition.
   raw.exec(`UPDATE entities SET defined_by=NULL WHERE defined_by IN (SELECT id FROM _test_symbols)
     AND EXISTS (SELECT 1 FROM edges e WHERE e.src=entities.id OR e.dst=entities.id)`);
   const orphaned = `SELECT c.id FROM _test_candidates c WHERE NOT EXISTS (SELECT 1 FROM edges e WHERE e.src=c.id OR e.dst=c.id)`;
   const entities = raw.prepare(`DELETE FROM entities WHERE id IN (${orphaned})`).run().changes;
-  const entryPoints = raw.prepare('DELETE FROM entry_points WHERE symbol_id IN (SELECT id FROM _test_symbols)').run().changes;
+  const entryPoints = raw
+    .prepare('DELETE FROM entry_points WHERE symbol_id IN (SELECT id FROM _test_symbols)')
+    .run().changes;
   raw.exec('DROP TABLE _test_symbols; DROP TABLE _test_candidates');
   return { edges: Number(edges), entities: Number(entities), entryPoints: Number(entryPoints) };
 }

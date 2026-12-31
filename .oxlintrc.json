@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["demos/**", "packages/resolve/ground-truth/**", "**/*.generated.ts"],
+  "rules": {
+    "no-control-regex": "off"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.test.ts"],
+      "rules": { "no-unsafe-optional-chaining": "off" }
+    }
+  ]
+}

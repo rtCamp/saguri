@@ -4,8 +4,17 @@ import { join, relative, sep } from 'node:path';
 
 /** Directories never worth walking, regardless of ignore files. */
 const ALWAYS_SKIP = new Set([
-  '.git', 'node_modules', 'vendor', 'dist', 'coverage',
-  '.next', '.cache', '.venv', 'venv', '__pycache__', '.saguri',
+  '.git',
+  'node_modules',
+  'vendor',
+  'dist',
+  'coverage',
+  '.next',
+  '.cache',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.saguri',
   // '.codegraph' is the pre-rename index dir: still skipped so a stale one
   // on disk is never walked as source.
   '.codegraph',
@@ -17,7 +26,7 @@ const NEVER_INDEX = new Set(['.git', '.saguri', '.codegraph']);
 /** A path segment discovery skips unless a rule names it. */
 const isSkippedSegment = (segment: string) => ALWAYS_SKIP.has(segment) || segment === 'build';
 
-export interface DiscoverOptions {
+interface DiscoverOptions {
   root: string;
   /** Lowercase, dot-prefixed. Files with other extensions are skipped. */
   extensions: readonly string[];
@@ -35,7 +44,7 @@ export interface DiscoverOptions {
   include?: readonly string[];
 }
 
-export interface Discovered {
+interface Discovered {
   paths: string[];
   /** Matched an extraPattern but no language claims them. */
   auxiliary: string[];
@@ -66,15 +75,18 @@ export function discover(options: DiscoverOptions): Discovered {
   let truncated = false;
 
   for (const path of candidates) {
-    if(!optedIn.has(path) && path.split('/').includes('build')) {
-      if(extra.some((re)=>re.test(path)))auxiliary.push(path);
+    if (!optedIn.has(path) && path.split('/').includes('build')) {
+      if (extra.some((re) => re.test(path))) auxiliary.push(path);
       continue;
     }
     const dot = path.lastIndexOf('.');
     const claimed = dot >= 0 && extensions.has(path.slice(dot).toLowerCase());
 
     if (claimed) {
-      if (paths.length >= limit) { truncated = true; break; }
+      if (paths.length >= limit) {
+        truncated = true;
+        break;
+      }
       paths.push(path);
     } else if (extra.some((re) => re.test(path))) {
       auxiliary.push(path);
@@ -117,16 +129,26 @@ function optInFiles(root: string, patterns: readonly string[]): string[] {
   // name lies wholly within it.
   const rules: OptInRule[] = patterns
     .filter((pattern) => literalRuns(pattern).some((run) => SKIPPABLE.some((name) => name.includes(run))))
-    .map((pattern) => ({matcher: new GlobMatcher(pattern), full: globToRegExp(pattern), out: []}));
+    .map((pattern) => ({ matcher: new GlobMatcher(pattern), full: globToRegExp(pattern), out: [] }));
   if (rules.length === 0) return [];
   // One walk tests every rule, so `**/vendor/a/**` and `**/vendor/b/**` do not
   // each traverse the tree.
-  walkPatterns(root, '', rules, rules.map((rule) => rule.matcher.start()), false);
+  walkPatterns(
+    root,
+    '',
+    rules,
+    rules.map((rule) => rule.matcher.start()),
+    false,
+  );
   // Rule by rule, each in walk order: the order separate walks would give.
   return [...new Set(rules.flatMap((rule) => rule.out))];
 }
 
-interface OptInRule { matcher: GlobMatcher; full: RegExp; out: string[] }
+interface OptInRule {
+  matcher: GlobMatcher;
+  full: RegExp;
+  out: string[];
+}
 
 const SKIPPABLE = [...ALWAYS_SKIP, 'build'].filter((name) => !NEVER_INDEX.has(name));
 
@@ -139,25 +161,36 @@ const SKIPPABLE = [...ALWAYS_SKIP, 'build'].filter((name) => !NEVER_INDEX.has(na
  * directory" means.
  */
 type State = number; // index * 4 + (inside **\/ ? 2 : 0) + (literal seen in this segment ? 1 : 0)
-const SEGMENTS = '\u0000', ANY = '\u0001', STAR = '\u0002';
+const SEGMENTS = '\u0000',
+  ANY = '\u0001',
+  STAR = '\u0002';
 const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029']);
 
 /** The same placeholder pass globToRegExp makes, in the same order. */
 function globTokens(pattern: string): string {
-  return pattern.replace(/\*\*\//g, SEGMENTS).replace(/\*\*/g, ANY).replace(/\*/g, STAR);
+  return pattern
+    .replace(/\*\*\//g, SEGMENTS)
+    .replace(/\*\*/g, ANY)
+    .replace(/\*/g, STAR);
 }
 
 /** Literal runs between wildcards and slashes. */
 function literalRuns(pattern: string): string[] {
-  return globTokens(pattern).split(/[\u0000-\u0002/]+/).filter(Boolean);
+  return globTokens(pattern)
+    .split(/[\u0000-\u0002/]+/)
+    .filter(Boolean);
 }
 
 class GlobMatcher {
   private readonly tokens: string;
 
-  constructor(pattern: string) { this.tokens = globTokens(pattern); }
+  constructor(pattern: string) {
+    this.tokens = globTokens(pattern);
+  }
 
-  start(): State[] { return this.closure([0]); }
+  start(): State[] {
+    return this.closure([0]);
+  }
 
   /** States after a directory name and its `/`; a skipped name must be named. */
   enter(states: readonly State[], name: string, skipped: boolean): State[] {
@@ -172,7 +205,7 @@ class GlobMatcher {
   accepts(states: readonly State[], name: string): boolean {
     let current = [...states];
     for (let i = 0; i < name.length && current.length > 0; i++) current = this.step(current, name[i]!);
-    return current.some((state) => (state >> 2) === this.tokens.length);
+    return current.some((state) => state >> 2 === this.tokens.length);
   }
 
   private step(states: readonly State[], char: string): State[] {
@@ -184,11 +217,16 @@ class GlobMatcher {
       const seen = slash ? 0 : state & 1;
       const token = this.tokens[index];
       if (token === undefined) continue;
-      if (token === STAR) { if (!slash) next.push(state); }
+      if (token === STAR) {
+        if (!slash) next.push(state);
+      }
       // The regex's `.` stops at line terminators; so must `**` and `**\/`.
-      else if (token === ANY) { if (!terminator) next.push((index << 2) | seen); }
-      else if (token === SEGMENTS) { if (!terminator) next.push((index << 2) | 2 | seen); if (slash) next.push((index + 1) << 2); }
-      else if (token === char) next.push(((index + 1) << 2) | (slash ? 0 : 1));
+      else if (token === ANY) {
+        if (!terminator) next.push((index << 2) | seen);
+      } else if (token === SEGMENTS) {
+        if (!terminator) next.push((index << 2) | 2 | seen);
+        if (slash) next.push((index + 1) << 2);
+      } else if (token === char) next.push(((index + 1) << 2) | (slash ? 0 : 1));
     }
     return this.closure(next);
   }
@@ -210,21 +248,36 @@ class GlobMatcher {
 }
 
 /** `states[i]` is rule i's matcher states at `dir`; empty once the rule cannot match below it. */
-function walkPatterns(root: string, dir: string, rules: readonly OptInRule[], states: readonly (readonly State[])[], underSkipped: boolean): void {
+function walkPatterns(
+  root: string,
+  dir: string,
+  rules: readonly OptInRule[],
+  states: readonly (readonly State[])[],
+  underSkipped: boolean,
+): void {
   let entries;
-  try { entries = readdirSync(join(root, dir), { withFileTypes: true }); } catch { return; }
+  try {
+    entries = readdirSync(join(root, dir), { withFileTypes: true });
+  } catch {
+    return;
+  }
   for (const entry of entries) {
     if (NEVER_INDEX.has(entry.name)) continue;
     const path = dir ? `${dir}/${entry.name}` : entry.name;
     // Dirents describe the link itself: a symlink is neither, so it is never followed.
     if (entry.isDirectory()) {
       const skipped = isSkippedSegment(entry.name);
-      const next = rules.map((rule, i) => states[i]!.length > 0 ? rule.matcher.enter(states[i]!, entry.name, skipped) : []);
+      const next = rules.map((rule, i) =>
+        states[i]!.length > 0 ? rule.matcher.enter(states[i]!, entry.name, skipped) : [],
+      );
       if (next.some((s) => s.length > 0)) walkPatterns(root, path, rules, next, underSkipped || skipped);
     } else if (entry.isFile() && underSkipped) {
       // Both: the alignment that named each skipped directory must also be the
       // one that matches the file name, and the classifier's regex must agree.
-      rules.forEach((rule, i) => { if (states[i]!.length > 0 && rule.matcher.accepts(states[i]!, entry.name) && rule.full.test(path)) rule.out.push(path); });
+      rules.forEach((rule, i) => {
+        if (states[i]!.length > 0 && rule.matcher.accepts(states[i]!, entry.name) && rule.full.test(path))
+          rule.out.push(path);
+      });
     }
   }
 }
@@ -244,8 +297,11 @@ function gitFiles(root: string): string[] | null {
       // Git lists tracked symlinks; reading them hashes/parses target bytes,
       // which can never verify against the symlink blob at HEAD.
       .filter((p) => {
-        try { return lstatSync(join(root, p)).isFile(); }
-        catch { return false; }
+        try {
+          return lstatSync(join(root, p)).isFile();
+        } catch {
+          return false;
+        }
       });
   } catch {
     return null;
@@ -276,7 +332,7 @@ function walk(dir: string, root: string, out: string[] = []): string[] {
   return out;
 }
 
-export interface FileStat {
+interface FileStat {
   path: string;
   size: number;
   mtime: number;

@@ -1,6 +1,6 @@
 import { buildCommands, generateSkill } from '@saguri/tools';
 import { buildRegistry } from '@saguri/registry/packs';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -22,7 +22,7 @@ export const SKILL: string = SKILL_TEXT;
  */
 const TARGETS = ['.claude/skills', '.agents'] as const;
 
-export interface InstallOptions {
+interface InstallOptions {
   /** Write under $HOME rather than the repository. */
   user?: boolean;
   /** One explicit directory, instead of the known targets. */

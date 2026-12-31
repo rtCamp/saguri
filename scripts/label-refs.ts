@@ -53,7 +53,15 @@ const rows = db.db
       ${onlyUnresolved ? 'WHERE r.resolved_symbol IS NULL' : ''}
       ORDER BY f.path, r.line, r.name`,
   )
-  .all() as { path: string; line: number; name: string; receiver: string | null; got: string | null; confidence: number; role: string }[];
+  .all() as {
+  path: string;
+  line: number;
+  name: string;
+  receiver: string | null;
+  got: string | null;
+  confidence: number;
+  role: string;
+}[];
 
 const step = sample > 0 && rows.length > sample ? rows.length / sample : 1;
 const picked = step === 1 ? rows : Array.from({ length: sample }, (_, i) => rows[Math.floor(i * step)]!);

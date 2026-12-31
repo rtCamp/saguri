@@ -1,0 +1,6 @@
+{
+  "entry": ["scripts/*.ts", "packages/indexer/src/pool-worker.ts"],
+  "health": { "ignore": ["**/*.test.ts"] },
+  "ignorePatterns": ["demos/**", "packages/resolve/ground-truth/**"],
+  "ignoreDependencies": ["graphology", "graphology-communities-louvain", "jsonc-parser", "yaml", "web-tree-sitter", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-python", "tree-sitter-php", "node-gyp-build", "@wp-hooks/wordpress-core"]
+}

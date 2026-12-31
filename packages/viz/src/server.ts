@@ -31,6 +31,53 @@ const json = (value: unknown, status = 200) =>
     headers: { 'content-type': 'application/json; charset=utf-8' },
   });
 
+/**
+ * A neighbourhood around one symbol.
+ *
+ * Bounded by depth and by a frontier cap inside the recursive term rather
+ * than on the result set -- measured 6x cheaper on a 1.7M-edge graph.
+ */
+function subgraph(db: GraphDb, id: string, depth: number, minConfidence: number) {
+  const rows = db.db
+    .prepare(
+      `WITH RECURSIVE around(id, depth) AS (
+         SELECT ?, 0
+         UNION
+         SELECT CASE WHEN e.src = a.id THEN e.dst ELSE e.src END, a.depth + 1
+           FROM around a
+           JOIN edges e ON (e.src = a.id OR e.dst = a.id)
+          WHERE a.depth < ? AND e.confidence >= ?
+          LIMIT 3000
+       )
+       SELECT a.id, a.depth FROM around a`,
+    )
+    .all(id, Math.min(4, Math.max(1, depth)), minConfidence) as { id: string; depth: number }[];
+
+  const ids = rows.map((r) => r.id);
+  if (ids.length === 0) return { nodes: [], edges: [] };
+  const marks = ids.map(() => '?').join(',');
+
+  const nodes = db.db
+    .prepare(
+      `SELECT s.id, s.name, s.qname, s.kind, f.path, s.line_start AS line
+         FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id IN (${marks})
+       UNION ALL
+       SELECT en.id, en.name, en.name, en.kind, '<' || en.framework || '>', 0
+         FROM entities en WHERE en.id IN (${marks})`,
+    )
+    .all(...ids, ...ids) as unknown[];
+
+  const edges = db.db
+    .prepare(
+      `SELECT src, dst, type, confidence, weight FROM edges
+        WHERE src IN (${marks}) AND dst IN (${marks})`,
+    )
+    .all(...ids, ...ids) as unknown[];
+
+  const depths = Object.fromEntries(rows.map((r) => [r.id, r.depth]));
+  return { nodes, edges, depths, root: id, truncated: ids.length >= 3000 };
+}
+
 export function buildApi(db: GraphDb, registry: Registry) {
   // Built once: the packs are fixed for the lifetime of the server.
   const vocabulary = registry.vocabularyByLanguage();
@@ -56,52 +103,7 @@ export function buildApi(db: GraphDb, registry: Registry) {
       };
     },
 
-    /**
-     * A neighbourhood around one symbol.
-     *
-     * Bounded by depth and by a frontier cap inside the recursive term rather
-     * than on the result set -- measured 6x cheaper on a 1.7M-edge graph.
-     */
-    subgraph: (id: string, depth: number, minConfidence: number) => {
-      const rows = db.db
-        .prepare(
-          `WITH RECURSIVE around(id, depth) AS (
-             SELECT ?, 0
-             UNION
-             SELECT CASE WHEN e.src = a.id THEN e.dst ELSE e.src END, a.depth + 1
-               FROM around a
-               JOIN edges e ON (e.src = a.id OR e.dst = a.id)
-              WHERE a.depth < ? AND e.confidence >= ?
-              LIMIT 3000
-           )
-           SELECT a.id, a.depth FROM around a`,
-        )
-        .all(id, Math.min(4, Math.max(1, depth)), minConfidence) as { id: string; depth: number }[];
-
-      const ids = rows.map((r) => r.id);
-      if (ids.length === 0) return { nodes: [], edges: [] };
-      const marks = ids.map(() => '?').join(',');
-
-      const nodes = db.db
-        .prepare(
-          `SELECT s.id, s.name, s.qname, s.kind, f.path, s.line_start AS line
-             FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id IN (${marks})
-           UNION ALL
-           SELECT en.id, en.name, en.name, en.kind, '<' || en.framework || '>', 0
-             FROM entities en WHERE en.id IN (${marks})`,
-        )
-        .all(...ids, ...ids) as unknown[];
-
-      const edges = db.db
-        .prepare(
-          `SELECT src, dst, type, confidence, weight FROM edges
-            WHERE src IN (${marks}) AND dst IN (${marks})`,
-        )
-        .all(...ids, ...ids) as unknown[];
-
-      const depths = Object.fromEntries(rows.map((r) => [r.id, r.depth]));
-      return { nodes, edges, depths, root: id, truncated: ids.length >= 3000 };
-    },
+    subgraph: (id: string, depth: number, minConfidence: number) => subgraph(db, id, depth, minConfidence),
 
     /** Hook entities with their handler counts -- the framework-level view. */
     hooks: (limit: number) =>
@@ -147,8 +149,12 @@ export function handle(request: Request, api: ReturnType<typeof buildApi>): Resp
   if (path === '/api/blind-spots') {
     const raw = url.searchParams.get('category');
     const category =
-      raw === 'builtin' || raw === 'global' || raw === 'platform' || raw === 'dependency' ||
-      raw === 'undeclared' || raw === 'unknown'
+      raw === 'builtin' ||
+      raw === 'global' ||
+      raw === 'platform' ||
+      raw === 'dependency' ||
+      raw === 'undeclared' ||
+      raw === 'unknown'
         ? raw
         : undefined;
     return json(api.blindSpots(num('limit', 40), category));
@@ -181,5 +187,11 @@ export function serveViz(options: VizOptions): VizHandle {
     }
   });
   server.listen(options.port, host);
-  return { url: `http://${host}:${options.port}`, stop: () => { server.closeAllConnections(); server.close(); } };
+  return {
+    url: `http://${host}:${options.port}`,
+    stop: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
 }

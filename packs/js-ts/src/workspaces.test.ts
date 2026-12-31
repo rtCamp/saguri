@@ -50,7 +50,12 @@ describe('workspace package resolution', () => {
 
   test('a package that only names single files maps each of them', async () => {
     const map = await workspaceModuleMap(
-      tree({ 'shared/package.json': { name: '@acme/shared', exports: { './utils': './src/utils.ts', './internal/*': null } } }),
+      tree({
+        'shared/package.json': {
+          name: '@acme/shared',
+          exports: { './utils': './src/utils.ts', './internal/*': null },
+        },
+      }),
     );
     expect(map).toEqual([{ prefix: '@acme/shared/utils', directory: 'shared/src/utils.ts' }]);
   });
@@ -94,8 +99,13 @@ describe('workspace package resolution', () => {
   });
 
   test('a package that points at its build is also looked up in src', async () => {
-    const map = await workspaceModuleMap(tree({ 'packages/data/package.json': { name: '@acme/data', main: 'build/index.cjs' } }));
-    expect(map.filter((m) => m.prefix === '@acme/data').map((m) => m.directory)).toEqual(['packages/data/build/index.cjs', 'packages/data/src/index.cjs']);
+    const map = await workspaceModuleMap(
+      tree({ 'packages/data/package.json': { name: '@acme/data', main: 'build/index.cjs' } }),
+    );
+    expect(map.filter((m) => m.prefix === '@acme/data').map((m) => m.directory)).toEqual([
+      'packages/data/build/index.cjs',
+      'packages/data/src/index.cjs',
+    ]);
   });
 
   test('a dependency inside node_modules is not this repository', async () => {

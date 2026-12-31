@@ -1,4 +1,4 @@
-import { glob, readFile } from 'node:fs/promises';
+import { glob } from 'node:fs/promises';
 /**
  * Python package roots, from where the repository put its `__init__.py` files.
  *
@@ -31,13 +31,14 @@ import { glob, readFile } from 'node:fs/promises';
 import type { ModuleMapping } from '@saguri/registry';
 
 /** Directories that are never this repository's own packages. */
-const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.saguri|graphify-out|\.git|\.venv|venv|site-packages|third_party|\.tox|\.eggs)(\/|$)/;
+const SKIP =
+  /(^|\/)(node_modules|vendor|dist|build|\.saguri|graphify-out|\.git|\.venv|venv|site-packages|third_party|\.tox|\.eggs)(\/|$)/;
 
 export async function pythonModuleMap(root: string): Promise<ModuleMapping[]> {
   const packageDirs = new Set<string>();
 
   const pattern = '**/__init__.py';
-  for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
+  for await (const path of glob(pattern, { cwd: root, exclude: (path) => SKIP.test(path) })) {
     if (SKIP.test(path)) continue;
     packageDirs.add(path.slice(0, path.lastIndexOf('/') === -1 ? 0 : path.lastIndexOf('/')));
   }
