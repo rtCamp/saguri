@@ -223,4 +223,28 @@ function q() { return Vendor\\esc( 'x' ) . \\esc( 'y' ); }`,
     expect(platform(db, 'host_escape')).toBeNull();
     expect(leaves(db, 'boot')).toEqual([]);
   });
+
+  test('a method guessed by name stays inside its plugin, or in one the plugin mentions', async () => {
+    const plugins: PlatformDeclarations = { ...host, packageDirs: ['plugins'] };
+    const files = {
+      'plugins/shop/shop.php': `<?php host_hook( 'init', 'shop' ); function shop() {} class Shop_Error { public function reason() {} }`,
+      'plugins/forms/send.php': `<?php function send( $sent ) { return $sent->reason(); }`,
+    };
+    const { db, update } = await build(files, [plugins]);
+    const target = () => db.db.query<{ t: string | null }, []>(
+      `SELECT s.qname t FROM refs r LEFT JOIN symbols s ON s.id = r.resolved_symbol AND r.confidence >= 0.5 WHERE r.name = 'reason'`).get()!.t;
+    expect(target()).toBeNull();
+
+    // Another file of the plugin starts using the shop, then stops.
+    await update({ 'plugins/forms/pay.php': `<?php function pay() { return shop(); }` });
+    expect(target()).toBe('Shop_Error::reason');
+    await update({ 'plugins/forms/pay.php': `<?php function pay() {}` });
+    expect(target()).toBeNull();
+
+    // A global the shop fills links the two without either naming the other's class.
+    await update({ 'plugins/forms/send.php': `<?php function send() { global $sent; return $sent->reason(); }` });
+    expect(target()).toBeNull();
+    await update({ 'plugins/shop/start.php': `<?php $sent = make_error();` });
+    expect(target()).toBe('Shop_Error::reason');
+  });
 });

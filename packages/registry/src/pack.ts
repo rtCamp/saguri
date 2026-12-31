@@ -155,6 +155,8 @@ export interface PlatformCatalog {
   readonly declarations: () => ReadonlyMap<string, string>;
   /** Global variables the platform sets -> the class each one holds. */
   readonly globals?: Readonly<Record<string, string>>;
+  /** Folders whose children are separate packages, such as `plugins`. */
+  readonly packageDirs?: readonly string[];
 }
 
 /**

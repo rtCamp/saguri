@@ -59,6 +59,8 @@ export type BindingKind =
   | 'use'
   | 'alias'
   | 'param'
+  /** A parameter taken out of an object: `({ onClose }) =>`. */
+  | 'prop'
   /** A name for the class the code is written in: PHP's `self`. */
   | 'self'
   /** A name for the class it extends: PHP's `parent`. */

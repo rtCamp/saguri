@@ -48,6 +48,13 @@ describe('workspace package resolution', () => {
     expect(find(map, 'lib/')?.directory).toBe('pkg/lib/');
   });
 
+  test('a package that only names single files maps each of them', async () => {
+    const map = await workspaceModuleMap(
+      tree({ 'shared/package.json': { name: '@acme/shared', exports: { './utils': './src/utils.ts', './internal/*': null } } }),
+    );
+    expect(map).toEqual([{ prefix: '@acme/shared/utils', directory: 'shared/src/utils.ts' }]);
+  });
+
   test('conditional exports are walked to the path a bundler would take', async () => {
     const map = await workspaceModuleMap(
       tree({

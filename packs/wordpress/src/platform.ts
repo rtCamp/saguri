@@ -26,6 +26,7 @@ export const wordpressCore: PlatformCatalog = {
     ...load().functions.map((name) => [name, 'function'] as const),
     ...Object.entries(load().classes),
   ]),
+  packageDirs: ['plugins', 'mu-plugins', 'client-mu-plugins', 'themes'],
   // `$wp_object_cache` is left out: a cache plugin puts its own class there.
   globals: {
     $current_screen: 'WP_Screen',
