@@ -16,7 +16,18 @@ import { MERMAID_COMMANDS } from './mermaid.ts';
  */
 
 /** Flags that mean something to the CLI itself, whatever tool is running. */
-export const GLOBAL_FLAGS: readonly string[] = ['json', 'compact', 'local', 'repo', 'help', 'h', 'budget', 'cursor', 'body', 'format'];
+export const GLOBAL_FLAGS: readonly string[] = [
+  'json',
+  'compact',
+  'local',
+  'repo',
+  'help',
+  'h',
+  'budget',
+  'cursor',
+  'body',
+  'format',
+];
 
 interface Property {
   type?: string;
@@ -50,10 +61,7 @@ export function toolFlagNames(tools: readonly ToolDef[]): Set<string> {
   return names;
 }
 
-function flagValue(
-  flags: ReadonlyMap<string, string | true>,
-  name: string,
-): string | true | undefined {
+function flagValue(flags: ReadonlyMap<string, string | true>, name: string): string | true | undefined {
   const dashed = name.replaceAll('_', '-');
   return flags.get(name) ?? flags.get(dashed);
 }
@@ -92,11 +100,15 @@ export function toolArgs(
   for (const [name, spec] of Object.entries(props)) {
     const raw = flagValue(flags, name);
     if (raw === undefined) continue;
-    if (spec.type === 'boolean') { args[name] = raw === true || raw === 'true'; continue; }
+    if (spec.type === 'boolean') {
+      args[name] = raw === true || raw === 'true';
+      continue;
+    }
     if (raw === true) throw new Error(`--${name.replaceAll('_', '-')} needs a value`);
     if (spec.type === 'number') {
       const value = Number(raw);
-      if (!Number.isFinite(value)) throw new Error(`--${name.replaceAll('_', '-')} must be a number, got "${raw}"`);
+      if (!Number.isFinite(value))
+        throw new Error(`--${name.replaceAll('_', '-')} must be a number, got "${raw}"`);
       args[name] = value;
     } else {
       // Arrays stay strings: the tools accept a comma-separated list or a real
@@ -147,7 +159,10 @@ export function help(tool: ToolDef): string {
     const label = req.has(name) ? `<${name}>` : `--${name.replaceAll('_', '-')}`;
     lines.push(`  ${label.padEnd(18)} ${spec.description ?? ''}`);
   }
-  lines.push('', 'Default: compact text. --compact: complete records in JSON tables. --json: conventional JSON records. Choose one flag.');
+  lines.push(
+    '',
+    'Default: compact text. --compact: complete records in JSON tables. --json: conventional JSON records. Choose one flag.',
+  );
   if (MERMAID_COMMANDS.includes(tool.name)) lines.push('--format mermaid: a Mermaid flowchart instead.');
   return `${lines.join('\n')}\n`;
 }

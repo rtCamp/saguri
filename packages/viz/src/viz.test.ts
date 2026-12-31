@@ -20,12 +20,18 @@ afterEach(() => {
 async function build() {
   const root = mkdtempSync(join(tmpdir(), 'sgr-viz-'));
   dirs.push(root);
-  writeFileSync(join(root, 'core.php'), `<?php
+  writeFileSync(
+    join(root, 'core.php'),
+    `<?php
 function core_run() { do_action('ready'); }
-function helper() { core_run(); undefined_builtin_thing(); sprintf('%s', 1); }`);
-  writeFileSync(join(root, 'plugin.php'), `<?php
+function helper() { core_run(); undefined_builtin_thing(); sprintf('%s', 1); }`,
+  );
+  writeFileSync(
+    join(root, 'plugin.php'),
+    `<?php
 add_action('ready', 'on_ready', 5);
-function on_ready() {}`);
+function on_ready() {}`,
+  );
 
   const db = GraphDb.open({ path: ':memory:', root });
   const registry = buildRegistry();

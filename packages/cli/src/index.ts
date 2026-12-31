@@ -7,7 +7,9 @@ import { buildRegistry } from '@saguri/registry/packs';
 /** The root manifest is the one version source: `dist/package.json` and the
  * published package carry the same file at the same relative path, and the
  * index identity reads it too. */
-export const VERSION: string = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version;
+export const VERSION: string = JSON.parse(
+  readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
+).version;
 
 const USAGE = `saguri ${VERSION} — an offline code graph
 
@@ -123,7 +125,9 @@ export async function run(argv: readonly string[]): Promise<number> {
     case 'version':
     case '--version':
     case '-v':
-      process.stdout.write(json ? `${JSON.stringify({ version: VERSION, schemaVersion: SCHEMA_VERSION })}\n` : `${VERSION}\n`);
+      process.stdout.write(
+        json ? `${JSON.stringify({ version: VERSION, schemaVersion: SCHEMA_VERSION })}\n` : `${VERSION}\n`,
+      );
       return 0;
 
     case 'help':
@@ -131,7 +135,14 @@ export async function run(argv: readonly string[]): Promise<number> {
     case '-h':
       const { buildCommands } = await import('@saguri/tools');
       const { usage } = await import('./tools.ts');
-      process.stdout.write(USAGE + '\nCommands:\n' + buildCommands(buildRegistry()).map((tool) => '  sgr ' + usage(tool)).join('\n') + '\n');
+      process.stdout.write(
+        USAGE +
+          '\nCommands:\n' +
+          buildCommands(buildRegistry())
+            .map((tool) => '  sgr ' + usage(tool))
+            .join('\n') +
+          '\n',
+      );
       return 0;
 
     case 'init': {
@@ -140,7 +151,9 @@ export async function run(argv: readonly string[]): Promise<number> {
       const info = { ...db.info };
       db.close();
       process.stdout.write(
-        json ? `${JSON.stringify(info)}\n` : `initialised ${info.path}\n  repo ${info.repo}\n  schema v${info.schemaVersion}\n`,
+        json
+          ? `${JSON.stringify(info)}\n`
+          : `initialised ${info.path}\n  repo ${info.repo}\n  schema v${info.schemaVersion}\n`,
       );
       return 0;
     }
@@ -151,7 +164,9 @@ export async function run(argv: readonly string[]): Promise<number> {
         process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
       } else {
         for (const check of report.checks) {
-          process.stdout.write(`${check.ok ? 'ok  ' : 'FAIL'}  ${check.name}${check.detail ? `  — ${check.detail}` : ''}\n`);
+          process.stdout.write(
+            `${check.ok ? 'ok  ' : 'FAIL'}  ${check.name}${check.detail ? `  — ${check.detail}` : ''}\n`,
+          );
         }
       }
       return report.ok ? 0 : 1;
@@ -160,7 +175,11 @@ export async function run(argv: readonly string[]): Promise<number> {
     case 'index': {
       const { ingest } = await import('./pipeline.ts');
       const report = await ingest(root, flags);
-      process.stdout.write(json ? JSON.stringify(report) + '\n' : `indexed ${root} in ${report.seconds.toFixed(2)}s\n${JSON.stringify(report, null, 2)}\n`);
+      process.stdout.write(
+        json
+          ? JSON.stringify(report) + '\n'
+          : `indexed ${root} in ${report.seconds.toFixed(2)}s\n${JSON.stringify(report, null, 2)}\n`,
+      );
       return report.status === 'ok' ? 0 : 1;
     }
     case 'query': {
@@ -197,7 +216,11 @@ export async function run(argv: readonly string[]): Promise<number> {
       const handle = serveViz({ db, registry: buildRegistry(), port });
       process.stdout.write(`saguri visualizer on ${handle.url}\n  ctrl-c to stop\n`);
       await new Promise<void>((resolve) => {
-        const stop = () => { handle.stop(); db.close(); resolve(); };
+        const stop = () => {
+          handle.stop();
+          db.close();
+          resolve();
+        };
         process.on('SIGINT', stop);
         process.on('SIGTERM', stop);
       });
@@ -206,12 +229,21 @@ export async function run(argv: readonly string[]): Promise<number> {
 
     case 'install': {
       const { install } = await import('./installer.ts');
-      const result = install({root,skill:!flags.get('no-skill'),instructions:!flags.get('no-instructions'),hook:!flags.get('no-hook'),preTool:flags.get('pre-tool')===true,local:flags.get('local')===true});
-      process.stdout.write(JSON.stringify(result) + '\n'); return 0;
+      const result = install({
+        root,
+        skill: !flags.get('no-skill'),
+        instructions: !flags.get('no-instructions'),
+        hook: !flags.get('no-hook'),
+        preTool: flags.get('pre-tool') === true,
+        local: flags.get('local') === true,
+      });
+      process.stdout.write(JSON.stringify(result) + '\n');
+      return 0;
     }
     case 'uninstall': {
       const { uninstall } = await import('./installer.ts');
-      process.stdout.write(JSON.stringify(uninstall(root)) + '\n'); return 0;
+      process.stdout.write(JSON.stringify(uninstall(root)) + '\n');
+      return 0;
     }
 
     case 'skill': {
@@ -276,7 +308,8 @@ export async function run(argv: readonly string[]): Promise<number> {
       const drawn = flags.has('format');
       if (drawn) {
         if (flags.get('format') !== 'mermaid') throw new Error('--format takes one value: mermaid');
-        if (!MERMAID_COMMANDS.includes(command)) throw new Error(`--format mermaid works with ${MERMAID_COMMANDS.join(', ')}`);
+        if (!MERMAID_COMMANDS.includes(command))
+          throw new Error(`--format mermaid works with ${MERMAID_COMMANDS.join(', ')}`);
         const clash = ['json', 'compact', 'cursor'].find((flag) => flags.has(flag));
         if (clash) throw new Error(`use either --format mermaid or --${clash}`);
       }
@@ -289,12 +322,20 @@ export async function run(argv: readonly string[]): Promise<number> {
         const result = tool.run(db, args);
         const { formatResult } = await import('./output.ts');
         const budget = flags.has('budget') ? { budget: Number(flags.get('budget')) } : {};
-        const formatted = drawn ? { text: mermaid(db, command, args, result, budget.budget) } : formatResult(result,{json,compact:flags.get('compact')===true,...budget,...(typeof flags.get('cursor')==='string'?{cursor:String(flags.get('cursor'))}:{}),body:flags.get('body')===true});
+        const formatted = drawn
+          ? { text: mermaid(db, command, args, result, budget.budget) }
+          : formatResult(result, {
+              json,
+              compact: flags.get('compact') === true,
+              ...budget,
+              ...(typeof flags.get('cursor') === 'string' ? { cursor: String(flags.get('cursor')) } : {}),
+              body: flags.get('body') === true,
+            });
         process.stdout.write(formatted.text);
         const { logCommand, staleNotice } = await import('./fast-status.ts');
         const notice = staleNotice(queryRoot);
         if (notice) process.stderr.write(notice);
-        logCommand(queryRoot,command);
+        logCommand(queryRoot, command);
         return 0;
       } finally {
         db.close();
@@ -340,7 +381,11 @@ export interface DoctorReport {
 async function doctor(root: string, local: boolean): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
 
-  checks.push({ name: 'runtime', ok: Number(process.versions.node.split('.')[0]) >= 24, detail: `node ${process.versions.node} (24+ required)` });
+  checks.push({
+    name: 'runtime',
+    ok: Number(process.versions.node.split('.')[0]) >= 24,
+    detail: `node ${process.versions.node} (24+ required)`,
+  });
 
   let db: GraphDb | null = null;
   try {

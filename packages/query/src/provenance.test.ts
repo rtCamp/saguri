@@ -77,36 +77,56 @@ describe('the boundary in an answer', () => {
 });
 
 test('brief prefers client evidence while lexical search and exact dependency names remain available', async () => {
-  const root=mkdtempSync(join(tmpdir(),'sgr-brief-owner-'));dirs.push(root);
-  mkdirSync(join(root,'src'),{recursive:true});mkdirSync(join(root,'assets/libs'),{recursive:true});
-  writeFileSync(join(root,'src/client.php'),`<?php
+  const root = mkdtempSync(join(tmpdir(), 'sgr-brief-owner-'));
+  dirs.push(root);
+  mkdirSync(join(root, 'src'), { recursive: true });
+  mkdirSync(join(root, 'assets/libs'), { recursive: true });
+  writeFileSync(
+    join(root, 'src/client.php'),
+    `<?php
 /** Client integration handles salesforce submission plus custom form validation and project logic. */
 function client_send() {}
-`);
-  writeFileSync(join(root,'assets/libs/bundled.php'),`<?php
+`,
+  );
+  writeFileSync(
+    join(root, 'assets/libs/bundled.php'),
+    `<?php
 /** Salesforce submission. */
 function salesforce_submission() {}
-`);
-  const db=GraphDb.open({path:':memory:',root});
+`,
+  );
+  const db = GraphDb.open({ path: ':memory:', root });
   try {
-    await index({root,db,registry:buildRegistry()});
-    const {reindexSearch,search,contextPack}=await import('./index.ts');reindexSearch(db);
-    const lexical=search(db,'salesforce submission',1).items[0]!;
-    expect(lexical.qname).toBe('salesforce_submission');expect(lexical.provenance).toBe('third_party');
-    const brief=contextPack(db,'salesforce submission',{limit:1});
-    expect(brief.symbols[0]!.qname).toBe('client_send');expect(brief.symbols[0]!.provenance).toBe('first_party');
-    const exact=contextPack(db,'salesforce_submission',{limit:1});
-    expect(exact.symbols[0]!.qname).toBe('salesforce_submission');expect(exact.symbols[0]!.provenance).toBe('third_party');
-  } finally {db.close();}
+    await index({ root, db, registry: buildRegistry() });
+    const { reindexSearch, search, contextPack } = await import('./index.ts');
+    reindexSearch(db);
+    const lexical = search(db, 'salesforce submission', 1).items[0]!;
+    expect(lexical.qname).toBe('salesforce_submission');
+    expect(lexical.provenance).toBe('third_party');
+    const brief = contextPack(db, 'salesforce submission', { limit: 1 });
+    expect(brief.symbols[0]!.qname).toBe('client_send');
+    expect(brief.symbols[0]!.provenance).toBe('first_party');
+    const exact = contextPack(db, 'salesforce_submission', { limit: 1 });
+    expect(exact.symbols[0]!.qname).toBe('salesforce_submission');
+    expect(exact.symbols[0]!.provenance).toBe('third_party');
+  } finally {
+    db.close();
+  }
 });
 
 test('brief ranks the classes and helpers a prose question names above keyword-dense neighbours and tests', async () => {
   // Mirrors theme-elementary: `sgr brief "How are theme features enabled or
   // disabled from settings"` ranked BrowserSync and HMR helpers, whose docs repeat
   // "enabled"/"disabled", ahead of FeaturesSettingsPage and Util::is_feature_enabled.
-  const root=mkdtempSync(join(tmpdir(),'sgr-brief-rank-'));dirs.push(root);
-  const write=(path:string,content:string)=>{mkdirSync(dirname(join(root,path)),{recursive:true});writeFileSync(join(root,path),content);};
-  write('inc/Core/Assets.php',`<?php
+  const root = mkdtempSync(join(tmpdir(), 'sgr-brief-rank-'));
+  dirs.push(root);
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  };
+  write(
+    'inc/Core/Assets.php',
+    `<?php
 namespace Acme\\Theme\\Elementary\\Core;
 /** Class Assets: registers theme scripts, styles and the BrowserSync helper. */
 class Assets {
@@ -119,37 +139,60 @@ class Assets {
   /** Enqueue the BrowserSync client when it is enabled and not disabled. */
   public function enqueue_browser_sync(): void { if ($this->is_hmr_enabled() && ! $this->is_browser_sync_disabled()) {} }
 }
-`);
-  write('inc/Helpers/Util.php',`<?php
+`,
+  );
+  write(
+    'inc/Helpers/Util.php',
+    `<?php
 namespace Acme\\Theme\\Elementary\\Helpers;
 class Util {
   /** Whether a theme feature flag is enabled. */
   public static function is_feature_enabled(string $slug): bool { return true; }
 }
-`);
-  write('inc/Modules/Settings/FeaturesSettingsPage.php',`<?php
+`,
+  );
+  write(
+    'inc/Modules/Settings/FeaturesSettingsPage.php',
+    `<?php
 namespace Acme\\Theme\\Elementary\\Modules\\Settings;
 /** Class FeaturesSettingsPage */
 final class FeaturesSettingsPage { public function render(): void {} }
-`);
-  write('tests/php/inc/Modules/Settings/FeaturesSettingsPageTest.php',`<?php
+`,
+  );
+  write(
+    'tests/php/inc/Modules/Settings/FeaturesSettingsPageTest.php',
+    `<?php
 /** Class FeaturesSettingsPageTest */
 class FeaturesSettingsPageTest {
   /** The theme features settings page lists every feature, enabled or disabled, from settings. */
   public function test_theme_features_enabled_or_disabled_from_settings(): void {}
 }
-`);
-  const db=GraphDb.open({path:':memory:',root});
+`,
+  );
+  const db = GraphDb.open({ path: ':memory:', root });
   try {
-    await index({root,db,registry:buildRegistry()});
-    const {reindexSearch,contextPack}=await import('./index.ts');reindexSearch(db);
-    const brief=contextPack(db,'How are theme features enabled or disabled from settings');
-    const matched=brief.symbols.filter((symbol)=>symbol.why==='matched the query').map((symbol)=>symbol.name);
-    expect(new Set(matched.slice(0,2))).toEqual(new Set(['FeaturesSettingsPage','is_feature_enabled']));
+    await index({ root, db, registry: buildRegistry() });
+    const { reindexSearch, contextPack } = await import('./index.ts');
+    reindexSearch(db);
+    const brief = contextPack(db, 'How are theme features enabled or disabled from settings');
+    const matched = brief.symbols
+      .filter((symbol) => symbol.why === 'matched the query')
+      .map((symbol) => symbol.name);
+    expect(new Set(matched.slice(0, 2))).toEqual(new Set(['FeaturesSettingsPage', 'is_feature_enabled']));
     // The test that repeats every query word is still reachable, just never ahead of the code it tests.
-    const firstTest=brief.symbols.findIndex((symbol)=>symbol.provenance==='test');
-    const lastOwn=Math.max(...brief.symbols.filter((symbol)=>symbol.why==='matched the query'&&symbol.provenance==='first_party').map((symbol)=>brief.symbols.indexOf(symbol)));
-    if(firstTest!==-1)expect(firstTest).toBeGreaterThan(lastOwn);
-    expect(brief.symbols.filter((symbol)=>symbol.why==='matched the query').some((symbol)=>symbol.provenance!=='first_party'&&symbol.provenance!=='test')).toBe(false);
-  } finally {db.close();}
+    const firstTest = brief.symbols.findIndex((symbol) => symbol.provenance === 'test');
+    const lastOwn = Math.max(
+      ...brief.symbols
+        .filter((symbol) => symbol.why === 'matched the query' && symbol.provenance === 'first_party')
+        .map((symbol) => brief.symbols.indexOf(symbol)),
+    );
+    if (firstTest !== -1) expect(firstTest).toBeGreaterThan(lastOwn);
+    expect(
+      brief.symbols
+        .filter((symbol) => symbol.why === 'matched the query')
+        .some((symbol) => symbol.provenance !== 'first_party' && symbol.provenance !== 'test'),
+    ).toBe(false);
+  } finally {
+    db.close();
+  }
 });

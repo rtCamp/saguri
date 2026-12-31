@@ -15,7 +15,9 @@ import { runWordPressFacts } from './facts.ts';
 import { runLoaderPass } from '../../php/src/loaders.ts';
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 async function build(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'sgr-wp-wiring-'));
@@ -67,15 +69,39 @@ final class Main {
 describe('wiring a plugin through loaders, base classes and markup', () => {
   test('a class list handed to a loader reaches each listed class, and path follows it to a hook handler', async () => {
     const db = await build({ 'plugin.php': LOADER });
-    const loads = (db.db.prepare(`SELECT s.qname src, d.qname dst FROM edges e JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type = 'php:loads' ORDER BY 1, 2`).all() as { src: string; dst: string }[]).map((r) => `${r.src} -> ${r.dst}`);
-    expect(loads).toEqual(['Main::__construct -> Module::register_hooks', 'Module::register_hooks -> Controller::register_hooks']);
-    expect(shortestPath(db, lookup(db, 'Main::__construct')!, lookup(db, 'Items::register_routes')!, 8)).toBe(null);
-    const path = shortestPath(db, lookup(db, 'Main::__construct')!, lookup(db, 'Items::register_routes')!, 8, 0.3)!;
-    expect(path.map((step) => step.qname)).toEqual(['Main::__construct', 'Module::register_hooks', 'Controller::register_hooks', 'rest_api_init', 'Items::register_routes']);
+    const loads = (
+      db.db
+        .prepare(
+          `SELECT s.qname src, d.qname dst FROM edges e JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type = 'php:loads' ORDER BY 1, 2`,
+        )
+        .all() as { src: string; dst: string }[]
+    ).map((r) => `${r.src} -> ${r.dst}`);
+    expect(loads).toEqual([
+      'Main::__construct -> Module::register_hooks',
+      'Module::register_hooks -> Controller::register_hooks',
+    ]);
+    expect(shortestPath(db, lookup(db, 'Main::__construct')!, lookup(db, 'Items::register_routes')!, 8)).toBe(
+      null,
+    );
+    const path = shortestPath(
+      db,
+      lookup(db, 'Main::__construct')!,
+      lookup(db, 'Items::register_routes')!,
+      8,
+      0.3,
+    )!;
+    expect(path.map((step) => step.qname)).toEqual([
+      'Main::__construct',
+      'Module::register_hooks',
+      'Controller::register_hooks',
+      'rest_api_init',
+      'Items::register_routes',
+    ]);
   });
 
   test('settings fields named by the keys a method returns, and a block rendered through $this', async () => {
-    const db = await build({ 'settings.php': `<?php
+    const db = await build({
+      'settings.php': `<?php
 abstract class Block {
 	abstract public static function get_name(): string;
 	public function register_block(): void { $args = []; $args['render_callback'] = [ $this, 'render' ]; register_block_type( static::get_name(), $args ); }
@@ -90,13 +116,21 @@ final class Options {
 		foreach ( $this->get_fields() as $name => $field ) { add_settings_field( $name, 'Label', [ $this, 'render_field' ], static::get_slug() ); }
 	}
 }
-` });
-    expect(findEntity(db, { kind: 'setting' }).items.map((s) => s.name).sort()).toEqual(['acme_count', 'acme_title']);
-    expect(findEntity(db, { name: 'acme/hero', kind: 'block' }).items[0]!.handlers?.map((h) => h.qname)).toEqual(['Hero::render']);
+`,
+    });
+    expect(
+      findEntity(db, { kind: 'setting' })
+        .items.map((s) => s.name)
+        .sort(),
+    ).toEqual(['acme_count', 'acme_title']);
+    expect(
+      findEntity(db, { name: 'acme/hero', kind: 'block' }).items[0]!.handlers?.map((h) => h.qname),
+    ).toEqual(['Hero::render']);
   });
 
   test('a WP-CLI table built from a class list names each command and its handler', async () => {
-    const db = await build({ 'cli.php': `<?php
+    const db = await build({
+      'cli.php': `<?php
 final class Health { public static function get_name(): string { return 'health'; } public static function run(): void {} }
 final class Cli {
 	public function register_commands(): void {
@@ -110,9 +144,12 @@ final class Cli {
 		}, [] );
 	}
 }
-` });
+`,
+    });
     const commands = findEntity(db, { kind: 'cli_command' }).items;
-    expect(commands.map((c) => [c.name, c.handlers?.map((h) => h.qname)])).toEqual([['acme health', ['Health::run']]]);
+    expect(commands.map((c) => [c.name, c.handlers?.map((h) => h.qname)])).toEqual([
+      ['acme health', ['Health::run']],
+    ]);
   });
 
   test('PHP writing Interactivity directives binds to the store, by namespace or by member', async () => {
@@ -127,6 +164,11 @@ final class Player {
     });
     const wiring = namedEntityWiring(db, 'what wires acme/player');
     expect(wiring.map((e) => e.name)).toEqual(['acme/player']);
-    expect(wiring[0]!.symbols.filter((s) => s.edge === 'wordpress:binds').map((s) => s.qname).sort()).toEqual(['Player::button', 'Player::wrap']);
+    expect(
+      wiring[0]!.symbols
+        .filter((s) => s.edge === 'wordpress:binds')
+        .map((s) => s.qname)
+        .sort(),
+    ).toEqual(['Player::button', 'Player::wrap']);
   });
 });

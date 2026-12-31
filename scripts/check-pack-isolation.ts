@@ -24,20 +24,40 @@ const CORE_GLOB = 'packages/*/src/**/*.ts';
  * `<!doctype html>` for Frappe's `doctype`.
  */
 const FORBIDDEN = [
-  'wordpress', 'wp:', 'wp_', 'add_action', 'add_filter', 'do_action', 'apply_filters',
-  'shortcode', 'wpdb', 'post_type', 'taxonomy',
-  'frappe', 'doctype', 'doc_events', 'hooks.py', 'whitelist',
-  'laravel', 'symfony', 'django', 'flask', 'rails',
-  'react', 'nextjs', 'next.js', 'vue', 'angular', 'express',
+  'wordpress',
+  'wp:',
+  'wp_',
+  'add_action',
+  'add_filter',
+  'do_action',
+  'apply_filters',
+  'shortcode',
+  'wpdb',
+  'post_type',
+  'taxonomy',
+  'frappe',
+  'doctype',
+  'doc_events',
+  'hooks.py',
+  'whitelist',
+  'laravel',
+  'symfony',
+  'django',
+  'flask',
+  'rails',
+  'react',
+  'nextjs',
+  'next.js',
+  'vue',
+  'angular',
+  'express',
 ];
 
 /** Literal phrases that contain a forbidden term but are not framework references. */
 const BENIGN = ['<!doctype html>'];
 
 /** Files permitted to name a pack, because wiring has to live somewhere. */
-const ALLOWLIST = new Set([
-  'packages/registry/src/packs.ts',
-]);
+const ALLOWLIST = new Set(['packages/registry/src/packs.ts']);
 
 interface Violation {
   file: string;
@@ -83,11 +103,21 @@ for await (const file of glob(CORE_GLOB, { cwd: '.' })) {
         ? new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
         : new RegExp(`\\b${term}\\b`);
       if (pattern.test(haystack)) {
-        violations.push({ file: normalized, line: i + 1, text: raw.trim(), rule: `forbidden term "${term}"` });
+        violations.push({
+          file: normalized,
+          line: i + 1,
+          text: raw.trim(),
+          rule: `forbidden term "${term}"`,
+        });
       }
     }
     if (/from\s+['"](\.\.\/)*packs\//.test(raw) || /require\(['"].*\/packs\//.test(raw)) {
-      violations.push({ file: normalized, line: i + 1, text: raw.trim(), rule: 'core imports a pack directly' });
+      violations.push({
+        file: normalized,
+        line: i + 1,
+        text: raw.trim(),
+        rule: 'core imports a pack directly',
+      });
     }
   }
 }

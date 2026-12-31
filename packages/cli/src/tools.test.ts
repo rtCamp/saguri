@@ -76,7 +76,9 @@ describe('tool subcommands', () => {
   });
 
   test('usage and help name every parameter', () => {
-    expect(usage(tool('callers'))).toBe('callers <symbol> [--limit n] [--min-confidence n] [--provenance a,b]');
+    expect(usage(tool('callers'))).toBe(
+      'callers <symbol> [--limit n] [--min-confidence n] [--provenance a,b]',
+    );
     expect(help(tool('callers'))).toContain('--provenance');
   });
 

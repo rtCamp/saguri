@@ -28,7 +28,11 @@ const CALLABLE: Record<string, string> = {
   method_declaration: 'method',
 };
 
-const ANONYMOUS_CALLABLE = ['anonymous_function_creation_expression', 'anonymous_function', 'arrow_function'] as const;
+const ANONYMOUS_CALLABLE = [
+  'anonymous_function_creation_expression',
+  'anonymous_function',
+  'arrow_function',
+] as const;
 
 /** Expressions whose value is whatever the thing they call returns. */
 const CALL_EXPRESSIONS = ['function_call_expression', 'member_call_expression', 'scoped_call_expression'];
@@ -100,7 +104,9 @@ class Context {
   #nextScopeId = 0;
 
   readonly source: string;
-  constructor(source: string) { this.source = source; }
+  constructor(source: string) {
+    this.source = source;
+  }
 
   get scope(): number | null {
     return this.stack.at(-1) ?? null;
@@ -204,7 +210,17 @@ export function extractPhp(input: ExtractInput): ExtractResult {
     const file = ctx.symbols[0]!;
     file.meta = { ...file.meta, untypedGlobalWrites: [...ctx.untypedGlobalWrites].sort() };
   }
-  for(const ref of ctx.refs)if(ref.name === 'spl_autoload_register')ref.meta={...ref.meta,class_loading:{classification:'partial_runtime',unresolved:true,callback:ref.meta?.args,candidates:[]}};
+  for (const ref of ctx.refs)
+    if (ref.name === 'spl_autoload_register')
+      ref.meta = {
+        ...ref.meta,
+        class_loading: {
+          classification: 'partial_runtime',
+          unresolved: true,
+          callback: ref.meta?.args,
+          candidates: [],
+        },
+      };
 
   return {
     scopes: ctx.scopes,
@@ -267,14 +283,27 @@ function visit(node: Node, ctx: Context, input: ExtractInput): void {
       // `Foo::class` names a class without constructing it.
       const named = classReference(node, ctx);
       const pos = positionOf(node);
-      if (named) ctx.addRef({ scopeLocalId: ctx.scope, name: named.split('\\').pop()!, receiver: null, role: 'read', line: pos.lineStart, col: pos.colStart, off: pos.offStart, qualified: named });
+      if (named)
+        ctx.addRef({
+          scopeLocalId: ctx.scope,
+          name: named.split('\\').pop()!,
+          receiver: null,
+          role: 'read',
+          line: pos.lineStart,
+          col: pos.colStart,
+          off: pos.offStart,
+          qualified: named,
+        });
       break;
     }
     case 'return_statement': {
       const value = node.namedChildren[0];
       const classes = value?.type === 'array_creation_expression' ? onlyClassNames(value) : [];
       if (classes.length > 0) classListRefs(classes, ctx, 'return');
-      if (value?.type === 'array_creation_expression') { recordReturnedKeys(value, ctx); recordReturnedRows(value, ctx); }
+      if (value?.type === 'array_creation_expression') {
+        recordReturnedKeys(value, ctx);
+        recordReturnedRows(value, ctx);
+      }
       break;
     }
     case 'object_creation_expression':
@@ -340,7 +369,9 @@ function visitNamespace(node: Node, ctx: Context, input: ExtractInput): void {
   visitChildren(node, ctx, input);
   ctx.closeScope();
 
-  const hasBody = node.namedChildren.some((c) => c.type === 'compound_statement' || c.type === 'declaration_list');
+  const hasBody = node.namedChildren.some(
+    (c) => c.type === 'compound_statement' || c.type === 'declaration_list',
+  );
   if (hasBody) ctx.namespace = previous;
 }
 
@@ -350,36 +381,52 @@ function visitUse(node: Node, ctx: Context): void {
 
   // `use const` / `use function`: the keyword sits on the declaration in the
   // WASM grammar and on each clause in the native one.
-  const memberKind = (n: Node) => n.children.find((c) => c.type === 'const' || c.type === 'function')?.type as 'const' | 'function' | undefined;
+  const memberKind = (n: Node) =>
+    n.children.find((c) => c.type === 'const' || c.type === 'function')?.type as
+      | 'const'
+      | 'function'
+      | undefined;
   const declared = memberKind(node);
   // `use Lib\{A, B as C}`: each group member is relative to the declaration's
   // prefix. The WASM grammar calls them group clauses, the native one use clauses.
   const group = node.namedChildren.find((c) => c.type === 'namespace_use_group');
-  const prefix = group ? node.namedChildren.find((c) => c.type === 'namespace_name')?.text ?? '' : '';
+  const prefix = group ? (node.namedChildren.find((c) => c.type === 'namespace_name')?.text ?? '') : '';
   const clauses = group ? group.namedChildren : node.namedChildren;
   for (const clause of clauses) {
     if (clause.type !== 'namespace_use_clause' && clause.type !== 'namespace_use_group_clause') continue;
     const member = declared ?? memberKind(clause);
 
-    const target = clause.namedChildren.find((c) => c.type === 'qualified_name' || c.type === 'namespace_name' || c.type === 'name');
+    const target = clause.namedChildren.find(
+      (c) => c.type === 'qualified_name' || c.type === 'namespace_name' || c.type === 'name',
+    );
     if (!target) continue;
 
     const qname = normaliseQualified(prefix ? `${prefix}\\${target.text}` : target.text);
     const alias = clause.namedChildren.find((c) => c.type === 'namespace_aliasing_clause');
-    const localName = fieldText(clause,'alias') ?? (alias
-      ? (alias.namedChildren.find((c) => c.type === 'name')?.text ?? qname.split('\\').pop()!)
-      : qname.split('\\').pop()!);
+    const localName =
+      fieldText(clause, 'alias') ??
+      (alias
+        ? (alias.namedChildren.find((c) => c.type === 'name')?.text ?? qname.split('\\').pop()!)
+        : qname.split('\\').pop()!);
 
     // PHP has no separate module path: `use App\Models\User` names the target
     // and its origin at once, so the namespace prefix is the source.
     const namespacePrefix = qname.split('\\').slice(0, -1).join('\\');
     const binding: ExtractedBinding = {
-      scopeLocalId: scope, localName, targetQname: qname, kind: 'use',
+      scopeLocalId: scope,
+      localName,
+      targetQname: qname,
+      kind: 'use',
       ...(namespacePrefix ? { sourceModule: namespacePrefix } : {}),
     };
     ctx.bindings.push(binding);
     if (member) ctx.memberImports.set(binding, member);
-    ctx.imports.push({ specifier: qname, scopeLocalId: scope, line: positionOf(clause).lineStart, kind: 'use' });
+    ctx.imports.push({
+      specifier: qname,
+      scopeLocalId: scope,
+      line: positionOf(clause).lineStart,
+      kind: 'use',
+    });
   }
 }
 
@@ -458,10 +505,13 @@ function qualifiedClassName(ctx: Context, text: string): string | null {
   if (text.startsWith('\\')) return normaliseQualified(text);
   const [head, ...rest] = text.split('\\');
   // Only an import in force here: each namespace block has its own.
-  const imported = ctx.bindings.find((b) => b.kind === 'use' && b.localName === head && ctx.stack.includes(b.scopeLocalId));
+  const imported = ctx.bindings.find(
+    (b) => b.kind === 'use' && b.localName === head && ctx.stack.includes(b.scopeLocalId),
+  );
   // `Mods\One` under `use Vendor\Modules as Mods` is `Vendor\Modules\One`. A
   // bare imported name is the import binding's to answer, as before.
-  if (imported) return rest.length > 0 && imported.targetQname ? [imported.targetQname, ...rest].join('\\') : null;
+  if (imported)
+    return rest.length > 0 && imported.targetQname ? [imported.targetQname, ...rest].join('\\') : null;
   if (!ctx.namespace || text.startsWith('namespace\\')) return null;
   return qualify(ctx.namespace, text);
 }
@@ -564,14 +614,23 @@ function visitCallable(node: Node, ctx: Context, input: ExtractInput): void {
   // class (or a subclass without one) is constructed, and a private method is
   // never overridden, so a call to it cannot dispatch anywhere else.
   const constructor = isMethod && name.toLowerCase() === '__construct';
-  const isPrivate = isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'private');
+  const isPrivate =
+    isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'private');
   // Protected is recorded too: a framework that exposes only public methods
   // (WP-CLI subcommands, for one) must be able to tell them apart.
-  const isProtected = isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'protected');
+  const isProtected =
+    isMethod && node.namedChildren.some((c) => c.type === 'visibility_modifier' && c.text === 'protected');
   const isStatic = isMethod && node.namedChildren.some((c) => c.type === 'static_modifier');
   const doc = docOf(node, input).doc;
-  const returnsSelf = isMethod && /^\??(self|static|\$this)$/i.test(returnType?.text ?? /@return\s+([^\s*]+)/.exec(doc ?? '')?.[1] ?? '');
-  const facts = { ...(returnsSelf ? { returnsSelf } : {}), ...(constructor ? { initializer: true } : {}), ...(isPrivate ? { visibility: 'private' } : isProtected ? { visibility: 'protected' } : {}), ...(isStatic ? { static: true } : {}) };
+  const returnsSelf =
+    isMethod &&
+    /^\??(self|static|\$this)$/i.test(returnType?.text ?? /@return\s+([^\s*]+)/.exec(doc ?? '')?.[1] ?? '');
+  const facts = {
+    ...(returnsSelf ? { returnsSelf } : {}),
+    ...(constructor ? { initializer: true } : {}),
+    ...(isPrivate ? { visibility: 'private' } : isProtected ? { visibility: 'protected' } : {}),
+    ...(isStatic ? { static: true } : {}),
+  };
   const arity = arityOf(node).meta;
   ctx.addSymbol({
     scopeLocalId: outer,
@@ -660,24 +719,24 @@ function visitAnonymous(node: Node, ctx: Context, input: ExtractInput): void {
  * enclosing variables by value; a `function () use ( $c )` only the ones it
  * names. A parameter of the same name shadows either way.
  */
-function closureLoopClasses(
-  node: Node,
-  outer: Context['loopClasses'],
-): Context['loopClasses'] {
+function closureLoopClasses(node: Node, outer: Context['loopClasses']): Context['loopClasses'] {
   if (outer.size === 0) return outer;
   const params = new Set(
     (field(node, 'parameters')?.namedChildren ?? [])
       .map((param) => field(param, 'name')?.text)
       .filter((name): name is string => !!name),
   );
-  const captured = node.type === 'arrow_function'
-    ? null
-    : new Set(
-      (node.namedChildren.find((c) => c.type === 'anonymous_function_use_clause')?.namedChildren ?? [])
-        .map((c) => (c.type === 'by_ref' ? c.namedChildren[0] : c)?.text)
-        .filter((name): name is string => !!name),
-    );
-  return new Map([...outer].filter(([name]) => !params.has(name) && (captured === null || captured.has(name))));
+  const captured =
+    node.type === 'arrow_function'
+      ? null
+      : new Set(
+          (node.namedChildren.find((c) => c.type === 'anonymous_function_use_clause')?.namedChildren ?? [])
+            .map((c) => (c.type === 'by_ref' ? c.namedChildren[0] : c)?.text)
+            .filter((name): name is string => !!name),
+        );
+  return new Map(
+    [...outer].filter(([name]) => !params.has(name) && (captured === null || captured.has(name))),
+  );
 }
 
 /**
@@ -690,8 +749,20 @@ function closureLoopClasses(
  * enclosing class as the target.
  */
 const NON_NOMINAL_TYPES = new Set([
-  'string', 'int', 'float', 'bool', 'array', 'object', 'mixed', 'callable',
-  'iterable', 'void', 'null', 'false', 'true', 'never',
+  'string',
+  'int',
+  'float',
+  'bool',
+  'array',
+  'object',
+  'mixed',
+  'callable',
+  'iterable',
+  'void',
+  'null',
+  'false',
+  'true',
+  'never',
 ]);
 
 /**
@@ -710,7 +781,9 @@ const NON_NOMINAL_TYPES = new Set([
  * excluding them on a declared count would have been a false answer rather than
  * a missing one.
  */
-function arityOf(node: Node): { meta: { arity: { min: number; max: number | null } } } | Record<string, never> {
+function arityOf(
+  node: Node,
+): { meta: { arity: { min: number; max: number | null } } } | Record<string, never> {
   const params = field(node, 'parameters') ?? node.namedChildren.find((c) => c.type === 'formal_parameters');
   if (!params) return {};
 
@@ -752,9 +825,10 @@ function bindParameters(node: Node, ctx: Context, doc?: string): void {
     if (!nameNode) continue;
     const typeNode = field(param, 'type');
     const typeName = typeNode ? normaliseQualified(stripNullable(typeNode.text)) : null;
-    const nominal = (typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null)
-      ?? documented.get(nameNode.text)
-      ?? null;
+    const nominal =
+      (typeName && !NON_NOMINAL_TYPES.has(typeName.toLowerCase()) ? typeName : null) ??
+      documented.get(nameNode.text) ??
+      null;
     ctx.bindings.push({
       scopeLocalId: scope,
       localName: nameNode.text,
@@ -837,7 +911,9 @@ function thisProperty(node: Node | null): string | null {
   if (node?.type !== 'member_access_expression') return null;
   const object = field(node, 'object');
   const name = field(node, 'name');
-  return object?.type === 'variable_name' && object.text === '$this' && name?.type === 'name' ? name.text : null;
+  return object?.type === 'variable_name' && object.text === '$this' && name?.type === 'name'
+    ? name.text
+    : null;
 }
 
 function bindAssignment(node: Node, ctx: Context): void {
@@ -853,10 +929,13 @@ function bindAssignment(node: Node, ctx: Context): void {
 
   if (left.type === 'variable_name') {
     const named = classNameString(right);
-    if (named) ctx.stringClasses.set(left.text, named); else ctx.stringClasses.delete(left.text);
+    if (named) ctx.stringClasses.set(left.text, named);
+    else ctx.stringClasses.delete(left.text);
   }
-  const created = right.type === 'object_creation_expression' && right.namedChildren[0]?.type === 'variable_name'
-    ? ctx.stringClasses.get(right.namedChildren[0]!.text) ?? null : null;
+  const created =
+    right.type === 'object_creation_expression' && right.namedChildren[0]?.type === 'variable_name'
+      ? (ctx.stringClasses.get(right.namedChildren[0]!.text) ?? null)
+      : null;
   const type = newlyCreatedType(right) ?? created;
   // `$GLOBALS['plug'] = ...` counts as a write of `$plug`, but states no type
   // for it: a binding named `$plug` in this scope would merge with the local
@@ -866,9 +945,16 @@ function bindAssignment(node: Node, ctx: Context): void {
   recordGlobalWrite(left, ctx, type !== null && left.type === 'variable_name');
   if (!type) {
     if (right.type === 'variable_name' && ctx.containerScope !== null && /^\$this->\w+$/.test(left.text)) {
-      const parameter = ctx.bindings.findLast((b) => b.scopeLocalId === ctx.scope && b.kind === 'param' && b.localName === right.text);
+      const parameter = ctx.bindings.findLast(
+        (b) => b.scopeLocalId === ctx.scope && b.kind === 'param' && b.localName === right.text,
+      );
       if (parameter?.targetQname) {
-        ctx.parameterFields.push({ scopeLocalId: ctx.containerScope, localName: left.text, targetQname: parameter.targetQname, kind: 'field' });
+        ctx.parameterFields.push({
+          scopeLocalId: ctx.containerScope,
+          localName: left.text,
+          targetQname: parameter.targetQname,
+          kind: 'field',
+        });
       }
     }
     return;
@@ -1021,7 +1107,14 @@ function recordGlobalWrite(left: Node, ctx: Context, typed = false): void {
 }
 
 /** What a `foreach` header can write: its value, or its key and value. */
-const FOREACH_TARGETS = ['variable_name', 'pair', 'by_ref', 'list_literal', 'array_creation_expression', 'subscript_expression'];
+const FOREACH_TARGETS = [
+  'variable_name',
+  'pair',
+  'by_ref',
+  'list_literal',
+  'array_creation_expression',
+  'subscript_expression',
+];
 
 /**
  * The variables a destructuring target or a loop header writes.
@@ -1050,7 +1143,8 @@ function writtenTargets(node: Node): Node[] {
       // The grammar flattens `list('k' => $v)` into siblings, so a key is the
       // named child a `=>` follows.
       return node.children.flatMap((child, i) =>
-        !child?.isNamed || node.children[i + 1]?.type === '=>' ? [] : writtenTargets(child));
+        !child?.isNamed || node.children[i + 1]?.type === '=>' ? [] : writtenTargets(child),
+      );
     default:
       return [];
   }
@@ -1074,7 +1168,8 @@ function readsGlobal(ctx: Context, name: string): boolean {
   let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
   while (scope) {
     const id = scope.localId;
-    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return true;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global'))
+      return true;
     if (scope.kind !== 'block') return scope.kind === 'file' || scope.kind === 'namespace';
     scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
   }
@@ -1096,7 +1191,8 @@ function scopeForAssignment(ctx: Context, name: string): number | null {
   let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
   while (scope) {
     const id = scope.localId;
-    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return id;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global'))
+      return id;
     if (scope.kind !== 'block') break;
     scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
   }
@@ -1122,9 +1218,11 @@ function newlyCreatedType(node: Node): string | null {
  * is the guessing this is meant to replace.
  */
 function propertyType(node: Node, doc: string | undefined): string | null {
-  const declared = field(node, 'type') ?? node.namedChildren.find(
-    (c) => ['named_type', 'primitive_type', 'optional_type', 'union_type'].includes(c.type),
-  );
+  const declared =
+    field(node, 'type') ??
+    node.namedChildren.find((c) =>
+      ['named_type', 'primitive_type', 'optional_type', 'union_type'].includes(c.type),
+    );
   if (declared) {
     const text = stripNullable(declared.text);
     if (!text.includes('|') && !NON_NOMINAL_TYPES.has(text.toLowerCase())) return normaliseQualified(text);
@@ -1154,7 +1252,9 @@ function returnTypeNode(node: Node): Node | null {
   if (params < 0) return null;
   const next = node.namedChildren[params + 1];
   if (!next) return null;
-  return ['named_type', 'primitive_type', 'optional_type', 'union_type', 'qualified_name', 'name'].includes(next.type)
+  return ['named_type', 'primitive_type', 'optional_type', 'union_type', 'qualified_name', 'name'].includes(
+    next.type,
+  )
     ? next
     : null;
 }
@@ -1162,7 +1262,12 @@ function returnTypeNode(node: Node): Node | null {
 function pushReturnTypeRef(ctx: Context, node: Node): void {
   const text = stripNullable(node.text);
   // Builtins carry no graph value.
-  if (/^(void|int|string|bool|float|array|mixed|never|null|callable|iterable|object|static|self|false|true)$/i.test(text)) return;
+  if (
+    /^(void|int|string|bool|float|array|mixed|never|null|callable|iterable|object|static|self|false|true)$/i.test(
+      text,
+    )
+  )
+    return;
   const pos = positionOf(node);
   const qualified = writtenClass(ctx, text);
   ctx.addRef({
@@ -1190,7 +1295,10 @@ function docParamTypes(doc: string | undefined): Map<string, string> {
 
 /** One nominal type as written, or null for a union, a nullable pair, or a builtin. */
 function singleNominalType(written: string): string | null {
-  const arms = written.replace(/\[\]$/, '').split('|').filter((a) => a.toLowerCase() !== 'null');
+  const arms = written
+    .replace(/\[\]$/, '')
+    .split('|')
+    .filter((a) => a.toLowerCase() !== 'null');
   if (arms.length !== 1) return null;
   const type = stripNullable(arms[0]!);
   if (!type || !/^[\\\w]+$/.test(type) || NON_NOMINAL_TYPES.has(type.toLowerCase())) return null;
@@ -1255,7 +1363,8 @@ function visitProperty(node: Node, ctx: Context, input: ExtractInput): void {
     // The WASM grammar wraps the default in a `property_initializer`; the
     // native one puts the value directly after the variable.
     const written = element.namedChildren.find((c) => c.startIndex > variable.startIndex);
-    const initial = written?.type === 'property_initializer' ? written.namedChildren.at(-1) ?? null : written ?? null;
+    const initial =
+      written?.type === 'property_initializer' ? (written.namedChildren.at(-1) ?? null) : (written ?? null);
     const value = initial ? stringLiteral(initial) : null;
     const isStatic = node.namedChildren.some((c) => c.type === 'static_modifier');
     ctx.addSymbol({
@@ -1276,7 +1385,9 @@ function visitConst(node: Node, ctx: Context, input: ExtractInput): void {
     const nameNode = element.namedChildren.find((c) => c.type === 'name') ?? element.child(0);
     if (!nameNode) continue;
 
-    const qname = ctx.container ? `${ctx.container}::${nameNode.text}` : qualify(ctx.namespace, nameNode.text);
+    const qname = ctx.container
+      ? `${ctx.container}::${nameNode.text}`
+      : qualify(ctx.namespace, nameNode.text);
     // A plain string value is kept so a framework pass can read
     // `add_action( self::HOOK, ... )` as the hook it names. Concatenations and
     // interpolations are not values anyone can state without evaluating code.
@@ -1341,17 +1452,25 @@ function visitMethodCall(node: Node, ctx: Context): void {
   // Recorded as the offset of the inner call's own reference, which the resolver
   // can join to once that reference has an answer.
   // `( new Job() )->run()` is the same with a class in place of the call.
-  const made = receiverNode?.type === 'parenthesized_expression' ? receiverNode.namedChildren[0] : receiverNode;
-  const inner = made && CALL_EXPRESSIONS.includes(made.type)
-    ? field(made, 'name') ?? field(made, 'function')
-    : made?.type === 'object_creation_expression' ? made.namedChildren[0] ?? null : null;
+  const made =
+    receiverNode?.type === 'parenthesized_expression' ? receiverNode.namedChildren[0] : receiverNode;
+  const inner =
+    made && CALL_EXPRESSIONS.includes(made.type)
+      ? (field(made, 'name') ?? field(made, 'function'))
+      : made?.type === 'object_creation_expression'
+        ? (made.namedChildren[0] ?? null)
+        : null;
   // `shop()->cart->add()`: the property of what the inner call returns.
   const holder = receiverNode?.type === 'member_access_expression' ? field(receiverNode, 'object') : null;
-  const holderCall = holder && CALL_EXPRESSIONS.includes(holder.type) ? field(holder, 'name') ?? field(holder, 'function') : null;
+  const holderCall =
+    holder && CALL_EXPRESSIONS.includes(holder.type)
+      ? (field(holder, 'name') ?? field(holder, 'function'))
+      : null;
 
-  const listed = node.type === 'scoped_call_expression' && receiverNode?.type === 'variable_name'
-    ? ctx.loopClasses.get(receiverNode.text)
-    : undefined;
+  const listed =
+    node.type === 'scoped_call_expression' && receiverNode?.type === 'variable_name'
+      ? ctx.loopClasses.get(receiverNode.text)
+      : undefined;
   if (listed) {
     // `$class_name::instance()` over a list of classes calls it on each of them.
     // One meta for all: an assignment of the result flows from every one, and
@@ -1378,14 +1497,18 @@ function visitMethodCall(node: Node, ctx: Context): void {
   const writtenReceiver = partial ? `\\${partial}` : receiverText(receiverNode);
   // A global read either way: `$GLOBALS['db']->query()` anywhere, and a plain
   // `$db->query()` at file or namespace level, where every variable is global.
-  const globalReceiver = !writtenReceiver ? null
-    : globalKey(writtenReceiver)
-      ?? (receiverNode?.type === 'variable_name' && writtenReceiver !== '$this' && atGlobalLevel(ctx)
-        ? writtenReceiver : null);
+  const globalReceiver = !writtenReceiver
+    ? null
+    : (globalKey(writtenReceiver) ??
+      (receiverNode?.type === 'variable_name' && writtenReceiver !== '$this' && atGlobalLevel(ctx)
+        ? writtenReceiver
+        : null));
   const genericReceiver = writtenReceiver ? elementKey(writtenReceiver) : null;
-  const statedGeneric = genericReceiver !== writtenReceiver && ctx.stack.some((scope) =>
-    ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === genericReceiver),
-  );
+  const statedGeneric =
+    genericReceiver !== writtenReceiver &&
+    ctx.stack.some((scope) =>
+      ctx.bindings.some((b) => b.scopeLocalId === scope && b.localName === genericReceiver),
+    );
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: nameNode.text,
@@ -1423,7 +1546,17 @@ function visitObjectCreation(node: Node, ctx: Context): void {
   if (variable && named) {
     // `new $class()` where `$class` holds one class name.
     const pos = positionOf(variable);
-    ctx.addRef({ scopeLocalId: ctx.scope, name: named.split('\\').pop()!, receiver: null, role: 'new', line: pos.lineStart, col: pos.colStart, off: pos.offStart, qualified: named, meta: { classString: true } });
+    ctx.addRef({
+      scopeLocalId: ctx.scope,
+      name: named.split('\\').pop()!,
+      receiver: null,
+      role: 'new',
+      line: pos.lineStart,
+      col: pos.colStart,
+      off: pos.offStart,
+      qualified: named,
+      meta: { classString: true },
+    });
     return;
   }
   const listed = variable?.type === 'variable_name' ? ctx.loopClasses.get(variable.text) : undefined;
@@ -1481,7 +1614,9 @@ function visitObjectCreation(node: Node, ctx: Context): void {
  */
 function classListConstants(classNode: Node): Map<string, Node[]> {
   const lists = new Map<string, Node[]>();
-  const body = classNode.namedChildren.find((c) => c.type === 'declaration_list' || c.type === 'enum_declaration_list');
+  const body = classNode.namedChildren.find(
+    (c) => c.type === 'declaration_list' || c.type === 'enum_declaration_list',
+  );
   for (const declaration of body?.namedChildren ?? []) {
     if (declaration.type !== 'const_declaration') continue;
     for (const element of declaration.namedChildren) {
@@ -1544,7 +1679,8 @@ function recordReturnedKeys(array: Node, ctx: Context): void {
  */
 function recordReturnedRows(array: Node, ctx: Context): void {
   if (!ctx.callable) return;
-  const rows = array.namedChildren.map((element) => element.namedChildren[0])
+  const rows = array.namedChildren
+    .map((element) => element.namedChildren[0])
     .filter((row) => row?.type === 'array_creation_expression' && /callback['"]\s*=>/.test(row.text))
     .map((row) => argumentLiteral(row!, ctx));
   if (rows.length) (ctx.callable.meta ??= {}).returnsRows = rows;
@@ -1554,8 +1690,14 @@ function recordReturnedRows(array: Node, ctx: Context): void {
 function insideArguments(node: Node): boolean {
   for (let current = node.parent; current; current = current.parent) {
     if (current.type === 'arguments') return true;
-    if (current.type.endsWith('_statement') || current.type === 'compound_statement' || current.type === 'method_declaration'
-      || current.type === 'function_definition' || current.type === 'program') return false;
+    if (
+      current.type.endsWith('_statement') ||
+      current.type === 'compound_statement' ||
+      current.type === 'method_declaration' ||
+      current.type === 'function_definition' ||
+      current.type === 'program'
+    )
+      return false;
   }
   return false;
 }
@@ -1576,10 +1718,20 @@ function callableArrayRef(node: Node, ctx: Context, role: 'call' | 'read'): void
   let receiver: string | null = null;
   if (written === '$this' || written.toUpperCase() === '__CLASS__') receiver = '$this';
   else if (/^(?:self|static)::class$/i.test(written)) receiver = written.split('::')[0]!.toLowerCase();
-  else if (first.type === 'class_constant_access_expression' && /::class$/i.test(written)) receiver = written.slice(0, -7);
+  else if (first.type === 'class_constant_access_expression' && /::class$/i.test(written))
+    receiver = written.slice(0, -7);
   if (!receiver) return;
   const pos = positionOf(second);
-  ctx.addRef({ scopeLocalId: ctx.scope, name: method, receiver, role, line: pos.lineStart, col: pos.colStart, off: pos.offStart, meta: { callable: true } });
+  ctx.addRef({
+    scopeLocalId: ctx.scope,
+    name: method,
+    receiver,
+    role,
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
+    meta: { callable: true },
+  });
 }
 
 /** Every entry an `X::class`; `[ Foo::class, 'method' ]` is a callback, not a list. */
@@ -1723,21 +1875,31 @@ function visitForeach(node: Node, ctx: Context, input: ExtractInput): void {
 /** An assignment to the variable in this function's own body -- not in a
  *  closure or nested declaration, whose variables are its own. */
 function reassigns(node: Node, variable: string): boolean {
-  if ((node.type === 'assignment_expression' || node.type === 'reference_assignment_expression')
-    && field(node, 'left')?.text === variable) return true;
-  return node.namedChildren.some((child) =>
-    !OWN_VARIABLES.includes(child.type) && reassigns(child, variable));
+  if (
+    (node.type === 'assignment_expression' || node.type === 'reference_assignment_expression') &&
+    field(node, 'left')?.text === variable
+  )
+    return true;
+  return node.namedChildren.some(
+    (child) => !OWN_VARIABLES.includes(child.type) && reassigns(child, variable),
+  );
 }
 
 const OWN_VARIABLES = [
-  ...ANONYMOUS_CALLABLE, 'function_definition', 'method_declaration', 'class_declaration',
+  ...ANONYMOUS_CALLABLE,
+  'function_definition',
+  'method_declaration',
+  'class_declaration',
 ];
 
 /** The body of `new class(...) { ... }`, or null for `new Foo(...)`. */
 function anonymousClassBody(node: Node): Node | null {
-  const children=node.namedChildren;
-  return children.find((c) => c.type === 'declaration_list') ??
-    children.find((c) => c.type === 'anonymous_class')?.childForFieldName('body') ?? null;
+  const children = node.namedChildren;
+  return (
+    children.find((c) => c.type === 'declaration_list') ??
+    children.find((c) => c.type === 'anonymous_class')?.childForFieldName('body') ??
+    null
+  );
 }
 
 /**
@@ -1788,8 +1950,8 @@ function visitAnonymousClass(node: Node, ctx: Context, input: ExtractInput): voi
     meta: { anonymous: true },
   });
 
-  pushBaseRefs(node.namedChildren.find((c)=>c.type==='anonymous_class') ?? node, ctx);
-  bindSelf(ctx, qname, node.namedChildren.find((c)=>c.type==='anonymous_class') ?? node);
+  pushBaseRefs(node.namedChildren.find((c) => c.type === 'anonymous_class') ?? node, ctx);
+  bindSelf(ctx, qname, node.namedChildren.find((c) => c.type === 'anonymous_class') ?? node);
   visitChildren(body, ctx, input);
   ctx.closeScope();
   ctx.container = previousContainer;
@@ -1801,9 +1963,25 @@ function visitInclude(node: Node, ctx: Context): void {
   const argument = node.namedChildren[0];
   if (!argument) return;
   const literal = stringLiteral(argument);
-  if(literal === null) {
-    const pos=positionOf(node);
-    ctx.addRef({scopeLocalId:ctx.scope,name:node.type.startsWith('require')?'require':'include',receiver:null,role:'call',line:pos.lineStart,col:pos.colStart,off:pos.offStart,meta:{class_loading:{classification:'partial_runtime',unresolved:true,expression:argument.text,candidates:[]}}});
+  if (literal === null) {
+    const pos = positionOf(node);
+    ctx.addRef({
+      scopeLocalId: ctx.scope,
+      name: node.type.startsWith('require') ? 'require' : 'include',
+      receiver: null,
+      role: 'call',
+      line: pos.lineStart,
+      col: pos.colStart,
+      off: pos.offStart,
+      meta: {
+        class_loading: {
+          classification: 'partial_runtime',
+          unresolved: true,
+          expression: argument.text,
+          candidates: [],
+        },
+      },
+    });
   }
   ctx.imports.push({
     specifier: literal ?? argument.text,
@@ -1831,8 +2009,10 @@ function callMeta(
   const assigns = pending && pending.off === node.startIndex ? { assigns: pending.name } : {};
   if (pending && pending.off === node.startIndex) ctx.assignTo = null;
 
-  const doc = docCommentAbove(node.parent?.type === 'expression_statement' ? node.parent : node, ctx.source, ['comment']);
-  const meta = { ...args, ...assigns, ...extra, ...(doc ? {doc} : {}) };
+  const doc = docCommentAbove(node.parent?.type === 'expression_statement' ? node.parent : node, ctx.source, [
+    'comment',
+  ]);
+  const meta = { ...args, ...assigns, ...extra, ...(doc ? { doc } : {}) };
   return Object.keys(meta).length > 0 ? { meta } : {};
 }
 
@@ -1858,12 +2038,23 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
       // one would invent a hook and attach handlers to it. Emit a pattern with
       // the static prefix instead, which is what M3 matches concrete fires on.
       const pattern = interpolatedPrefix(inner);
-      if (pattern !== null) return { kind: 'pattern', prefix: pattern, segments: stringSegments(inner), raw: inner.text.slice(0, 512) };
+      if (pattern !== null)
+        return {
+          kind: 'pattern',
+          prefix: pattern,
+          segments: stringSegments(inner),
+          raw: inner.text.slice(0, 512),
+        };
       if (inner.type === 'integer') return { kind: 'int', value: Number(inner.text) };
       if (inner.type === 'array_creation_expression') {
         // `[$this, 'method']` — the common WordPress callback shape.
         const parts = inner.namedChildren
-          .map((el) => stringLiteral(el.namedChildren[0] ?? el) ?? classReference(el.namedChildren[0] ?? el, ctx) ?? (el.namedChildren[0] ?? el).text)
+          .map(
+            (el) =>
+              stringLiteral(el.namedChildren[0] ?? el) ??
+              classReference(el.namedChildren[0] ?? el, ctx) ??
+              (el.namedChildren[0] ?? el).text,
+          )
           .filter((v): v is string => typeof v === 'string');
         const properties: Record<string, unknown> = {};
         for (const element of inner.namedChildren) {
@@ -1874,11 +2065,20 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
         }
         // A list of arrays (several option sets in one call) keeps each
         // element's structure; `value` alone flattens them to source text.
-        const positional = inner.namedChildren.filter((el) => el.namedChildren.length === 1).map((el) => el.namedChildren[0]!);
-        const items = positional.some((el) => el.type === 'array_creation_expression') ? { items: positional.map((el) => argumentLiteral(el, ctx)) } : {};
-        return { kind: 'array', value: parts, ...(Object.keys(properties).length ? {properties} : {}), ...items };
+        const positional = inner.namedChildren
+          .filter((el) => el.namedChildren.length === 1)
+          .map((el) => el.namedChildren[0]!);
+        const items = positional.some((el) => el.type === 'array_creation_expression')
+          ? { items: positional.map((el) => argumentLiteral(el, ctx)) }
+          : {};
+        return {
+          kind: 'array',
+          value: parts,
+          ...(Object.keys(properties).length ? { properties } : {}),
+          ...items,
+        };
       }
-      if (ANONYMOUS_CALLABLE.includes(inner.type as typeof ANONYMOUS_CALLABLE[number])) {
+      if (ANONYMOUS_CALLABLE.includes(inner.type as (typeof ANONYMOUS_CALLABLE)[number])) {
         return { kind: 'closure', line: inner.startPosition.row + 1 };
       }
       const constant = constantReference(inner, ctx);
@@ -1891,11 +2091,14 @@ function argumentMeta(node: Node, ctx: Context): { meta: Record<string, unknown>
   // real `__( $text, $domain )` from the no-argument stub of the same name. A
   // spread makes the count unknown, and an unknown count must not filter
   // anything -- so it is simply not recorded.
-  const spread = args.namedChildren.some((a) => a.type === 'variadic_placeholder'
-    || (a.type === 'argument' && a.text.startsWith('...')));
+  const spread = args.namedChildren.some(
+    (a) => a.type === 'variadic_placeholder' || (a.type === 'argument' && a.text.startsWith('...')),
+  );
   const argc = spread ? {} : { argc: args.namedChildren.filter((a) => a.type === 'argument').length };
 
-  return values.length > 0 || !spread ? { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } } : {};
+  return values.length > 0 || !spread
+    ? { meta: { ...argc, ...(values.length > 0 ? { args: values } : {}) } }
+    : {};
 }
 
 /**
@@ -1924,7 +2127,8 @@ function concatParts(node: Node, ctx: Context): Record<string, unknown>[] | null
   const flatten = (n: Node, depth: number): boolean => {
     while (n.type === 'parenthesized_expression' && n.namedChildren.length === 1) n = n.namedChildren[0]!;
     if (n.type === 'binary_expression' && field(n, 'operator')?.text === '.') {
-      const left = field(n, 'left'), right = field(n, 'right');
+      const left = field(n, 'left'),
+        right = field(n, 'right');
       return !!left && !!right && depth < 32 && flatten(left, depth + 1) && flatten(right, depth + 1);
     }
     pieces.push(n);
@@ -1939,7 +2143,13 @@ function concatParts(node: Node, ctx: Context): Record<string, unknown>[] | null
     if (magic !== null) return { kind: 'string', value: magic };
     const property = thisProperty(piece);
     if (property && ctx.container) {
-      return { kind: 'property', target: `${ctx.container}::$${property}`, raw: piece.text.slice(0, 120), late: true, ...(ctx.containerKind === 'trait' ? { trait: true } : {}) };
+      return {
+        kind: 'property',
+        target: `${ctx.container}::$${property}`,
+        raw: piece.text.slice(0, 120),
+        late: true,
+        ...(ctx.containerKind === 'trait' ? { trait: true } : {}),
+      };
     }
     return constantReference(piece, ctx) ?? { kind: 'expr', value: piece.text.slice(0, 120) };
   });
@@ -1983,7 +2193,10 @@ function constantReference(node: Node, ctx: Context): Record<string, unknown> | 
   if (node.type === 'name') {
     // `use const Lib\HOOK as H` names exactly one constant; PHP neither
     // prefixes it nor falls back to a global one.
-    const imported = importedName(ctx, (b) => ctx.memberImports.get(b) === 'const' && b.localName === node.text);
+    const imported = importedName(
+      ctx,
+      (b) => ctx.memberImports.get(b) === 'const' && b.localName === node.text,
+    );
     if (imported) return { kind: 'const', target: imported, raw };
     const target = qualify(ctx.namespace, node.text);
     return { kind: 'const', target, ...(target !== node.text ? { fallback: node.text } : {}), raw };
@@ -2022,7 +2235,17 @@ const LITERAL_PARTS = ['string_content', 'escape_sequence'];
 
 /** PHP's double-quoted escapes, as one alternation so each match is one escape. */
 const DOUBLE_QUOTED_ESCAPE = /\\(?:u\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|([nrtvef\\$"]))/g;
-const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', v: '\v', e: '\x1b', f: '\f', '\\': '\\', $: '$', '"': '"' };
+const SIMPLE_ESCAPES: Record<string, string> = {
+  n: '\n',
+  r: '\r',
+  t: '\t',
+  v: '\v',
+  e: '\x1b',
+  f: '\f',
+  '\\': '\\',
+  $: '$',
+  '"': '"',
+};
 
 /**
  * The value of one literal part of a string, decoded the way PHP decodes it,
@@ -2037,17 +2260,26 @@ function literalPart(part: Node, single: boolean): string | null {
   if (part.type !== 'escape_sequence') return part.text;
   if (single) return part.text.replace(/\\([\\'])/g, '$1');
   let ok = true;
-  const value = part.text.replace(DOUBLE_QUOTED_ESCAPE, (whole, unicode?: string, hex?: string, octal?: string, simple?: string) => {
-    if (simple !== undefined) return SIMPLE_ESCAPES[simple]!;
-    if (unicode !== undefined) {
-      const code = parseInt(unicode, 16);
-      if (code > 0x10ffff) { ok = false; return whole; }
-      return String.fromCodePoint(code);
-    }
-    const byte = hex !== undefined ? parseInt(hex, 16) : parseInt(octal!, 8) & 0xff;
-    if (byte > 0x7f) { ok = false; return whole; }
-    return String.fromCharCode(byte);
-  });
+  const value = part.text.replace(
+    DOUBLE_QUOTED_ESCAPE,
+    (whole, unicode?: string, hex?: string, octal?: string, simple?: string) => {
+      if (simple !== undefined) return SIMPLE_ESCAPES[simple]!;
+      if (unicode !== undefined) {
+        const code = parseInt(unicode, 16);
+        if (code > 0x10ffff) {
+          ok = false;
+          return whole;
+        }
+        return String.fromCodePoint(code);
+      }
+      const byte = hex !== undefined ? parseInt(hex, 16) : parseInt(octal!, 8) & 0xff;
+      if (byte > 0x7f) {
+        ok = false;
+        return whole;
+      }
+      return String.fromCharCode(byte);
+    },
+  );
   return ok ? value : null;
 }
 
@@ -2082,7 +2314,9 @@ function stringLiteral(node: Node): string | null {
  *  an interpolation or an escape that has no textual value. */
 function stringSegments(node: Node): string[] {
   const single = singleQuoted(node);
-  return node.namedChildren.map((part) => (LITERAL_PARTS.includes(part.type) ? literalPart(part, single) : null) ?? '*');
+  return node.namedChildren.map(
+    (part) => (LITERAL_PARTS.includes(part.type) ? literalPart(part, single) : null) ?? '*',
+  );
 }
 
 /** The static prefix of an interpolated string, e.g. `save_post_` from
@@ -2112,8 +2346,14 @@ function inlineOf(node: Node, input: ExtractInput): { inlineSource: string } | R
 
 /** The declaration line up to the body -- enough for an agent to see a call
  *  signature without fetching source. */
-function signatureOf(node: Node, input: ExtractInput, name: string): { signature: string } | Record<string, never> {
-  const body = node.namedChildren.find((c) => c.type === 'compound_statement' || c.type === 'declaration_list') ?? anonymousClassBody(node);
+function signatureOf(
+  node: Node,
+  input: ExtractInput,
+  name: string,
+): { signature: string } | Record<string, never> {
+  const body =
+    node.namedChildren.find((c) => c.type === 'compound_statement' || c.type === 'declaration_list') ??
+    anonymousClassBody(node);
   const end = body ? body.startIndex : node.endIndex;
   const text = input.source.slice(node.startIndex, end).trim().replace(/\s+/g, ' ');
   if (text.length === 0 || text.length > 400) return {};
@@ -2135,19 +2375,22 @@ function classReference(node: Node, ctx: Context): string | null {
 
 function argumentLiteral(node: Node, ctx: Context, depth = 0): Record<string, unknown> {
   const value = stringLiteral(node);
-  if (value !== null) return {kind:'string',value};
-  if (node.type === 'integer') return {kind:'int',value:Number(node.text)};
-  if (ANONYMOUS_CALLABLE.includes(node.type as typeof ANONYMOUS_CALLABLE[number])) return {kind:'closure',line:node.startPosition.row+1};
+  if (value !== null) return { kind: 'string', value };
+  if (node.type === 'integer') return { kind: 'int', value: Number(node.text) };
+  if (ANONYMOUS_CALLABLE.includes(node.type as (typeof ANONYMOUS_CALLABLE)[number]))
+    return { kind: 'closure', line: node.startPosition.row + 1 };
   if (node.type === 'array_creation_expression' && depth < 8) {
     const properties: Record<string, unknown> = {};
     const values: unknown[] = [];
     for (const item of node.namedChildren) {
-      const last=item.namedChildren.at(-1)??item;
-      if(item.namedChildren.length>1){const key=stringLiteral(item.namedChildren[0]!);if(key!==null)properties[key]=argumentLiteral(last,ctx,depth+1);}
-      else values.push(argumentLiteral(last,ctx,depth+1));
+      const last = item.namedChildren.at(-1) ?? item;
+      if (item.namedChildren.length > 1) {
+        const key = stringLiteral(item.namedChildren[0]!);
+        if (key !== null) properties[key] = argumentLiteral(last, ctx, depth + 1);
+      } else values.push(argumentLiteral(last, ctx, depth + 1));
     }
-    return {kind:'array',value:values,properties};
+    return { kind: 'array', value: values, properties };
   }
   const cls = classReference(node, ctx);
-  return {kind:'expr',value:node.text.slice(0,512),...(cls ? {class:cls} : {})};
+  return { kind: 'expr', value: node.text.slice(0, 512), ...(cls ? { class: cls } : {}) };
 }

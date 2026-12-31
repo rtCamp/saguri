@@ -39,14 +39,14 @@ export class FileParser {
     this.#extractors = extractors;
   }
 
-  static async create(
-    languages: readonly (LanguageSpec & { extract: Extractor })[],
-  ): Promise<FileParser> {
+  static async create(languages: readonly (LanguageSpec & { extract: Extractor })[]): Promise<FileParser> {
     const parsers = await ParserSet.create(languages);
     const extractors = new Map(languages.map((l) => [l.id, l.extract]));
     return new FileParser(parsers, extractors);
   }
-  close(): void { this.#parsers.close(); }
+  close(): void {
+    this.#parsers.close();
+  }
 
   /**
    * Parse and hand the root node to a callback, disposing the tree afterwards.
@@ -86,7 +86,11 @@ export class FileParser {
     try {
       const root = tree.rootNode as unknown as Node;
       const result = extractor({ path: request.path, source: request.source, root });
-      for (const symbol of result.symbols) symbol.meta = {...symbol.meta, contentHash:fileContentHash(request.source.slice(symbol.offStart,symbol.offEnd))};
+      for (const symbol of result.symbols)
+        symbol.meta = {
+          ...symbol.meta,
+          contentHash: fileContentHash(request.source.slice(symbol.offStart, symbol.offEnd)),
+        };
       return {
         path: request.path,
         languageId: request.languageId,

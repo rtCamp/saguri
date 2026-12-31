@@ -94,7 +94,9 @@ describe('a call on the current object reaches the overrides', () => {
     const base = 'App\\Framework\\AbstractController::__construct';
 
     // The declaration is still the direct answer, at its own confidence.
-    expect(edge(db, base, 'App\\Framework\\AbstractController::register_routes')!.confidence).toBeGreaterThanOrEqual(0.9);
+    expect(
+      edge(db, base, 'App\\Framework\\AbstractController::register_routes')!.confidence,
+    ).toBeGreaterThanOrEqual(0.9);
 
     for (const sub of ['App\\REST\\ExampleController', 'App\\REST\\OtherController']) {
       const e = edge(db, base, `${sub}::register_routes`);
@@ -110,7 +112,9 @@ describe('a call on the current object reaches the overrides', () => {
   test('static::m() dispatches late; self::m() does not', async () => {
     const { db } = await build(CONTROLLERS);
     const base = 'App\\Framework\\AbstractController::__construct';
-    expect(edge(db, base, 'App\\REST\\ExampleController::get_slug')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    expect(edge(db, base, 'App\\REST\\ExampleController::get_slug')?.confidence).toBe(
+      OVERRIDE_DISPATCH_CONFIDENCE,
+    );
     // `self::` names the class the code is written in, whatever the object is.
     expect(edge(db, base, 'App\\Framework\\AbstractController::describe')).toBeTruthy();
     expect(edge(db, base, 'App\\REST\\ExampleController::describe')).toBeFalsy();
@@ -127,13 +131,23 @@ class Child extends ExampleController {
     });
     const base = 'App\\Framework\\AbstractController::__construct';
     expect(edge(db, base, 'App\\Framework\\AbstractController::boot')).toBeTruthy();
-    expect(db.db.query(`SELECT count(*) c FROM edges WHERE json_extract(meta,'$.dispatch')='override'
-      AND dst IN (SELECT id FROM symbols WHERE name='boot')`).get()).toEqual({ c: 0 });
+    expect(
+      db.db
+        .query(
+          `SELECT count(*) c FROM edges WHERE json_extract(meta,'$.dispatch')='override'
+      AND dst IN (SELECT id FROM symbols WHERE name='boot')`,
+        )
+        .get(),
+    ).toEqual({ c: 0 });
     // A grandchild override is reachable from the base too.
-    expect(edge(db, base, 'App\\REST\\Child::register_routes')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    expect(edge(db, base, 'App\\REST\\Child::register_routes')?.confidence).toBe(
+      OVERRIDE_DISPATCH_CONFIDENCE,
+    );
     // `parent::register_routes()` is a fixed call to the parent's body.
-    expect(edge(db, 'App\\REST\\Child::register_routes', 'App\\REST\\ExampleController::register_routes')!.confidence)
-      .toBeGreaterThanOrEqual(0.9);
+    expect(
+      edge(db, 'App\\REST\\Child::register_routes', 'App\\REST\\ExampleController::register_routes')!
+        .confidence,
+    ).toBeGreaterThanOrEqual(0.9);
     expect(edge(db, 'App\\REST\\Child::register_routes', 'App\\REST\\Child::register_routes')).toBeFalsy();
   });
 
@@ -168,7 +182,11 @@ class Sibling extends Base { public function run() {} }`,
     const { db } = await build(CONTROLLERS);
     // ExampleController's own `$this->routes()` is a direct call, and nothing
     // descends from it to dispatch into.
-    const e = edge(db, 'App\\REST\\ExampleController::register_routes', 'App\\REST\\ExampleController::routes');
+    const e = edge(
+      db,
+      'App\\REST\\ExampleController::register_routes',
+      'App\\REST\\ExampleController::routes',
+    );
     expect(e!.confidence).toBeGreaterThanOrEqual(0.9);
     expect(JSON.parse(e!.meta).dispatch).toBeUndefined();
   });
@@ -181,10 +199,14 @@ class Sibling extends Base { public function run() {} }`,
       'py/mail.py': `from .base import Task\n\nclass MailTask(Task):\n    def run(self):\n        pass\n`,
     });
     expect(edge(db, 'Job.start', 'MailJob.run')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
-    const py = db.db.query<{ c: number }, []>(`SELECT count(*) c FROM edges e
+    const py = db.db
+      .query<{ c: number }, []>(
+        `SELECT count(*) c FROM edges e
       JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
       WHERE s.name='start' AND d.name='run' AND d.qname LIKE '%MailTask%'
-        AND json_extract(e.meta,'$.dispatch')='override'`).get();
+        AND json_extract(e.meta,'$.dispatch')='override'`,
+      )
+      .get();
     expect(py!.c).toBe(1);
   });
 });
@@ -210,12 +232,18 @@ use Plugin\\Post_Types\\Example;
 class Genre extends Base implements Shape { protected function setup_hooks() {} }
 interface Shape {}`,
     });
-    expect(edge(db, 'Plugin\\Post_Types\\Example', 'Plugin\\Post_Types\\Base', 'extends')!.confidence).toBe(1);
+    expect(edge(db, 'Plugin\\Post_Types\\Example', 'Plugin\\Post_Types\\Base', 'extends')!.confidence).toBe(
+      1,
+    );
     expect(edge(db, 'Plugin\\Taxonomies\\Genre', 'Plugin\\Taxonomies\\Base', 'extends')!.confidence).toBe(1);
     expect(edge(db, 'Plugin\\Taxonomies\\Genre', 'Plugin\\Taxonomies\\Shape', 'implements')).toBeTruthy();
-    expect(edge(db, 'Plugin\\Post_Types\\Base::__construct', 'Plugin\\Post_Types\\Example::setup_hooks')?.confidence)
-      .toBe(OVERRIDE_DISPATCH_CONFIDENCE);
-    expect(edge(db, 'Plugin\\Post_Types\\Base::__construct', 'Plugin\\Taxonomies\\Genre::setup_hooks')).toBeFalsy();
+    expect(
+      edge(db, 'Plugin\\Post_Types\\Base::__construct', 'Plugin\\Post_Types\\Example::setup_hooks')
+        ?.confidence,
+    ).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    expect(
+      edge(db, 'Plugin\\Post_Types\\Base::__construct', 'Plugin\\Taxonomies\\Genre::setup_hooks'),
+    ).toBeFalsy();
   });
 
   test('a parent the resolver only guessed at is not dispatched through', async () => {
@@ -226,8 +254,11 @@ interface Shape {}`,
     };
     const { db, root, registry } = await build(files);
     // Which Base Child extends is a coin toss, and says so at 0.25.
-    const parent = db.db.query<{ confidence: number }, []>(
-      `SELECT confidence FROM refs WHERE role = 'extends' AND name = 'Base'`).get();
+    const parent = db.db
+      .query<{ confidence: number }, []>(
+        `SELECT confidence FROM refs WHERE role = 'extends' AND name = 'Base'`,
+      )
+      .get();
     expect(parent!.confidence).toBeLessThanOrEqual(0.25);
     const dispatched = () =>
       db.db.query(`SELECT count(*) c FROM edges WHERE json_extract(meta,'$.dispatch')='override'`).get();
@@ -238,7 +269,11 @@ interface Shape {}`,
     // whichever one was picked would dispatch.
     write(root, { 'a.php': `${files['a.php']}\n// edit`, 'b.php': `${files['b.php']}\n// edit` });
     const rerun = await index({ root, db, registry });
-    resolve({ db, files: rerun.changedPaths, ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}) });
+    resolve({
+      db,
+      files: rerun.changedPaths,
+      ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}),
+    });
     expect(db.db.query(`SELECT confidence FROM refs WHERE role = 'extends'`).get()).toEqual(parent);
     expect(dispatched()).toEqual({ c: 0 });
   });
@@ -279,29 +314,41 @@ class C extends B { public function run() {} }`,
       'py/base.py': `class Task:\n    def start(self):\n        self.__run()\n        self.go()\n    def __run(self):\n        pass\n    def go(self):\n        pass\n`,
       'py/mail.py': `from .base import Task\n\nclass MailTask(Task):\n    def __run(self):\n        pass\n    def go(self):\n        pass\n`,
     });
-    const dispatched = db.db.query<{ name: string; lang: string }, []>(`SELECT d.name, d.lang FROM edges e
-      JOIN symbols d ON d.id = e.dst WHERE json_extract(e.meta,'$.dispatch')='override' ORDER BY d.lang, d.name`).all();
+    const dispatched = db.db
+      .query<{ name: string; lang: string }, []>(
+        `SELECT d.name, d.lang FROM edges e
+      JOIN symbols d ON d.id = e.dst WHERE json_extract(e.meta,'$.dispatch')='override' ORDER BY d.lang, d.name`,
+      )
+      .all();
     expect(dispatched.map((row) => row.name)).toEqual(['go', 'go']);
   });
 
   test('moving a class to an aliased parent moves its dispatch edges under a scoped relink', async () => {
     const snapshot = (db: GraphDb) =>
-      db.db.query<{ s: string }, []>(
-        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+      db.db
+        .query<{ s: string }, []>(
+          `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
            SELECT a.qname||' -'||e.type||'-> '||b.qname||' @'||e.confidence AS x
              FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
             ORDER BY x)`,
-      ).get()!.s;
+        )
+        .get()!.s;
     const tree = {
       'a.php': `<?php namespace Lib; class A { public function go() { $this->run(); } public function run() {} }`,
       'b.php': `<?php namespace Lib; class B { public function go() { $this->run(); } public function run() {} }`,
       'c.php': `<?php namespace App; use Lib\\A as OldBase; use Lib\\B as NewBase; class C extends OldBase { public function run() {} }`,
     };
-    const moved = { 'c.php': `<?php namespace App; use Lib\\A as OldBase; use Lib\\B as NewBase; class C extends NewBase { public function run() {} }` };
+    const moved = {
+      'c.php': `<?php namespace App; use Lib\\A as OldBase; use Lib\\B as NewBase; class C extends NewBase { public function run() {} }`,
+    };
     const incremental = await build(tree);
     write(incremental.root, moved);
     const rerun = await index({ root: incremental.root, db: incremental.db, registry: incremental.registry });
-    resolve({ db: incremental.db, files: rerun.changedPaths, ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}) });
+    resolve({
+      db: incremental.db,
+      files: rerun.changedPaths,
+      ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}),
+    });
     const scratch = await build({ ...tree, ...moved });
     expect(snapshot(incremental.db)).toBe(snapshot(scratch.db));
     expect(edge(incremental.db, 'Lib\\B::go', 'App\\C::run')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
@@ -309,12 +356,14 @@ class C extends B { public function run() {} }`,
 
   test('moving a class to another parent moves its dispatch edges under a scoped relink', async () => {
     const snapshot = (db: GraphDb) =>
-      db.db.query<{ s: string }, []>(
-        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+      db.db
+        .query<{ s: string }, []>(
+          `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
            SELECT a.qname||' -'||e.type||'-> '||b.qname||' @'||e.confidence AS x
              FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
             ORDER BY x)`,
-      ).get()!.s;
+        )
+        .get()!.s;
     const tree = {
       'a.php': `<?php namespace App; class A { public function go() { $this->run(); } public function run() {} }`,
       'b.php': `<?php namespace App; class B { public function go() { $this->run(); } public function run() {} }`,
@@ -329,7 +378,11 @@ class C extends B { public function run() {} }`,
     expect(edge(incremental.db, 'App\\A::go', 'App\\C::run')).toBeTruthy();
     for (const step of [moved, moved2]) {
       write(incremental.root, step);
-      const rerun = await index({ root: incremental.root, db: incremental.db, registry: incremental.registry });
+      const rerun = await index({
+        root: incremental.root,
+        db: incremental.db,
+        registry: incremental.registry,
+      });
       resolve({
         db: incremental.db,
         files: rerun.changedPaths,
@@ -338,7 +391,9 @@ class C extends B { public function run() {} }`,
       const scratch = await build({ ...tree, ...step });
       expect(snapshot(incremental.db)).toBe(snapshot(scratch.db));
     }
-    expect(edge(incremental.db, 'App\\Top::go', 'App\\C::run')?.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    expect(edge(incremental.db, 'App\\Top::go', 'App\\C::run')?.confidence).toBe(
+      OVERRIDE_DISPATCH_CONFIDENCE,
+    );
     expect(edge(incremental.db, 'App\\A::go', 'App\\C::run')).toBeFalsy();
     expect(edge(incremental.db, 'App\\B::go', 'App\\C::run')).toBeFalsy();
   });
@@ -358,8 +413,9 @@ class Make { public function run(): void { new ExampleController(); new Own(); }
     expect(own!.confidence).toBeGreaterThanOrEqual(0.9);
     expect(JSON.parse(own!.meta).call_sites[0].path).toBe('inc/Make.php');
     // ExampleController declares no constructor; the abstract base's runs.
-    expect(edge(db, 'App\\Make::run', 'App\\Framework\\AbstractController::__construct')!.confidence)
-      .toBeGreaterThanOrEqual(0.9);
+    expect(
+      edge(db, 'App\\Make::run', 'App\\Framework\\AbstractController::__construct')!.confidence,
+    ).toBeGreaterThanOrEqual(0.9);
     expect(edge(db, 'App\\Make::run', 'App\\REST\\ExampleController', 'constructs')).toBeTruthy();
   });
 
@@ -371,9 +427,13 @@ class Make { public function run(): void { new ExampleController(); new Own(); }
       'py/mail.py': `from .base import Task\n\nclass MailTask(Task):\n    def run(self):\n        pass\n\ndef make():\n    return MailTask()\n`,
     });
     expect(edge(db, 'make', 'Job.constructor')).toBeTruthy();
-    const py = db.db.query<{ c: number }, []>(`SELECT count(*) c FROM edges e
+    const py = db.db
+      .query<{ c: number }, []>(
+        `SELECT count(*) c FROM edges e
       JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
-      WHERE s.name='make' AND s.lang='python' AND d.qname='Task.__init__' AND e.type='calls'`).get();
+      WHERE s.name='make' AND s.lang='python' AND d.qname='Task.__init__' AND e.type='calls'`,
+      )
+      .get();
     expect(py!.c).toBe(1);
   });
 
@@ -388,9 +448,14 @@ class C extends B implements Shape { use Boots; }
 class D extends B implements Shape {}
 class Make { public function run() { new C(); new D(); } }`,
     });
-    const reached = db.db.query<{ qname: string }, []>(`SELECT d.qname FROM edges e
+    const reached = db.db
+      .query<{ qname: string }, []>(
+        `SELECT d.qname FROM edges e
       JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
-      WHERE s.qname='App\\Make::run' AND e.type='calls' ORDER BY d.qname`).all().map((row) => row.qname);
+      WHERE s.qname='App\\Make::run' AND e.type='calls' ORDER BY d.qname`,
+      )
+      .all()
+      .map((row) => row.qname);
     expect(reached).toEqual(['App\\B::__construct', 'App\\Boots::__construct']);
   });
 
@@ -398,9 +463,14 @@ class Make { public function run() { new C(); new D(); } }`,
     const { db } = await build({
       'py/m.py': `class Base:\n    def __init__(self):\n        pass\n\nclass Left(Base):\n    pass\n\nclass Right:\n    def __init__(self):\n        pass\n\nclass Child(Left, Right):\n    pass\n\nclass Only(Left):\n    pass\n\ndef make():\n    Child()\n    Only()\n`,
     });
-    const reached = db.db.query<{ qname: string }, []>(`SELECT d.qname FROM edges e
+    const reached = db.db
+      .query<{ qname: string }, []>(
+        `SELECT d.qname FROM edges e
       JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
-      WHERE s.name='make' AND e.type='calls' AND d.name='__init__'`).all().map((row) => row.qname);
+      WHERE s.name='make' AND e.type='calls' AND d.name='__init__'`,
+      )
+      .all()
+      .map((row) => row.qname);
     // Child's MRO runs Base.__init__ through Left, not Right's nearer one; the
     // single-chain Only is unambiguous.
     expect(reached).toEqual(['Base.__init__']);
@@ -427,22 +497,30 @@ class Main { public function init(): void { $loader = new Loader(); $loader->loa
 
   test('adding a constructor to a class relinks the code that constructs it', async () => {
     const snapshot = (db: GraphDb) =>
-      db.db.query<{ s: string }, []>(
-        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+      db.db
+        .query<{ s: string }, []>(
+          `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
            SELECT a.qname||' -'||e.type||'-> '||b.qname||' @'||e.confidence AS x
              FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
             ORDER BY x)`,
-      ).get()!.s;
+        )
+        .get()!.s;
     const tree = {
       'base.php': `<?php namespace App; class Base { public function x() {} }`,
       'child.php': `<?php namespace App; class Child extends Base {}`,
       'use.php': `<?php namespace App; class User { public function make() { return new Child(); } }`,
     };
-    const added = { 'base.php': `<?php namespace App; class Base { public function __construct() {} public function x() {} }` };
+    const added = {
+      'base.php': `<?php namespace App; class Base { public function __construct() {} public function x() {} }`,
+    };
     const incremental = await build(tree);
     for (const step of [added, tree]) {
       write(incremental.root, { 'base.php': step['base.php'] });
-      const rerun = await index({ root: incremental.root, db: incremental.db, registry: incremental.registry });
+      const rerun = await index({
+        root: incremental.root,
+        db: incremental.db,
+        registry: incremental.registry,
+      });
       resolve({
         db: incremental.db,
         files: rerun.changedPaths,
@@ -450,7 +528,8 @@ class Main { public function init(): void { $loader = new Loader(); $loader->loa
       });
       const scratch = await build({ ...tree, 'base.php': step['base.php'] });
       expect(snapshot(incremental.db)).toBe(snapshot(scratch.db));
-      if (step === added) expect(snapshot(incremental.db)).toContain('App\\User::make -calls-> App\\Base::__construct');
+      if (step === added)
+        expect(snapshot(incremental.db)).toContain('App\\User::make -calls-> App\\Base::__construct');
     }
   });
 });
@@ -532,12 +611,14 @@ class Plugin {
 
 describe('a static:: list a subclass redeclares', () => {
   const snapshot = (db: GraphDb) =>
-    db.db.query<{ s: string }, []>(
-      `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+    db.db
+      .query<{ s: string }, []>(
+        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
          SELECT a.qname||' -'||e.type||'-> '||b.qname||' @'||e.confidence AS x
            FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
           ORDER BY x)`,
-    ).get()!.s;
+      )
+      .get()!.s;
   const TREE = {
     'inc/Mods.php': `<?php
 namespace App;
@@ -564,14 +645,16 @@ class Child extends Base { const MODULES = [ B::class, \\App\\C::class ]; }`,
     const b = edge(db, 'App\\Base::boot', 'App\\B', 'constructs')!;
     expect(b.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
     expect(JSON.parse(b.meta).dispatch).toBe('override');
-    expect(edge(db, 'App\\Base::boot', 'App\\C', 'constructs')!.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
+    expect(edge(db, 'App\\Base::boot', 'App\\C', 'constructs')!.confidence).toBe(
+      OVERRIDE_DISPATCH_CONFIDENCE,
+    );
     // And runs the constructor that construction runs.
     expect(edge(db, 'App\\Base::boot', 'App\\B::__construct')!.confidence).toBe(OVERRIDE_DISPATCH_CONFIDENCE);
     // The subclass lists them; it does not construct them.
     expect(edge(db, 'App\\Sub\\Child', 'App\\B', 'constructs')).toBeFalsy();
   });
 
-  test('self:: is the declaring class\'s list only', async () => {
+  test("self:: is the declaring class's list only", async () => {
     const { db } = await build({
       ...TREE,
       'inc/Base.php': TREE['inc/Base.php'].replace('static::', 'self::'),
@@ -613,18 +696,24 @@ describe('incremental relink', () => {
 
     write(root, { 'client.php': `${files['client.php']}\n// edit` });
     const rerun = await index({ root, db, registry });
-    resolve({ db, files: rerun.changedPaths, ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}) });
+    resolve({
+      db,
+      files: rerun.changedPaths,
+      ...(rerun.resolutionChanges ? { changes: rerun.resolutionChanges } : {}),
+    });
     expect(host()).toEqual({ confidence: 0.25 });
   });
 
   test('adding an override in a new file lands on the same graph as a fresh index', async () => {
     const snapshot = (db: GraphDb) =>
-      db.db.query<{ s: string }, []>(
-        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+      db.db
+        .query<{ s: string }, []>(
+          `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
            SELECT a.qname||' -'||e.type||'-> '||b.qname||' @'||e.confidence AS x
              FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
             ORDER BY x)`,
-      ).get()!.s;
+        )
+        .get()!.s;
     const added = {
       'inc/REST/LateController.php': `<?php
 namespace App\\REST;

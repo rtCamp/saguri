@@ -24,31 +24,89 @@
  * @param files       File of each node.
  * @returns Groups with members sorted, ordered by their first member.
  */
-export function foldSingletons(groups:readonly (readonly string[])[], neighbours:ReadonlyMap<string,ReadonlyMap<string,number>>, containers:ReadonlyMap<string,string>, files:ReadonlyMap<string,string|number>):string[][] {
-  const groupOf=new Map<string,number>();groups.forEach((group,index)=>{for(const id of group)groupOf.set(id,index);});
-  const better=(index:number,score:number,best:number,bestScore:number)=>score>bestScore||(score===bestScore&&groups[index]![0]!<groups[best]![0]!);
+export function foldSingletons(
+  groups: readonly (readonly string[])[],
+  neighbours: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  containers: ReadonlyMap<string, string>,
+  files: ReadonlyMap<string, string | number>,
+): string[][] {
+  const groupOf = new Map<string, number>();
+  groups.forEach((group, index) => {
+    for (const id of group) groupOf.set(id, index);
+  });
+  const better = (index: number, score: number, best: number, bestScore: number) =>
+    score > bestScore || (score === bestScore && groups[index]![0]! < groups[best]![0]!);
   // Symbols per file in multi-member groups, for rule 3.
-  const fileGroups=new Map<string|number,Map<number,number>>();
-  groups.forEach((group,index)=>{if(group.length<2)return;for(const id of group){const file=files.get(id);if(file===undefined)continue;const counts=fileGroups.get(file)??new Map<number,number>();counts.set(index,(counts.get(index)??0)+1);fileGroups.set(file,counts);}});
-  const parent=new Map<string,string>();
-  const find=(id:string):string=>{let root=id;while(parent.has(root)&&parent.get(root)!==root)root=parent.get(root)!;while(id!==root){const next=parent.get(id)??root;parent.set(id,root);id=next;}return root;};
-  const union=(a:string,b:string)=>{const x=find(a),y=find(b);if(x===y)return;if(x<y)parent.set(y,x);else parent.set(x,y);};
-  for(const group of groups)for(const id of group.slice(1))union(group[0]!,id);
-  const pick=(scores:Map<number,number>)=>{let best=-1,bestScore=-Infinity;for(const [index,score] of scores)if(best<0||better(index,score,best,bestScore)){best=index;bestScore=score;}return best;};
-  for(const [index,group] of groups.entries()){
-    if(group.length!==1)continue;
-    const id=group[0]!;const weights=new Map<number,number>();
-    for(const [other,weight] of neighbours.get(id)??[]){const at=groupOf.get(other);if(at!==undefined&&at!==index)weights.set(at,(weights.get(at)??0)+weight);}
-    if(weights.size){union(id,groups[pick(weights)]![0]!);continue;}
-    const container=containers.get(id);
-    if(container!==undefined&&groupOf.has(container)){union(id,container);continue;}
-    const file=files.get(id);if(file===undefined)continue;
-    const counts=fileGroups.get(file);
-    if(counts?.size)union(id,groups[pick(counts)]![0]!);
+  const fileGroups = new Map<string | number, Map<number, number>>();
+  groups.forEach((group, index) => {
+    if (group.length < 2) return;
+    for (const id of group) {
+      const file = files.get(id);
+      if (file === undefined) continue;
+      const counts = fileGroups.get(file) ?? new Map<number, number>();
+      counts.set(index, (counts.get(index) ?? 0) + 1);
+      fileGroups.set(file, counts);
+    }
+  });
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    let root = id;
+    while (parent.has(root) && parent.get(root) !== root) root = parent.get(root)!;
+    while (id !== root) {
+      const next = parent.get(id) ?? root;
+      parent.set(id, root);
+      id = next;
+    }
+    return root;
+  };
+  const union = (a: string, b: string) => {
+    const x = find(a),
+      y = find(b);
+    if (x === y) return;
+    if (x < y) parent.set(y, x);
+    else parent.set(x, y);
+  };
+  for (const group of groups) for (const id of group.slice(1)) union(group[0]!, id);
+  const pick = (scores: Map<number, number>) => {
+    let best = -1,
+      bestScore = -Infinity;
+    for (const [index, score] of scores)
+      if (best < 0 || better(index, score, best, bestScore)) {
+        best = index;
+        bestScore = score;
+      }
+    return best;
+  };
+  for (const [index, group] of groups.entries()) {
+    if (group.length !== 1) continue;
+    const id = group[0]!;
+    const weights = new Map<number, number>();
+    for (const [other, weight] of neighbours.get(id) ?? []) {
+      const at = groupOf.get(other);
+      if (at !== undefined && at !== index) weights.set(at, (weights.get(at) ?? 0) + weight);
+    }
+    if (weights.size) {
+      union(id, groups[pick(weights)]![0]!);
+      continue;
+    }
+    const container = containers.get(id);
+    if (container !== undefined && groupOf.has(container)) {
+      union(id, container);
+      continue;
+    }
+    const file = files.get(id);
+    if (file === undefined) continue;
+    const counts = fileGroups.get(file);
+    if (counts?.size) union(id, groups[pick(counts)]![0]!);
     // The NUL prefix keeps file anchors apart from symbol IDs; they are dropped below.
-    else union(id,`\0file:${String(file)}`);
+    else union(id, `\0file:${String(file)}`);
   }
-  const folded=new Map<string,string[]>();
-  for(const id of [...groupOf.keys()].sort()){const root=find(id);const group=folded.get(root);if(group)group.push(id);else folded.set(root,[id]);}
-  return [...folded.values()].sort((a,b)=>a[0]!.localeCompare(b[0]!));
+  const folded = new Map<string, string[]>();
+  for (const id of [...groupOf.keys()].sort()) {
+    const root = find(id);
+    const group = folded.get(root);
+    if (group) group.push(id);
+    else folded.set(root, [id]);
+  }
+  return [...folded.values()].sort((a, b) => a[0]!.localeCompare(b[0]!));
 }

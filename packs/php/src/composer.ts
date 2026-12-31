@@ -37,57 +37,76 @@ export async function composerModuleMap(root: string): Promise<ModuleMapping[]> 
 
   const pattern = '**/composer.json';
   const paths: string[] = [];
-  for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
+  for await (const path of glob(pattern, { cwd: root, exclude: (path) => SKIP.test(path) })) {
     if (!SKIP.test(path)) paths.push(path);
   }
 
   try {
-  for (const relative of paths.sort()) {
-    // Everything an autoload map says is relative to the config's own directory.
-    const base = relative.includes('/') ? `${relative.slice(0, relative.lastIndexOf('/'))}/` : '';
+    for (const relative of paths.sort()) {
+      // Everything an autoload map says is relative to the config's own directory.
+      const base = relative.includes('/') ? `${relative.slice(0, relative.lastIndexOf('/'))}/` : '';
 
-    let parsed: ComposerJson;
-    try {
-      parsed = JSON.parse(await readFile(`${root}/${relative}`, 'utf8')) as ComposerJson;
-    } catch {
-      // A composer.json that does not parse is the repository's problem, not a
-      // reason to fail the index.
-      continue;
-    }
-
-    for (const block of [parsed.autoload, parsed['autoload-dev']]) {
-      for (const target of block?.classmap ?? []) {
-        if(typeof target !== 'string')continue;
-        const location = resolve(root,base,target);
-        if(relativePath(root,location).startsWith('..'))continue;
-        const pattern=relativePath(root,location).replaceAll('\\','/');
-        const matches=new Set<string>();
-        for(const candidate of [pattern,`${pattern}/**/*.php`])for await(const path of glob(candidate,{cwd:root}))if(/\.php$/i.test(path))matches.add(path);
-        if(!matches.size)continue;
-        if(!parser){
-          const {extractPhp}=await import('./extract.ts');
-          parser=await FileParser.create([{id:'php',grammarPath:fileURLToPath(new URL('../../../grammars/tree-sitter-php.wasm',import.meta.url)),nativeGrammar:{bindingRoot:'../..',module:'tree-sitter-php',export:'php'},extract:extractPhp}]);
-        }
-        for(const path of [...matches].sort()) {
-          const outcome=parser.parse({path,languageId:'php',source:await readFile(join(root,path),'utf8')});
-          for(const symbol of outcome.result.symbols)if(['class','interface','trait','enum'].includes(symbol.kind))out.push({prefix:symbol.qname,directory:path,sourceRoot:base});
-        }
+      let parsed: ComposerJson;
+      try {
+        parsed = JSON.parse(await readFile(`${root}/${relative}`, 'utf8')) as ComposerJson;
+      } catch {
+        // A composer.json that does not parse is the repository's problem, not a
+        // reason to fail the index.
+        continue;
       }
-      for (const scheme of ['psr-4', 'psr-0'] as const) {
-        for (const [prefix, target] of Object.entries(block?.[scheme] ?? {})) {
-          // An empty prefix maps every namespace into a directory, which tells
-          // the resolver nothing it can act on.
-          if (!prefix) continue;
-          for (const directory of Array.isArray(target) ? target : [target]) {
-            out.push({ prefix, directory: `${base}${normalise(directory)}`, sourceRoot: base });
+
+      for (const block of [parsed.autoload, parsed['autoload-dev']]) {
+        for (const target of block?.classmap ?? []) {
+          if (typeof target !== 'string') continue;
+          const location = resolve(root, base, target);
+          if (relativePath(root, location).startsWith('..')) continue;
+          const pattern = relativePath(root, location).replaceAll('\\', '/');
+          const matches = new Set<string>();
+          for (const candidate of [pattern, `${pattern}/**/*.php`])
+            for await (const path of glob(candidate, { cwd: root }))
+              if (/\.php$/i.test(path)) matches.add(path);
+          if (!matches.size) continue;
+          if (!parser) {
+            const { extractPhp } = await import('./extract.ts');
+            parser = await FileParser.create([
+              {
+                id: 'php',
+                grammarPath: fileURLToPath(
+                  new URL('../../../grammars/tree-sitter-php.wasm', import.meta.url),
+                ),
+                nativeGrammar: { bindingRoot: '../..', module: 'tree-sitter-php', export: 'php' },
+                extract: extractPhp,
+              },
+            ]);
+          }
+          for (const path of [...matches].sort()) {
+            const outcome = parser.parse({
+              path,
+              languageId: 'php',
+              source: await readFile(join(root, path), 'utf8'),
+            });
+            for (const symbol of outcome.result.symbols)
+              if (['class', 'interface', 'trait', 'enum'].includes(symbol.kind))
+                out.push({ prefix: symbol.qname, directory: path, sourceRoot: base });
+          }
+        }
+        for (const scheme of ['psr-4', 'psr-0'] as const) {
+          for (const [prefix, target] of Object.entries(block?.[scheme] ?? {})) {
+            // An empty prefix maps every namespace into a directory, which tells
+            // the resolver nothing it can act on.
+            if (!prefix) continue;
+            for (const directory of Array.isArray(target) ? target : [target]) {
+              out.push({ prefix, directory: `${base}${normalise(directory)}`, sourceRoot: base });
+            }
           }
         }
       }
     }
-  }
 
-  return out;
-  } finally { parser?.close(); }
+    return out;
+  } finally {
+    parser?.close();
+  }
 }
 
 /** `./src/` and `src` both mean the same directory. */

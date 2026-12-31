@@ -104,14 +104,15 @@ export class GraphDb {
   }
 
   getMeta(key: string): string | null {
-    const row = this.db
-      .query<{ value: string }, [string]>('SELECT value FROM meta WHERE key = ?')
-      .get(key);
+    const row = this.db.query<{ value: string }, [string]>('SELECT value FROM meta WHERE key = ?').get(key);
     return row?.value ?? null;
   }
 
   setMeta(key: string, value: string): void {
-    this.db.run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
+    this.db.run(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      [key, value],
+    );
   }
 
   /** Wrap work in a single immediate transaction. */

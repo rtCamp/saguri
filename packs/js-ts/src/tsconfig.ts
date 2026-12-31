@@ -47,7 +47,7 @@ async function configPaths(root: string, names: readonly string[]): Promise<stri
     const pattern = `**/${name}`;
     // Dot-directories are walked, because the indexer walks them: a config in
     // one governs files that are in the index.
-    for await (const path of glob(pattern, { cwd: root, exclude:(path)=>SKIP.test(path) })) {
+    for await (const path of glob(pattern, { cwd: root, exclude: (path) => SKIP.test(path) })) {
       if (SKIP.test(path)) continue;
       found.push(path);
     }
@@ -88,7 +88,8 @@ export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> 
     // `baseUrl` lets `src/util` name a folder with no alias written for it.
     if (parsed.compilerOptions?.baseUrl === undefined) continue;
     for (const entry of await readdir(`${root}/${base}`, { withFileTypes: true }).catch(() => [])) {
-      if (entry.isDirectory() && !SKIP.test(entry.name)) out.push({ prefix: `${entry.name}/`, directory: `${base}${entry.name}/`, sourceRoot: directory });
+      if (entry.isDirectory() && !SKIP.test(entry.name))
+        out.push({ prefix: `${entry.name}/`, directory: `${base}${entry.name}/`, sourceRoot: directory });
     }
   }
 
@@ -98,12 +99,15 @@ export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> 
 export const VITE_CONFIG = 'vite.config.{js,ts,mjs,mts}';
 
 /** `'@': path.resolve(__dirname, 'src')` and the other usual ways a Vite config writes an alias to a folder. */
-const VITE_ALIAS = new RegExp([
-  String.raw`(['"])(?<name>[^'"\n]+)\1\s*(?::|,\s*replacement\s*:)\s*(?:`,
-  String.raw`(?:path\.)?(?:resolve|join)\(\s*(?:__dirname|import\.meta\.dirname)\s*,\s*(['"])(?<resolved>[^'"\n]+)\3\s*,?\s*\)`,
-  String.raw`|fileURLToPath\(\s*new URL\(\s*(['"])(?<url>[^'"\n]+)\5\s*,\s*import\.meta\.url\s*\)\s*\)`,
-  '|`\\$\\{__dirname\\}/(?<template>[^`$\\n]+)`)',
-].join(''), 'g');
+const VITE_ALIAS = new RegExp(
+  [
+    String.raw`(['"])(?<name>[^'"\n]+)\1\s*(?::|,\s*replacement\s*:)\s*(?:`,
+    String.raw`(?:path\.)?(?:resolve|join)\(\s*(?:__dirname|import\.meta\.dirname)\s*,\s*(['"])(?<resolved>[^'"\n]+)\3\s*,?\s*\)`,
+    String.raw`|fileURLToPath\(\s*new URL\(\s*(['"])(?<url>[^'"\n]+)\5\s*,\s*import\.meta\.url\s*\)\s*\)`,
+    '|`\\$\\{__dirname\\}/(?<template>[^`$\\n]+)`)',
+  ].join(''),
+  'g',
+);
 
 /**
  * Path aliases a Vite config declares. Many Vue apps write `@` only there, with
@@ -118,7 +122,11 @@ export async function viteModuleMap(root: string): Promise<ModuleMapping[]> {
       const { name, resolved, url, template } = groups!;
       const directory = posix.join(sourceRoot, (resolved ?? url ?? template)!, '/');
       if (directory.startsWith('../')) continue;
-      out.push({ prefix: name!.endsWith('/') ? name! : `${name}/`, directory: directory === './' ? '' : directory, sourceRoot });
+      out.push({
+        prefix: name!.endsWith('/') ? name! : `${name}/`,
+        directory: directory === './' ? '' : directory,
+        sourceRoot,
+      });
     }
   }
   return out;
@@ -142,22 +150,44 @@ function stripJsonComments(text: string): string {
     const next = text[i + 1];
 
     if (inLine) {
-      if (c === '\n') { inLine = false; out += c; }
+      if (c === '\n') {
+        inLine = false;
+        out += c;
+      }
       continue;
     }
     if (inBlock) {
-      if (c === '*' && next === '/') { inBlock = false; i++; }
+      if (c === '*' && next === '/') {
+        inBlock = false;
+        i++;
+      }
       continue;
     }
     if (inString) {
       out += c;
-      if (c === '\\\\') { out += next ?? ''; i++; continue; }
+      if (c === '\\\\') {
+        out += next ?? '';
+        i++;
+        continue;
+      }
       if (c === '"') inString = false;
       continue;
     }
-    if (c === '"') { inString = true; out += c; continue; }
-    if (c === '/' && next === '/') { inLine = true; i++; continue; }
-    if (c === '/' && next === '*') { inBlock = true; i++; continue; }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      continue;
+    }
+    if (c === '/' && next === '/') {
+      inLine = true;
+      i++;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      inBlock = true;
+      i++;
+      continue;
+    }
     out += c;
   }
 

@@ -11,7 +11,9 @@ import { resolve } from '@saguri/resolve';
 import { AmbiguousSymbolError, lookupCandidates, namedEntityWiring, resolveSymbol } from './index.ts';
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 async function build(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'sgr-lookup-'));
@@ -49,10 +51,17 @@ describe('symbol lookup', () => {
     const db = await build({ 'jobs.php': PHP, 'tool.js': JS });
     expect(lookupCandidates(db, 'run').map((c) => c.kind)).toEqual(['method', 'method']);
     let error: unknown;
-    try { resolveSymbol(db, 'get_slug'); } catch (caught) { error = caught; }
+    try {
+      resolveSymbol(db, 'get_slug');
+    } catch (caught) {
+      error = caught;
+    }
     expect(error instanceof AmbiguousSymbolError).toBe(true);
     expect((error as AmbiguousSymbolError).exitCode).toBe(3);
-    expect((error as AmbiguousSymbolError).candidates.map((c) => c.qname)).toEqual(['Acme\\Cron\\Command::get_slug', 'Acme\\Cron\\Job::get_slug']);
+    expect((error as AmbiguousSymbolError).candidates.map((c) => c.qname)).toEqual([
+      'Acme\\Cron\\Command::get_slug',
+      'Acme\\Cron\\Job::get_slug',
+    ]);
   });
 });
 
@@ -64,5 +73,7 @@ test('entity names in a query are trimmed of punctuation in linear time', () => 
     const started = performance.now();
     namedEntityWiring(db, `a${'^'.repeat(100_000)}a`);
     expect(performance.now() - started < 1000).toBe(true);
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 });

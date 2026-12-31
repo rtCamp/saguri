@@ -50,9 +50,14 @@ class Context {
     const localId = this.#next++;
     const pos = positionOf(node);
     this.scopes.push({
-      localId, parentLocalId: this.scope, kind, name,
-      lineStart: pos.lineStart, lineEnd: pos.lineEnd,
-      offStart: pos.offStart, offEnd: pos.offEnd,
+      localId,
+      parentLocalId: this.scope,
+      kind,
+      name,
+      lineStart: pos.lineStart,
+      lineEnd: pos.lineEnd,
+      offStart: pos.offStart,
+      offEnd: pos.offEnd,
     });
     this.stack.push(localId);
     return localId;
@@ -63,8 +68,7 @@ class Context {
   }
 }
 
-const qualify = (container: string | null, name: string) =>
-  container ? `${container}.${name}` : name;
+const qualify = (container: string | null, name: string) => (container ? `${container}.${name}` : name);
 
 export function extractPython(input: ExtractInput): ExtractResult {
   const ctx = new Context();
@@ -90,8 +94,11 @@ export function extractPython(input: ExtractInput): ExtractResult {
   }
 
   return {
-    scopes: ctx.scopes, symbols: ctx.symbols, bindings: ctx.bindings,
-    refs: ctx.refs, imports: ctx.imports,
+    scopes: ctx.scopes,
+    symbols: ctx.symbols,
+    bindings: ctx.bindings,
+    refs: ctx.refs,
+    imports: ctx.imports,
   };
 }
 
@@ -168,15 +175,37 @@ function visitImport(node: Node, ctx: Context): void {
       const local = full.split('.')[0]!;
       recordGlobalName(ctx, local);
       // `import a.b` binds `a` alone, and a second `import a.c` binds the same `a`.
-      ctx.bindings.push({ scopeLocalId: scope, localName: local, targetQname: local, kind: 'import', sourceModule: local });
-      ctx.imports.push({ specifier: full, scopeLocalId: scope, line: positionOf(child).lineStart, kind: 'import' });
+      ctx.bindings.push({
+        scopeLocalId: scope,
+        localName: local,
+        targetQname: local,
+        kind: 'import',
+        sourceModule: local,
+      });
+      ctx.imports.push({
+        specifier: full,
+        scopeLocalId: scope,
+        line: positionOf(child).lineStart,
+        kind: 'import',
+      });
     } else if (child.type === 'aliased_import') {
       const name = child.namedChildren.find((c) => c.type === 'dotted_name');
       const alias = fieldText(child, 'alias') ?? child.namedChildren.at(-1)?.text;
       if (name && alias) {
         recordGlobalName(ctx, alias);
-        ctx.bindings.push({ scopeLocalId: scope, localName: alias, targetQname: name.text, kind: 'import', sourceModule: name.text });
-        ctx.imports.push({ specifier: name.text, scopeLocalId: scope, line: positionOf(child).lineStart, kind: 'import' });
+        ctx.bindings.push({
+          scopeLocalId: scope,
+          localName: alias,
+          targetQname: name.text,
+          kind: 'import',
+          sourceModule: name.text,
+        });
+        ctx.imports.push({
+          specifier: name.text,
+          scopeLocalId: scope,
+          line: positionOf(child).lineStart,
+          kind: 'import',
+        });
       }
     }
   }
@@ -190,22 +219,35 @@ function visitImportFrom(node: Node, ctx: Context): void {
   const moduleNode = children[0];
   const module = moduleNode?.text ?? '';
   if (module) {
-    ctx.imports.push({ specifier: module, scopeLocalId: scope, line: positionOf(node).lineStart, kind: 'import' });
+    ctx.imports.push({
+      specifier: module,
+      scopeLocalId: scope,
+      line: positionOf(node).lineStart,
+      kind: 'import',
+    });
   }
 
   for (const child of children.slice(1)) {
     if (child.type === 'dotted_name') {
       const name = child.text.split('.').pop()!;
       recordGlobalName(ctx, name);
-      ctx.bindings.push({ scopeLocalId: scope, localName: name, targetQname: name, kind: 'import', ...(module ? { sourceModule: module } : {}) });
+      ctx.bindings.push({
+        scopeLocalId: scope,
+        localName: name,
+        targetQname: name,
+        kind: 'import',
+        ...(module ? { sourceModule: module } : {}),
+      });
     } else if (child.type === 'aliased_import') {
       const original = child.namedChildren.find((c) => c.type === 'dotted_name')?.text;
       const alias = fieldText(child, 'alias') ?? child.namedChildren.at(-1)?.text;
       if (original && alias) {
         recordGlobalName(ctx, alias);
         ctx.bindings.push({
-          scopeLocalId: scope, localName: alias,
-          targetQname: original.split('.').pop()!, kind: 'import',
+          scopeLocalId: scope,
+          localName: alias,
+          targetQname: original.split('.').pop()!,
+          kind: 'import',
           ...(module ? { sourceModule: module } : {}),
         });
       }
@@ -226,9 +268,14 @@ function visitClass(node: Node, ctx: Context, input: ExtractInput): void {
   const opened = ctx.openScope('class', name, node);
   ctx.containerScope = opened;
   ctx.symbols.push({
-    scopeLocalId: outer, kind: 'class', name, qname: name,
-    opensScopeLocalId: opened, ...pos,
-    ...docstringOf(node), ...signatureOf(node, input),
+    scopeLocalId: outer,
+    kind: 'class',
+    name,
+    qname: name,
+    opensScopeLocalId: opened,
+    ...pos,
+    ...docstringOf(node),
+    ...signatureOf(node, input),
   });
 
   // Base classes.
@@ -238,11 +285,21 @@ function visitClass(node: Node, ctx: Context, input: ExtractInput): void {
     const p = positionOf(base);
     // Written once per class, for the first base: the one `super()` asks first.
     if (!ctx.bindings.some((b) => b.scopeLocalId === opened && b.localName === 'super()')) {
-      ctx.bindings.push({ scopeLocalId: opened, localName: 'super()', targetQname: base.text.split('.').pop()!, kind: 'parent' });
+      ctx.bindings.push({
+        scopeLocalId: opened,
+        localName: 'super()',
+        targetQname: base.text.split('.').pop()!,
+        kind: 'parent',
+      });
     }
     ctx.refs.push({
-      scopeLocalId: ctx.scope, name: base.text.split('.').pop()!, receiver: null,
-      role: 'extends', line: p.lineStart, col: p.colStart, off: p.offStart,
+      scopeLocalId: ctx.scope,
+      name: base.text.split('.').pop()!,
+      receiver: null,
+      role: 'extends',
+      line: p.lineStart,
+      col: p.colStart,
+      off: p.offStart,
     });
   }
 
@@ -266,9 +323,13 @@ function visitFunction(node: Node, ctx: Context, input: ExtractInput): void {
   ctx.symbols.push({
     scopeLocalId: outer,
     kind: isMethod ? 'method' : 'function',
-    name, qname,
-    opensScopeLocalId: opened, ...pos,
-    ...docstringOf(node), ...signatureOf(node, input), ...inlineOf(node, input),
+    name,
+    qname,
+    opensScopeLocalId: opened,
+    ...pos,
+    ...docstringOf(node),
+    ...signatureOf(node, input),
+    ...inlineOf(node, input),
     // `__init__` runs whenever the class, or a subclass declaring none, is
     // called. `__run` is name-mangled per class: a subclass's is another method.
     meta: {
@@ -319,7 +380,10 @@ function pushReturnTypeRef(node: Node, ctx: Context): void {
  * and counting it would make every method look like it needs one more argument
  * than it does. A `staticmethod` has no implicit receiver and is left alone.
  */
-function arityOf(node: Node, isMethod: boolean): { arity: { min: number; max: number | null } } | Record<string, never> {
+function arityOf(
+  node: Node,
+  isMethod: boolean,
+): { arity: { min: number; max: number | null } } | Record<string, never> {
   const params = field(node, 'parameters');
   if (!params) return {};
 
@@ -337,8 +401,11 @@ function arityOf(node: Node, isMethod: boolean): { arity: { min: number; max: nu
     // A bare `*` separates keyword-only parameters; it is not one itself.
     if (param.type === 'keyword_separator' || param.text === '*' || param.text === '/') continue;
 
-    const implicitReceiver = first && isMethod && !isStaticMethod(node)
-      && (param.type === 'identifier' || param.type === 'typed_parameter');
+    const implicitReceiver =
+      first &&
+      isMethod &&
+      !isStaticMethod(node) &&
+      (param.type === 'identifier' || param.type === 'typed_parameter');
     first = false;
     if (implicitReceiver) continue;
 
@@ -361,11 +428,14 @@ function visitLambda(node: Node, ctx: Context, input: ExtractInput): void {
   const outer = ctx.scope;
   const opened = ctx.openScope('function', null, node);
   ctx.symbols.push({
-    scopeLocalId: outer, kind: 'function', name: '{lambda}',
+    scopeLocalId: outer,
+    kind: 'function',
+    name: '{lambda}',
     qname: `${input.path}:{lambda#${ordinal}}`,
     discriminator: String(ordinal),
     opensScopeLocalId: opened,
-    ...positionOf(node), ...inlineOf(node, input),
+    ...positionOf(node),
+    ...inlineOf(node, input),
     meta: { anonymous: true },
   });
   visitChildren(node, ctx, input);
@@ -375,7 +445,7 @@ function visitLambda(node: Node, ctx: Context, input: ExtractInput): void {
 function bindParameters(node: Node, ctx: Context): void {
   const scope = ctx.scope;
   if (scope === null) return;
-  const docs=parseDoc(ctx.symbols.find((symbol)=>symbol.opensScopeLocalId===scope)?.doc);
+  const docs = parseDoc(ctx.symbols.find((symbol) => symbol.opensScopeLocalId === scope)?.doc);
   const params = field(node, 'parameters');
   if (!params) return;
 
@@ -384,11 +454,21 @@ function bindParameters(node: Node, ctx: Context): void {
       // `self` refers to the enclosing class, which is what makes
       // `self.method()` resolvable.
       if (param.text === 'self' && ctx.container) {
-        ctx.bindings.push({ scopeLocalId: scope, localName: 'self', targetQname: ctx.container, kind: 'this' });
+        ctx.bindings.push({
+          scopeLocalId: scope,
+          localName: 'self',
+          targetQname: ctx.container,
+          kind: 'this',
+        });
         continue;
       }
-      const type=docs.params.find((parameter)=>parameter.name===param.text)?.type;
-      ctx.bindings.push({ scopeLocalId: scope, localName: param.text, targetQname: type && /^[A-Z][\w.]*$/.test(type) ? type : null, kind: 'param' });
+      const type = docs.params.find((parameter) => parameter.name === param.text)?.type;
+      ctx.bindings.push({
+        scopeLocalId: scope,
+        localName: param.text,
+        targetQname: type && /^[A-Z][\w.]*$/.test(type) ? type : null,
+        kind: 'param',
+      });
       continue;
     }
     if (param.type === 'default_parameter') {
@@ -402,7 +482,8 @@ function bindParameters(node: Node, ctx: Context): void {
       const typeName = typeNode?.text.replace(/\[.*$/, '').split('.').pop() ?? null;
       if (nameNode) {
         ctx.bindings.push({
-          scopeLocalId: scope, localName: nameNode.text,
+          scopeLocalId: scope,
+          localName: nameNode.text,
           targetQname: typeName && /^[A-Z]/.test(typeName) ? typeName : null,
           kind: 'param',
         });
@@ -452,7 +533,10 @@ function visitAssignment(node: Node, ctx: Context): void {
   const property = selfAttributeName(left);
   if (property && ctx.containerScope !== null) {
     ctx.bindings.push({
-      scopeLocalId: ctx.containerScope, localName: `self.${property}`, targetQname: type, kind: 'field',
+      scopeLocalId: ctx.containerScope,
+      localName: `self.${property}`,
+      targetQname: type,
+      kind: 'field',
     });
   }
 }
@@ -490,7 +574,10 @@ function visitIf(node: Node, ctx: Context, input: ExtractInput): void {
     if (isBody && narrowing && ctx.scope !== null) {
       ctx.openScope('block', null, child);
       ctx.bindings.push({
-        scopeLocalId: ctx.scope!, localName: narrowing.name, targetQname: narrowing.type, kind: 'assign',
+        scopeLocalId: ctx.scope!,
+        localName: narrowing.name,
+        targetQname: narrowing.type,
+        kind: 'assign',
       });
       visitChildren(child, ctx, input);
       ctx.closeScope();
@@ -504,7 +591,8 @@ function isinstanceNarrowing(condition: Node | null): { name: string; type: stri
   if (!condition || condition.type !== 'call') return null;
   if (field(condition, 'function')?.text !== 'isinstance') return null;
 
-  const args = field(condition, 'arguments') ?? condition.namedChildren.find((c) => c.type === 'argument_list');
+  const args =
+    field(condition, 'arguments') ?? condition.namedChildren.find((c) => c.type === 'argument_list');
   const [subject, type] = (args?.namedChildren ?? []).filter((c) => c.type !== 'comment');
   // `isinstance(x, (A, B))` asserts one of several: nothing certain to bind.
   if (!subject || !type || type.type !== 'identifier') return null;
@@ -536,8 +624,14 @@ function recordGlobalWrite(ctx: Context, target: Node, typed = false): void {
 }
 
 const DESTRUCTURING = [
-  'pattern_list', 'tuple_pattern', 'list_pattern', 'list_splat_pattern',
-  'as_pattern_target', 'tuple', 'list', 'parenthesized_expression',
+  'pattern_list',
+  'tuple_pattern',
+  'list_pattern',
+  'list_splat_pattern',
+  'as_pattern_target',
+  'tuple',
+  'list',
+  'parenthesized_expression',
 ];
 
 /**
@@ -582,7 +676,8 @@ function scopeForAssignment(ctx: Context, name: string): number | null {
   let scope = ctx.scopes.find((s) => s.localId === ctx.scope);
   while (scope) {
     const id = scope.localId;
-    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global')) return id;
+    if (ctx.bindings.some((b) => b.scopeLocalId === id && b.localName === name && b.kind === 'global'))
+      return id;
     if (scope.kind !== 'block') break;
     scope = ctx.scopes.find((s) => s.localId === scope!.parentLocalId);
   }
@@ -635,8 +730,14 @@ function visitCall(node: Node, ctx: Context): void {
     // as the offset of the inner call's own reference.
     const inner = object?.type === 'call' ? innerCallee(object) : null;
     if (attribute) {
-      pushRef(ctx, node, attribute, attribute.text, object?.text ?? null,
-        inner ? { receiverRefOff: positionOf(inner).offStart } : {});
+      pushRef(
+        ctx,
+        node,
+        attribute,
+        attribute.text,
+        object?.text ?? null,
+        inner ? { receiverRefOff: positionOf(inner).offStart } : {},
+      );
     }
   }
 }
@@ -662,7 +763,9 @@ function pushRef(
     receiver,
     // A capitalised bare name in Python is conventionally a constructor.
     role: receiver === null && /^[A-Z]/.test(name) ? 'new' : 'call',
-    line: pos.lineStart, col: pos.colStart, off: pos.offStart,
+    line: pos.lineStart,
+    col: pos.colStart,
+    off: pos.offStart,
     ...(Object.keys(meta).length > 0 ? { meta } : {}),
   });
 }
@@ -675,9 +778,7 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
   // unknown, and an unknown count must filter nothing, so it goes unrecorded.
   const given = args.namedChildren.filter((a) => a.type !== 'comment');
   const splat = given.some((a) => a.type === 'list_splat' || a.type === 'dictionary_splat');
-  const argc = splat
-    ? {}
-    : { argc: given.length };
+  const argc = splat ? {} : { argc: given.length };
 
   const values = given.map((a) => {
     if (a.type === 'string') {
@@ -691,8 +792,9 @@ function argumentMeta(call: Node): { meta: Record<string, unknown> } | Record<st
     if (a.type === 'list') {
       return {
         kind: 'array',
-        value: a.namedChildren.map((e) =>
-          e.namedChildren.find((p) => p.type === 'string_content')?.text ?? e.text),
+        value: a.namedChildren.map(
+          (e) => e.namedChildren.find((p) => p.type === 'string_content')?.text ?? e.text,
+        ),
       };
     }
     return { kind: 'expr', value: a.text.slice(0, 512) };

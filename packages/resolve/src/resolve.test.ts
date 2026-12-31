@@ -206,9 +206,7 @@ export function use(t: Thing): void { t.run(); }
     });
     // b depends on a -- but via the import and the call, not because `t` is
     // bound as a parameter. The count is the point: one row, not one per binding.
-    const row = db.db
-      .query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM deps`)
-      .get();
+    const row = db.db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM deps`).get();
     expect(row!.n).toBe(1);
   });
 
@@ -249,7 +247,7 @@ export function caller(): void { target(); }
       )
       .get()!.n;
 
-    expect(pass).toBe(1);              // the pass edge survived the re-resolve
+    expect(pass).toBe(1); // the pass edge survived the re-resolve
     expect(again.edges).toBe(resolver); // and is not in the resolver's count
   });
 
@@ -261,10 +259,16 @@ export function caller(): void { target(); }
     const { db } = await build(
       {
         'package.json': JSON.stringify({ name: 'root', workspaces: ['packages/*'] }),
-        'packages/adw/package.json': JSON.stringify({ name: '@acme/adw', exports: { '.': './src/index.ts' } }),
+        'packages/adw/package.json': JSON.stringify({
+          name: '@acme/adw',
+          exports: { '.': './src/index.ts' },
+        }),
         'packages/adw/src/index.ts': `export { canonicalJson } from './canonical.ts';`,
         'packages/adw/src/canonical.ts': `export function canonicalJson(value: unknown): string { return ''; }`,
-        'packages/api/package.json': JSON.stringify({ name: '@acme/api', exports: { '.': './src/index.ts' } }),
+        'packages/api/package.json': JSON.stringify({
+          name: '@acme/api',
+          exports: { '.': './src/index.ts' },
+        }),
         'packages/api/src/index.ts': `
 import { canonicalJson } from '@acme/adw';
 export function digest(value: unknown): string { return canonicalJson(value); }
@@ -552,9 +556,12 @@ describe('incremental relink', () => {
     const root = mkdtempSync(join(tmpdir(), 'sgr-inc-'));
     dirs.push(root);
     writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }`);
-    writeFileSync(join(root, 'user.php'), `<?php
+    writeFileSync(
+      join(root, 'user.php'),
+      `<?php
 namespace App;
-class User { public function f(Lib $l) { $l->go(); } }`);
+class User { public function f(Lib $l) { $l->go(); } }`,
+    );
     writeFileSync(join(root, 'lonely.php'), `<?php namespace App; class Lonely { public function q() {} }`);
 
     const db = GraphDb.open({ path: ':memory:', root });
@@ -587,12 +594,18 @@ class User { public function f(Lib $l) { $l->go(); } }`);
     dirs.push(root);
     writeFileSync(join(root, 'c.php'), `<?php namespace App; class Base { public function go() {} }`);
     writeFileSync(join(root, 'b.php'), `<?php namespace App; class Mid extends Base {}`);
-    writeFileSync(join(root, 'a.php'), `<?php
+    writeFileSync(
+      join(root, 'a.php'),
+      `<?php
 namespace App;
-class Top { public function f(Mid $m) { $m->go(); } }`);
-    writeFileSync(join(root, 'z.php'), `<?php
+class Top { public function f(Mid $m) { $m->go(); } }`,
+    );
+    writeFileSync(
+      join(root, 'z.php'),
+      `<?php
 namespace App;
-class Zed { public function q() { return nothing_declares_this(); } }`);
+class Zed { public function q() { return nothing_declares_this(); } }`,
+    );
 
     const db = GraphDb.open({ path: ':memory:', root });
     await index({ root, db, registry: buildRegistry() });
@@ -680,12 +693,18 @@ describe('convergence', () => {
     const root = mkdtempSync(join(tmpdir(), 'sgr-conv-'));
     dirs.push(root);
     writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }`);
-    writeFileSync(join(root, 'a.php'), `<?php
+    writeFileSync(
+      join(root, 'a.php'),
+      `<?php
 namespace App;
-class A { public function f(Lib $l) { $l->go(); $x = function() { return 1; }; } }`);
-    writeFileSync(join(root, 'b.php'), `<?php
+class A { public function f(Lib $l) { $l->go(); $x = function() { return 1; }; } }`,
+    );
+    writeFileSync(
+      join(root, 'b.php'),
+      `<?php
 namespace App;
-class B { public function g(Lib $l) { $l->go(); $y = function() { return 2; }; } }`);
+class B { public function g(Lib $l) { $l->go(); $y = function() { return 2; }; } }`,
+    );
 
     const db = GraphDb.open({ path: ':memory:', root });
     const registry = buildRegistry();
@@ -693,13 +712,18 @@ class B { public function g(Lib $l) { $l->go(); $y = function() { return 2; }; }
     resolve({ db });
 
     const snapshot = () =>
-      db.db.query<{ s: string }, []>(
-        `SELECT COALESCE(group_concat(src||'>'||dst||':'||type),'') s
+      db.db
+        .query<{ s: string }, []>(
+          `SELECT COALESCE(group_concat(src||'>'||dst||':'||type),'') s
            FROM (SELECT src,dst,type FROM edges ORDER BY src,dst,type)`,
-      ).get()?.s;
+        )
+        .get()?.s;
     const full = snapshot();
 
-    writeFileSync(join(root, 'lib.php'), `<?php namespace App; class Lib { public function go() {} }\n// edit`);
+    writeFileSync(
+      join(root, 'lib.php'),
+      `<?php namespace App; class Lib { public function go() {} }\n// edit`,
+    );
     const rerun = await index({ root, db, registry });
     resolve({ db, files: rerun.changedPaths });
 
@@ -716,15 +740,17 @@ class B { public function g(Lib $l) { $l->go(); $y = function() { return 2; }; }
     const added = `<?php namespace App; function helper($a) { return $a; }`;
 
     const snapshot = (db: GraphDb) =>
-      db.db.query<{ s: string | null }, []>(
-        `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
+      db.db
+        .query<{ s: string | null }, []>(
+          `SELECT COALESCE(group_concat(x, char(10)), '') s FROM (
            SELECT COALESCE(a.qname, e.src)||' -'||e.type||'-> '||COALESCE(b.qname, e.dst)
                   ||' @'||e.confidence AS x
              FROM edges e
              LEFT JOIN symbols a ON a.id = e.src
              LEFT JOIN symbols b ON b.id = e.dst
             ORDER BY x)`,
-      ).get()?.s ?? '';
+        )
+        .get()?.s ?? '';
 
     const build = async (files: Record<string, string>) => {
       const root = mkdtempSync(join(tmpdir(), 'sgr-addconv-'));
@@ -769,10 +795,12 @@ class Carry {
     });
 
     const snapshot = () =>
-      db.db.query<{ s: string }, []>(
-        `SELECT COALESCE(group_concat(id||':'||COALESCE(resolved_symbol,'-')||':'||confidence),'') s
+      db.db
+        .query<{ s: string }, []>(
+          `SELECT COALESCE(group_concat(id||':'||COALESCE(resolved_symbol,'-')||':'||confidence),'') s
            FROM (SELECT id, resolved_symbol, confidence FROM refs ORDER BY id)`,
-      ).get()?.s;
+        )
+        .get()?.s;
 
     const first = snapshot();
     resolve({ db });
@@ -886,8 +914,7 @@ def visit(n):
     return { db, options, run: () => resolve(options) };
   }
 
-  const one = (db: GraphDb, sql: string) =>
-    db.db.query<{ s: string | null }, []>(sql).get()?.s ?? '';
+  const one = (db: GraphDb, sql: string) => db.db.query<{ s: string | null }, []>(sql).get()?.s ?? '';
 
   /**
    * Keyed by source coordinates rather than rowids, so the same snapshot
@@ -1041,15 +1068,19 @@ function pick($tool) {
   });
 });
 
-describe("what the repository says about its own layout", () => {
+describe('what the repository says about its own layout', () => {
   test('an import reaches the re-export, not an interface member of that name', async () => {
     const { db } = await build({
       'say.ts': `export function say() {}`,
       'barrel.ts': `interface Props { say: () => void }\nexport { say } from './say';`,
       'app.ts': `import { say } from './barrel';\nsay();`,
     });
-    const target = db.db.query<{ path: string }, []>(`SELECT f.path FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      JOIN files f ON f.id = s.file_id WHERE r.role = 'call' AND r.name = 'say'`).get();
+    const target = db.db
+      .query<{ path: string }, []>(
+        `SELECT f.path FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = s.file_id WHERE r.role = 'call' AND r.name = 'say'`,
+      )
+      .get();
     expect(target?.path).toBe('say.ts');
   });
 
@@ -1060,8 +1091,12 @@ describe("what the repository says about its own layout", () => {
       'app.ts': `import { store as s, other } from './index';\ns.load();\nother.load();`,
       'near.ts': `class Near { load() {} }`,
     });
-    const calls = db.db.query<{ line: number; qname: string }, []>(`SELECT r.line, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      JOIN files f ON f.id = r.file_id WHERE f.path = 'app.ts' AND r.role = 'call' AND r.confidence >= 0.5`).all();
+    const calls = db.db
+      .query<{ line: number; qname: string }, []>(
+        `SELECT r.line, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = r.file_id WHERE f.path = 'app.ts' AND r.role = 'call' AND r.confidence >= 0.5`,
+      )
+      .all();
     expect(calls).toEqual([{ line: 2, qname: 'Store.load' }]);
   });
 
@@ -1084,10 +1119,18 @@ define(function () { function Adapter() {} return Adapter; });`,
       'lib.py': `def finish():\n    pass\n\ndef size():\n    pass\n`,
       'app.py': `def run(finish):\n    finish()\n`,
     });
-    const calls = db.db.query<{ line: number; name: string; qname: string | null }, []>(`SELECT r.line, r.name, s.qname FROM refs r
-      LEFT JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role IN ('call','new') AND s.id IS NOT NULL ORDER BY r.line`).all();
-    expect(calls).toEqual([{ line: 3, name: 'onClose', qname: 'Props.onClose' }, { line: 6, name: 'done', qname: 'done' },
-      { line: 10, name: 'onClose', qname: 'Props.onClose' }, { line: 11, name: 'Adapter', qname: 'Adapter' }]);
+    const calls = db.db
+      .query<{ line: number; name: string; qname: string | null }, []>(
+        `SELECT r.line, r.name, s.qname FROM refs r
+      LEFT JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role IN ('call','new') AND s.id IS NOT NULL ORDER BY r.line`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { line: 3, name: 'onClose', qname: 'Props.onClose' },
+      { line: 6, name: 'done', qname: 'done' },
+      { line: 10, name: 'onClose', qname: 'Props.onClose' },
+      { line: 11, name: 'Adapter', qname: 'Adapter' },
+    ]);
   });
 
   test('an awaited generic call is a call, and a method never reaches the variable it fills', async () => {
@@ -1100,27 +1143,49 @@ export async function run(api: Api, text: string) {
   await api.send<string[]>('/b');
 }`,
     });
-    const calls = db.db.query<{ line: number; name: string; qname: string | null }, []>(`SELECT r.line, r.name, s.qname FROM refs r
-      LEFT JOIN symbols s ON s.id = r.resolved_symbol AND r.confidence >= 0.5 WHERE r.role = 'call' ORDER BY r.line`).all();
-    expect(calls).toEqual([{ line: 4, name: 'match', qname: null }, { line: 5, name: 'get', qname: 'get' }, { line: 6, name: 'send', qname: 'Api.send' }]);
+    const calls = db.db
+      .query<{ line: number; name: string; qname: string | null }, []>(
+        `SELECT r.line, r.name, s.qname FROM refs r
+      LEFT JOIN symbols s ON s.id = r.resolved_symbol AND r.confidence >= 0.5 WHERE r.role = 'call' ORDER BY r.line`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { line: 4, name: 'match', qname: null },
+      { line: 5, name: 'get', qname: 'get' },
+      { line: 6, name: 'send', qname: 'Api.send' },
+    ]);
   });
 
   test('an alias written only in a Vite config names its folder', async () => {
-    const { db } = await build({
-      'web/vite.config.js': `export default { resolve: { alias: {
+    const { db } = await build(
+      {
+        'web/vite.config.js': `export default { resolve: { alias: {
   '@': path.resolve(__dirname, './src'), '~': fileURLToPath(new URL('./src/ui', import.meta.url)), '#/': \`\${__dirname}/kit/\`,
   'kept.js': path.resolve(__dirname, 'kept.js'), other: elsewhere() } } };`,
-      'admin/vite.config.ts': `export default { resolve: { alias: [{ find: '@', replacement: path.resolve(import.meta.dirname, 'src') }, { find: '@pages', replacement: path.resolve(import.meta.dirname, '../pages') }] } };`,
-      'web/src/go.js': `export function go() {}`, 'admin/src/go.js': `export function go() {}`,
-      'web/src/ui/box.js': `export function box() {}`, 'web/kit/kit.js': `export function kit() {}`, 'pages/list.js': `export function list() {}`,
-      'web/src/app.js': `import { go } from '@/go';\nimport { box } from '~/box';\nimport { kit } from '#/kit';\ngo(); box(); kit();`,
-      'admin/src/app.js': `import { go } from '@/go';\nimport { list } from '@pages/list';\ngo(); list();`,
-    }, { configured: true });
-    const calls = db.db.query<{ path: string; to: string }, []>(`SELECT f.path, t.path AS "to" FROM refs r JOIN files f ON f.id = r.file_id
-      JOIN symbols s ON s.id = r.resolved_symbol JOIN files t ON t.id = s.file_id WHERE r.role = 'call' AND r.confidence = 0.95 ORDER BY f.path, r.off`).all();
+        'admin/vite.config.ts': `export default { resolve: { alias: [{ find: '@', replacement: path.resolve(import.meta.dirname, 'src') }, { find: '@pages', replacement: path.resolve(import.meta.dirname, '../pages') }] } };`,
+        'web/src/go.js': `export function go() {}`,
+        'admin/src/go.js': `export function go() {}`,
+        'web/src/ui/box.js': `export function box() {}`,
+        'web/kit/kit.js': `export function kit() {}`,
+        'pages/list.js': `export function list() {}`,
+        'web/src/app.js': `import { go } from '@/go';\nimport { box } from '~/box';\nimport { kit } from '#/kit';\ngo(); box(); kit();`,
+        'admin/src/app.js': `import { go } from '@/go';\nimport { list } from '@pages/list';\ngo(); list();`,
+      },
+      { configured: true },
+    );
+    const calls = db.db
+      .query<{ path: string; to: string }, []>(
+        `SELECT f.path, t.path AS "to" FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol JOIN files t ON t.id = s.file_id WHERE r.role = 'call' AND r.confidence = 0.95 ORDER BY f.path, r.off`,
+      )
+      .all();
     expect(calls.map((c) => `${c.path} ${c.to}`)).toEqual([
-      'admin/src/app.js admin/src/go.js', 'admin/src/app.js pages/list.js',
-      'web/src/app.js web/src/go.js', 'web/src/app.js web/src/ui/box.js', 'web/src/app.js web/kit/kit.js']);
+      'admin/src/app.js admin/src/go.js',
+      'admin/src/app.js pages/list.js',
+      'web/src/app.js web/src/go.js',
+      'web/src/app.js web/src/ui/box.js',
+      'web/src/app.js web/kit/kit.js',
+    ]);
   });
 
   test('a tsconfig path alias is first-party, not a dependency', async () => {
@@ -1150,12 +1215,15 @@ export async function run(api: Api, text: string) {
   });
 
   test('a package is not the folder that shares its path', async () => {
-    const { db } = await build({
-      'storybook/test/index.js': `export function fn() {}`,
-      'web/tsconfig.json': `{"compilerOptions":{"baseUrl":"."}}`,
-      'web/lib/pick.ts': `export function pick() {}`,
-      'web/app.ts': `import { fn } from 'storybook/test';\nimport { pick } from 'lib/pick';\nexport function run() { fn(); pick(); }`,
-    }, { configured: true });
+    const { db } = await build(
+      {
+        'storybook/test/index.js': `export function fn() {}`,
+        'web/tsconfig.json': `{"compilerOptions":{"baseUrl":"."}}`,
+        'web/lib/pick.ts': `export function pick() {}`,
+        'web/app.ts': `import { fn } from 'storybook/test';\nimport { pick } from 'lib/pick';\nexport function run() { fn(); pick(); }`,
+      },
+      { configured: true },
+    );
     expect(ref(db, 'fn')?.resolved_symbol).toBeNull();
     expect(JSON.parse(ref(db, 'fn')!.meta).external).toBe('storybook/test');
     expect(ref(db, 'pick')?.confidence).toBe(0.95);
@@ -1168,8 +1236,12 @@ export async function run(api: Api, text: string) {
       'panel/index.js': `export { default } from '../edit';`,
       'app.js': `import Edit from './edit';\nimport Panel from './panel';\nimport Card from './memo';\nexport function run() { Edit(); Panel(); Card(); }`,
     });
-    const calls = db.db.query<{ name: string; to: string }, []>(`SELECT r.name, s.name AS "to" FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      JOIN files f ON f.id = r.file_id WHERE f.path = 'app.js' AND r.role = 'call' ORDER BY r.off`).all();
+    const calls = db.db
+      .query<{ name: string; to: string }, []>(
+        `SELECT r.name, s.name AS "to" FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = r.file_id WHERE f.path = 'app.js' AND r.role = 'call' ORDER BY r.off`,
+      )
+      .all();
     expect(calls.map((c) => `${c.name} ${c.to}`)).toEqual(['Edit Wrapped', 'Panel Wrapped', 'Card Card']);
   });
 
@@ -1186,21 +1258,28 @@ export async function run(api: Api, text: string) {
   });
 
   test('the nearest package config owns a repeated monorepo alias', async () => {
-    const { db } = await build({
-      'packages/a/tsconfig.json': `{"compilerOptions":{"paths":{"@/*":["src/*"]}}}`,
-      'packages/a/src/util.ts': `export function pick() { return 'a'; }`,
-      'packages/a/src/app.ts': `import { pick } from '@/util'; export function a() { return pick(); }`,
-      'packages/b/tsconfig.json': `{"compilerOptions":{"paths":{"@/*":["src/*"]}}}`,
-      'packages/b/src/util.ts': `export function pick() { return 'b'; }`,
-      'packages/b/src/app.ts': `import { pick } from '@/util'; export function b() { return pick(); }`,
-    }, { configured: true });
+    const { db } = await build(
+      {
+        'packages/a/tsconfig.json': `{"compilerOptions":{"paths":{"@/*":["src/*"]}}}`,
+        'packages/a/src/util.ts': `export function pick() { return 'a'; }`,
+        'packages/a/src/app.ts': `import { pick } from '@/util'; export function a() { return pick(); }`,
+        'packages/b/tsconfig.json': `{"compilerOptions":{"paths":{"@/*":["src/*"]}}}`,
+        'packages/b/src/util.ts': `export function pick() { return 'b'; }`,
+        'packages/b/src/app.ts': `import { pick } from '@/util'; export function b() { return pick(); }`,
+      },
+      { configured: true },
+    );
 
-    const targets = db.db.query<{ owner: string; target: string }, []>(`
+    const targets = db.db
+      .query<{ owner: string; target: string }, []>(
+        `
       SELECT owner.qname owner, f.path target FROM edges e
       JOIN symbols owner ON owner.id = e.src
       JOIN symbols callee ON callee.id = e.dst
       JOIN files f ON f.id = callee.file_id
-      WHERE e.type = 'calls' AND callee.name = 'pick' ORDER BY owner.qname`).all();
+      WHERE e.type = 'calls' AND callee.name = 'pick' ORDER BY owner.qname`,
+      )
+      .all();
     expect(targets).toEqual([
       { owner: 'a', target: 'packages/a/src/util.ts' },
       { owner: 'b', target: 'packages/b/src/util.ts' },
@@ -1208,11 +1287,14 @@ export async function run(api: Api, text: string) {
   });
 
   test('a psr-4 namespace is first-party even though it names no directory', async () => {
-    const { db } = await build({
-      'composer.json': `{"autoload": {"psr-4": {"App\\\\": "src/"}}}`,
-      'src/Models/User.php': `<?php\nnamespace App\\Models;\nclass User { public function save() {} }`,
-      'src/run.php': `<?php\nnamespace App;\nuse App\\Models\\User;\nfunction go() { $u = new User(); $u->save(); }`,
-    }, { configured: true });
+    const { db } = await build(
+      {
+        'composer.json': `{"autoload": {"psr-4": {"App\\\\": "src/"}}}`,
+        'src/Models/User.php': `<?php\nnamespace App\\Models;\nclass User { public function save() {} }`,
+        'src/run.php': `<?php\nnamespace App;\nuse App\\Models\\User;\nfunction go() { $u = new User(); $u->save(); }`,
+      },
+      { configured: true },
+    );
 
     expect(ref(db, 'save')?.confidence).toBe(0.9);
     expect(edge(db, 'App\\go', 'App\\Models\\User::save')).toBeDefined();
@@ -1437,11 +1519,20 @@ def shadowed(helpers):
     helpers.run()
 `,
     });
-    const calls = db.db.query<{ line: number; qname: string; path: string }, []>(`SELECT r.line, s.qname, f.path FROM refs r
-      JOIN symbols s ON s.id = r.resolved_symbol JOIN files f ON f.id = s.file_id WHERE r.confidence >= 0.5 AND r.role IN ('call', 'new') ORDER BY r.line`).all();
+    const calls = db.db
+      .query<{ line: number; qname: string; path: string }, []>(
+        `SELECT r.line, s.qname, f.path FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol JOIN files f ON f.id = s.file_id WHERE r.confidence >= 0.5 AND r.role IN ('call', 'new') ORDER BY r.line`,
+      )
+      .all();
     expect(calls.map((c) => `${c.line} ${c.path} ${c.qname}`)).toEqual([
-      '9 app/main.py Base.save', '11 app/main.py Doc.later', '13 app/api/helpers.py run', '14 app/api/helpers.py Job',
-      '15 app/api/helpers.py run', '16 app/core.py ready']);
+      '9 app/main.py Base.save',
+      '11 app/main.py Doc.later',
+      '13 app/api/helpers.py run',
+      '14 app/api/helpers.py Job',
+      '15 app/api/helpers.py run',
+      '16 app/core.py ready',
+    ]);
   });
 });
 
@@ -1456,8 +1547,13 @@ class Module extends Base implements Has { use Settings;
   public function run() { $this->settings(); $this->name(); $this->shared(); }
 }`,
     });
-    const called = db.db.query<{ qname: string }, []>(`SELECT s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      WHERE r.role = 'call' ORDER BY r.off`).all().map((row) => row.qname);
+    const called = db.db
+      .query<{ qname: string }, []>(
+        `SELECT s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'call' ORDER BY r.off`,
+      )
+      .all()
+      .map((row) => row.qname);
     expect(called).toEqual(['Settings::settings', 'Base::name', 'Settings::shared']);
   });
 
@@ -1470,8 +1566,15 @@ class Course extends Model { use Embed;
   public function run() { $this->get( 'id' ); }
 }`,
     });
-    expect(db.db.query<{ qname: string }, []>(`SELECT s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      WHERE r.role = 'call'`).all().map((row) => row.qname)).toEqual(['Model::get']);
+    expect(
+      db.db
+        .query<{ qname: string }, []>(
+          `SELECT s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'call'`,
+        )
+        .all()
+        .map((row) => row.qname),
+    ).toEqual(['Model::get']);
   });
 });
 
@@ -1493,11 +1596,29 @@ describe('names the language defines', () => {
       'two/Menu.php': `<?php namespace Two\\Parts; class Menu { public static function show() {} }`,
       'stub.php': `<?php function collect() { return func_get_args(); }`,
     });
-    const calls = db.db.query<{ name: string; qname: string }, []>(`SELECT r.name, s.qname FROM refs r
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.confidence >= 0.5`).all();
-    expect(calls.map((call) => call.qname).sort()).toEqual(['Copy::log', 'Copy::log', 'One\\Archive::open', 'One\\Blocks\\register', 'One\\Boot::halt', 'One\\Parts\\Menu::show', 'Two\\Archive::open']);
+    const calls = db.db
+      .query<{ name: string; qname: string }, []>(
+        `SELECT r.name, s.qname FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.confidence >= 0.5`,
+      )
+      .all();
+    expect(calls.map((call) => call.qname).sort()).toEqual([
+      'Copy::log',
+      'Copy::log',
+      'One\\Archive::open',
+      'One\\Blocks\\register',
+      'One\\Boot::halt',
+      'One\\Parts\\Menu::show',
+      'Two\\Archive::open',
+    ]);
     // Each copy's call stays in its own file.
-    expect(db.db.query(`SELECT count(*) c FROM refs r JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'log' AND s.file_id = r.file_id`).get()).toEqual({ c: 2 });
+    expect(
+      db.db
+        .query(
+          `SELECT count(*) c FROM refs r JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'log' AND s.file_id = r.file_id`,
+        )
+        .get(),
+    ).toEqual({ c: 2 });
   });
 
   test('a PHP class named in full is that class, in a parent and in a return type', async () => {
@@ -1514,10 +1635,18 @@ class Make {
 /** @return Lib\\One\\Csv */
 function sheet() {}`,
     });
-    const links = db.db.query<{ src: string; type: string; dst: string }, []>(`SELECT s.name src, e.type, d.qname dst FROM edges e
-      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type IN ('returns', 'extends') AND e.confidence >= 0.5`).all();
+    const links = db.db
+      .query<{ src: string; type: string; dst: string }, []>(
+        `SELECT s.name src, e.type, d.qname dst FROM edges e
+      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type IN ('returns', 'extends') AND e.confidence >= 0.5`,
+      )
+      .all();
     expect(links.map((l) => `${l.src} ${l.type} ${l.dst}`).sort()).toEqual([
-      'Sheet extends Lib\\One\\Csv', 'code returns Lib\\Two\\Report', 'doc returns Lib\\One\\Report', 'sheet returns Lib\\One\\Csv']);
+      'Sheet extends Lib\\One\\Csv',
+      'code returns Lib\\Two\\Report',
+      'doc returns Lib\\One\\Report',
+      'sheet returns Lib\\One\\Csv',
+    ]);
   });
 
   test('a type is one of its own namespace, and a property keeps the type its parent class gives it', async () => {
@@ -1530,10 +1659,18 @@ function sheet() {}`,
       'child.php': `<?php namespace A; class Child extends Base { function run() { $this->config->ns(); } }`,
       'made.php': `<?php namespace B; ( new \\A\\Child() )->run(); ( new Config() )->ns();`,
     });
-    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5 ORDER BY f.path, r.off`).all();
-    expect(calls).toEqual([{ path: 'base.php', qname: 'Error::code' }, { path: 'child.php', qname: 'A\\Config::ns' },
-      { path: 'made.php', qname: 'A\\Child::run' }, { path: 'made.php', qname: 'B\\Config::ns' }]);
+    const calls = db.db
+      .query<{ path: string; qname: string }, []>(
+        `SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5 ORDER BY f.path, r.off`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { path: 'base.php', qname: 'Error::code' },
+      { path: 'child.php', qname: 'A\\Config::ns' },
+      { path: 'made.php', qname: 'A\\Child::run' },
+      { path: 'made.php', qname: 'B\\Config::ns' },
+    ]);
   });
 
   test('a property of an object whose class is known has the type that class gives it', async () => {
@@ -1544,10 +1681,17 @@ function sheet() {}`,
       'use.php': `<?php class Page { private Shop $shop; function run( Shop $s, $x ) {
   shop()->cart->add(); $this->shop->cart->add(); $s->cart->add(); $x->cart->add(); } }`,
     });
-    const calls = db.db.query<{ receiver: string; qname: string }, []>(`SELECT r.receiver, s.qname FROM refs r
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'add' AND r.confidence >= 0.5 ORDER BY r.off`).all();
-    expect(calls).toEqual([{ receiver: 'shop()->cart', qname: 'Cart::add' }, { receiver: '$this->shop->cart', qname: 'Cart::add' },
-      { receiver: '$s->cart', qname: 'Cart::add' }]);
+    const calls = db.db
+      .query<{ receiver: string; qname: string }, []>(
+        `SELECT r.receiver, s.qname FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'add' AND r.confidence >= 0.5 ORDER BY r.off`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { receiver: 'shop()->cart', qname: 'Cart::add' },
+      { receiver: '$this->shop->cart', qname: 'Cart::add' },
+      { receiver: '$s->cart', qname: 'Cart::add' },
+    ]);
   });
 
   test('a method handed on to another object is not the method it is written in', async () => {
@@ -1558,9 +1702,16 @@ function sheet() {}`,
   static function get() { Cart::make()->get(); }
 }`,
     });
-    const calls = db.db.query<{ line: number; receiver: string }, []>(`SELECT line, receiver FROM refs
-      WHERE role = 'call' AND receiver IS NOT NULL AND confidence >= 0.5 ORDER BY off`).all();
-    expect(calls).toEqual([{ line: 3, receiver: '( new self() )' }, { line: 4, receiver: 'Cart::make()' }]);
+    const calls = db.db
+      .query<{ line: number; receiver: string }, []>(
+        `SELECT line, receiver FROM refs
+      WHERE role = 'call' AND receiver IS NOT NULL AND confidence >= 0.5 ORDER BY off`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { line: 3, receiver: '( new self() )' },
+      { line: 4, receiver: 'Cart::make()' },
+    ]);
   });
 
   test('with its own method ruled out, the only other of the name is still a guess', async () => {
@@ -1568,7 +1719,9 @@ function sheet() {}`,
       'admin.php': `<?php class Admin { function type() { app()->question->type(); } }`,
       'report.php': `<?php class Report { function type() {} }`,
     });
-    const calls = db.db.query<{ name: string }, []>(`SELECT name FROM refs WHERE name = 'type' AND confidence >= 0.5`).all();
+    const calls = db.db
+      .query<{ name: string }, []>(`SELECT name FROM refs WHERE name = 'type' AND confidence >= 0.5`)
+      .all();
     expect(calls).toEqual([]);
   });
 
@@ -1581,19 +1734,37 @@ function sheet() {}`,
       'action.php': `<?php class Action { function save() {} }`,
       'other.php': `<?php class Other { function save() {} }`,
     });
-    const calls = db.db.query<{ receiver: string; qname: string }, []>(`SELECT r.receiver, s.qname FROM refs r
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5`).all();
+    const calls = db.db
+      .query<{ receiver: string; qname: string }, []>(
+        `SELECT r.receiver, s.qname FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5`,
+      )
+      .all();
     expect(calls).toEqual([{ receiver: '$this->action', qname: 'Action::save' }]);
   });
 
   test('of two parents with the same method, the one the class names first is used', async () => {
     const parent = (name: string) => `class ${name}:\n    def save(self):\n        pass\n`;
-    const child = (name: string, parents: string) => `from a import A\nfrom b import B\nclass ${name}(${parents}):\n    def run(self):\n        self.save()\n`;
-    const { db } = await build({ 'a.py': parent('A'), 'b.py': parent('B'), 'c.py': child('C', 'A, B'), 'd.py': child('D', 'B, A'),
-      'e.py': 'from d import D\nclass E(D):\n    def run(self):\n        self.save()\n' });
-    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'save' ORDER BY f.path`).all();
-    expect(calls).toEqual([{ path: 'c.py', qname: 'A.save' }, { path: 'd.py', qname: 'B.save' }, { path: 'e.py', qname: 'B.save' }]);
+    const child = (name: string, parents: string) =>
+      `from a import A\nfrom b import B\nclass ${name}(${parents}):\n    def run(self):\n        self.save()\n`;
+    const { db } = await build({
+      'a.py': parent('A'),
+      'b.py': parent('B'),
+      'c.py': child('C', 'A, B'),
+      'd.py': child('D', 'B, A'),
+      'e.py': 'from d import D\nclass E(D):\n    def run(self):\n        self.save()\n',
+    });
+    const calls = db.db
+      .query<{ path: string; qname: string }, []>(
+        `SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.name = 'save' ORDER BY f.path`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { path: 'c.py', qname: 'A.save' },
+      { path: 'd.py', qname: 'B.save' },
+      { path: 'e.py', qname: 'B.save' },
+    ]);
   });
 
   test('a call never reaches a constant that shares the name of a method', async () => {
@@ -1602,8 +1773,12 @@ function sheet() {}`,
 class Formatter extends Base { function run() { $this->open()->close(); } }`,
       'use.php': `<?php $f = new Formatter(); $f->close(); $b = new Base(); $b->open()->close(); Base::close();`,
     });
-    const calls = db.db.query<{ kind: string; n: number }, []>(`SELECT s.kind, count(*) AS n FROM refs r
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' GROUP BY s.kind`).all();
+    const calls = db.db
+      .query<{ kind: string; n: number }, []>(
+        `SELECT s.kind, count(*) AS n FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' GROUP BY s.kind`,
+      )
+      .all();
     expect(calls).toEqual([{ kind: 'method', n: 6 }]);
   });
 
@@ -1614,8 +1789,12 @@ class Formatter extends Base { function run() { $this->open()->close(); } }`,
       'box.js': `import { Base } from './base.js'; class Box extends Base { run() { this.close(); } }`,
       'base.js': `export class Base { close() {} }`,
     });
-    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5`).all();
+    const calls = db.db
+      .query<{ path: string; qname: string }, []>(
+        `SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5`,
+      )
+      .all();
     expect(calls).toEqual([{ path: 'box.js', qname: 'Base.close' }]);
   });
 
@@ -1623,12 +1802,21 @@ class Formatter extends Base { function run() { $this->open()->close(); } }`,
     const { db } = await build({
       'field.php': `<?php class acf_field { function setUp() {} } function WC() {}`,
       'user.php': `<?php class User extends ACF_Field { function run() { $this->setup(); wc(); new Acf_Field(); } }`,
-      'a.js': `function WC2() {}`, 'b.js': `wc2();`,
+      'a.js': `function WC2() {}`,
+      'b.js': `wc2();`,
     });
-    const refs = db.db.query<{ name: string; qname: string }, []>(`SELECT r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      WHERE r.confidence >= 0.5 AND r.role IN ('extends', 'call', 'new') ORDER BY r.off`).all();
-    expect(refs).toEqual([{ name: 'ACF_Field', qname: 'acf_field' }, { name: 'setup', qname: 'acf_field::setUp' },
-      { name: 'wc', qname: 'WC' }, { name: 'Acf_Field', qname: 'acf_field' }]);
+    const refs = db.db
+      .query<{ name: string; qname: string }, []>(
+        `SELECT r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.confidence >= 0.5 AND r.role IN ('extends', 'call', 'new') ORDER BY r.off`,
+      )
+      .all();
+    expect(refs).toEqual([
+      { name: 'ACF_Field', qname: 'acf_field' },
+      { name: 'setup', qname: 'acf_field::setUp' },
+      { name: 'wc', qname: 'WC' },
+      { name: 'Acf_Field', qname: 'acf_field' },
+    ]);
   });
 
   test('a PHP function and a class spelled alike but for case are told apart', async () => {
@@ -1638,9 +1826,18 @@ class Formatter extends Base { function run() { $this->open()->close(); } }`,
       'trim.php': `<?php class Trim { function run() { return trim( 'a' ); } }`,
       'use.php': `<?php wp_scripts()->add();`,
     });
-    const refs = db.db.query<{ name: string; kind: string }, []>(`SELECT r.name, s.kind FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      WHERE r.confidence >= 0.5 ORDER BY r.file_id, r.off`).all();
-    expect(refs.map((r) => `${r.name} ${r.kind}`).sort()).toEqual(['WP_Scripts class', 'WP_Scripts class', 'add method', 'wp_scripts function']);
+    const refs = db.db
+      .query<{ name: string; kind: string }, []>(
+        `SELECT r.name, s.kind FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.confidence >= 0.5 ORDER BY r.file_id, r.off`,
+      )
+      .all();
+    expect(refs.map((r) => `${r.name} ${r.kind}`).sort()).toEqual([
+      'WP_Scripts class',
+      'WP_Scripts class',
+      'add method',
+      'wp_scripts function',
+    ]);
   });
 
   test('a required file is read like an imported one', async () => {
@@ -1651,11 +1848,19 @@ class Formatter extends Base { function run() { $this->open()->close(); } }`,
       'b.js': `const check = require('./lib/check');\ncheck.stop();`,
       'c.mjs': `const { validate } = await import('./lib/check.js');\nvalidate();`,
     });
-    const calls = db.db.query<{ path: string; name: string; to: string; confidence: number }, []>(`SELECT f.path, s.name, sf.path AS "to", r.confidence
+    const calls = db.db
+      .query<{ path: string; name: string; to: string; confidence: number }, []>(
+        `SELECT f.path, s.name, sf.path AS "to", r.confidence
       FROM refs r JOIN files f ON f.id = r.file_id JOIN symbols s ON s.id = r.resolved_symbol JOIN files sf ON sf.id = s.file_id
-      WHERE r.role = 'call' ORDER BY f.path, r.off`).all();
+      WHERE r.role = 'call' ORDER BY f.path, r.off`,
+      )
+      .all();
     expect(calls.map((c) => `${c.path} ${c.name} ${c.to} ${c.confidence}`)).toEqual([
-      'a.js validate lib/check.js 0.95', 'a.js stop lib/check.js 0.95', 'b.js stop lib/check.js 0.95', 'c.mjs validate lib/check.js 0.95']);
+      'a.js validate lib/check.js 0.95',
+      'a.js stop lib/check.js 0.95',
+      'b.js stop lib/check.js 0.95',
+      'c.mjs validate lib/check.js 0.95',
+    ]);
   });
 
   test('$this is the class in its own file, not another copy or a function of that name', async () => {
@@ -1665,16 +1870,29 @@ class Formatter extends Base { function run() { $this->open()->close(); } }`,
       'c.php': `<?php function field() {} class field { function save() {} function run() { $this->save(); } }`,
       'd.php': `<?php class Other { function save() {} }`,
     });
-    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      JOIN files f ON f.id = s.file_id WHERE r.role = 'call' AND r.confidence = 0.9 ORDER BY r.file_id`).all();
-    expect(calls).toEqual([{ path: 'b.php', qname: 'Box::open' }, { path: 'c.php', qname: 'field::save' }]);
+    const calls = db.db
+      .query<{ path: string; qname: string }, []>(
+        `SELECT f.path, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = s.file_id WHERE r.role = 'call' AND r.confidence = 0.9 ORDER BY r.file_id`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { path: 'b.php', qname: 'Box::open' },
+      { path: 'c.php', qname: 'field::save' },
+    ]);
   });
 
   test('a class shipped twice returns the copy in its own file', async () => {
     const copy = `<?php namespace Lib; class Query { public function where(): Query {} }`;
     const { db } = await build({ 'one/query.php': copy, 'two/query.php': copy });
-    expect(db.db.query(`SELECT count(*) c FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      WHERE r.role = 'return-type' AND s.file_id = r.file_id`).get()).toEqual({ c: 2 });
+    expect(
+      db.db
+        .query(
+          `SELECT count(*) c FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'return-type' AND s.file_id = r.file_id`,
+        )
+        .get(),
+    ).toEqual({ c: 2 });
   });
 
   test('importing a PHP built-in never reaches another class or language of that name', async () => {
@@ -1686,7 +1904,9 @@ use LogicException;
 use function sprintf;
 function run() { sprintf('%s', 1); LogicException::make(); throw new LogicException(); }`,
     });
-    expect(db.db.query(`SELECT count(*) c FROM refs WHERE role IN ('call', 'new') AND confidence > 0`).get()).toEqual({ c: 0 });
+    expect(
+      db.db.query(`SELECT count(*) c FROM refs WHERE role IN ('call', 'new') AND confidence > 0`).get(),
+    ).toEqual({ c: 0 });
   });
 
   test('a PHP name written as global is only ever the global declaration', async () => {
@@ -1699,11 +1919,17 @@ use Vendor\\RuntimeException;
 function run() { \\count([]); \\reset([]); \\chr(1); \\str_contains(); new \\RuntimeException(); }
 function mine() { new RuntimeException(); }`,
     });
-    const targets = (from: string) => db.db.query<{ qname: string }, [string]>(`SELECT d.qname FROM edges e
-      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE s.qname = ?`).all(from).map((row) => row.qname);
+    const targets = (from: string) =>
+      db.db
+        .query<{ qname: string }, [string]>(
+          `SELECT d.qname FROM edges e
+      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE s.qname = ?`,
+        )
+        .all(from)
+        .map((row) => row.qname);
     expect(targets('App\\run')).toEqual(['str_contains']);
     expect(targets('App\\mine')).toEqual(['Vendor\\RuntimeException']);
-});
+  });
 
   test('parent:: reaches the parent class or nothing, never the method it is written in', async () => {
     const { db } = await build({
@@ -1716,10 +1942,16 @@ class Post extends Model {
 }
 class Job extends \\Vendor\\Queue\\Job { public function run() { parent::run(); } }`,
     });
-    const calls = db.db.query<{ src: string; dst: string }, []>(`SELECT s.qname src, d.qname dst FROM edges e
-      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type = 'calls'`).all();
+    const calls = db.db
+      .query<{ src: string; dst: string }, []>(
+        `SELECT s.qname src, d.qname dst FROM edges e
+      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type = 'calls'`,
+      )
+      .all();
     expect(calls).toEqual([{ src: 'App\\Post::save', dst: 'App\\Model::save' }]);
-    expect(db.db.query(`SELECT count(*) c FROM refs WHERE role = 'call' AND confidence > 0`).get()).toEqual({ c: 1 });
+    expect(db.db.query(`SELECT count(*) c FROM refs WHERE role = 'call' AND confidence > 0`).get()).toEqual({
+      c: 1,
+    });
   });
 
   test('a builtin is not answered with a candidate list', async () => {
@@ -1764,9 +1996,12 @@ function chop($s) { return substr($s, 0, 3); }
     const root = mkdtempSync(join(tmpdir(), 'sgr-polyfill-'));
     dirs.push(root);
     mkdirSync(join(root, 'src'), { recursive: true });
-    writeFileSync(join(root, 'src/poly.js'), `export function fetch(url) { return url; }
+    writeFileSync(
+      join(root, 'src/poly.js'),
+      `export function fetch(url) { return url; }
 export function load(u) { return fetch(u); }
-`);
+`,
+    );
 
     const db = GraphDb.open({ path: ':memory:', root });
     await index({ root, db, registry });
@@ -1785,20 +2020,33 @@ describe('machine-generated files', () => {
     const root = mkdtempSync(join(tmpdir(), 'sgr-gen-'));
     dirs.push(root);
     mkdirSync(join(root, 'libs'), { recursive: true });
-    writeFileSync(join(root, 'app.js'), `import { thing } from './libs/lib.min.js';\nexport function go() { return thing(); }\n`);
-    writeFileSync(join(root, 'libs/lib.min.js'), `function a(b){return b}${'/*'.padEnd(6000, 'x')}*/export{a as thing};\n`);
+    writeFileSync(
+      join(root, 'app.js'),
+      `import { thing } from './libs/lib.min.js';\nexport function go() { return thing(); }\n`,
+    );
+    writeFileSync(
+      join(root, 'libs/lib.min.js'),
+      `function a(b){return b}${'/*'.padEnd(6000, 'x')}*/export{a as thing};\n`,
+    );
     // A bundle without a telling name: long lines throughout is the signal.
-    writeFileSync(join(root, 'libs/bundle.js'), `var Zn=1;${'x'.repeat(6000)}\nvar Ru=2;${'y'.repeat(6000)}\n`);
+    writeFileSync(
+      join(root, 'libs/bundle.js'),
+      `var Zn=1;${'x'.repeat(6000)}\nvar Ru=2;${'y'.repeat(6000)}\n`,
+    );
 
     const db = GraphDb.open({ path: ':memory:', root });
     const report = await index({ root, db, registry: buildRegistry() });
     expect(report.generated.sort()).toEqual(['libs/bundle.js', 'libs/lib.min.js']);
 
     // Recorded, so it is visible and nothing pretends it is absent.
-    const files = db.db.query<{ path: string; lang: string | null }, []>(`SELECT path, lang FROM files ORDER BY path`).all();
+    const files = db.db
+      .query<{ path: string; lang: string | null }, []>(`SELECT path, lang FROM files ORDER BY path`)
+      .all();
     expect(files.map((f) => f.path)).toEqual(['app.js', 'libs/bundle.js', 'libs/lib.min.js']);
     expect(files.find((f) => f.path === 'libs/bundle.js')?.lang).toBeNull();
-    expect(db.db.query<{ c: number }, []>(`SELECT count(*) c FROM symbols WHERE name = 'Zn'`).get()?.c).toBe(0);
+    expect(db.db.query<{ c: number }, []>(`SELECT count(*) c FROM symbols WHERE name = 'Zn'`).get()?.c).toBe(
+      0,
+    );
   });
 
   test('one long line does not make a file generated', async () => {
@@ -1815,7 +2063,9 @@ describe('machine-generated files', () => {
     const db = GraphDb.open({ path: ':memory:', root });
     const report = await index({ root, db, registry: buildRegistry() });
     expect(report.generated).toEqual([]);
-    expect(db.db.query<{ c: number }, []>(`SELECT count(*) c FROM symbols WHERE name = 'patterns'`).get()?.c).toBe(1);
+    expect(
+      db.db.query<{ c: number }, []>(`SELECT count(*) c FROM symbols WHERE name = 'patterns'`).get()?.c,
+    ).toBe(1);
   });
 });
 
@@ -1879,9 +2129,16 @@ const { capture } = useTelemetry();
 function run() { getUser(); fetchAll(); capture(); }
 function hidden(getUser) { getUser(); }`,
     });
-    const calls = db.db.query<{ line: number; name: string; qname: string }, []>(`SELECT r.line, r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      JOIN files f ON f.id = r.file_id WHERE f.path = 'a.js' AND r.role = 'call' AND r.line > 4 ORDER BY r.off`).all();
-    expect(calls).toEqual([{ line: 5, name: 'getUser', qname: 'getUser' }, { line: 5, name: 'fetchAll', qname: 'load' }]);
+    const calls = db.db
+      .query<{ line: number; name: string; qname: string }, []>(
+        `SELECT r.line, r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = r.file_id WHERE f.path = 'a.js' AND r.role = 'call' AND r.line > 4 ORDER BY r.off`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { line: 5, name: 'getUser', qname: 'getUser' },
+      { line: 5, name: 'fetchAll', qname: 'load' },
+    ]);
   });
 
   test('the default value of a parameter calls the function it names', async () => {
@@ -1891,9 +2148,17 @@ const noop = () => {};
 function editor({ load = { cards: cards() }, reset: again = cards() } = {}) { load(); again(); }
 function button({ onClick = noop }) { onClick(); noop(); }`,
     });
-    const calls = db.db.query<{ name: string; qname: string }, []>(`SELECT r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
-      WHERE r.role = 'call' AND r.confidence >= 0.5 ORDER BY r.off`).all();
-    expect(calls).toEqual([{ name: 'cards', qname: 'cards' }, { name: 'cards', qname: 'cards' }, { name: 'noop', qname: 'noop' }]);
+    const calls = db.db
+      .query<{ name: string; qname: string }, []>(
+        `SELECT r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'call' AND r.confidence >= 0.5 ORDER BY r.off`,
+      )
+      .all();
+    expect(calls).toEqual([
+      { name: 'cards', qname: 'cards' },
+      { name: 'cards', qname: 'cards' },
+      { name: 'noop', qname: 'noop' },
+    ]);
   });
 
   test('a renamed or default export names the declaration, not something else spelled that way', async () => {
@@ -1903,8 +2168,12 @@ function button({ onClick = noop }) { onClick(); noop(); }`,
       'index.ts': `export { default as pick } from './use-select';`,
       'app.ts': `import { o as open } from './lib';\nimport { pick } from './index';\nopen();\npick();`,
     });
-    const calls = db.db.query<{ name: string }, []>(`SELECT s.name FROM refs r JOIN files f ON f.id = r.file_id
-      JOIN symbols s ON s.id = r.resolved_symbol WHERE f.path = 'app.ts' AND r.role = 'call' ORDER BY r.off`).all();
+    const calls = db.db
+      .query<{ name: string }, []>(
+        `SELECT s.name FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE f.path = 'app.ts' AND r.role = 'call' ORDER BY r.off`,
+      )
+      .all();
     expect(calls.map((c) => c.name)).toEqual(['openBlock', 'useSelect']);
   });
 
@@ -2058,7 +2327,9 @@ $plug = new Plug();
     });
     for (const receiver of ['$plug', "$GLOBALS['plug']"]) {
       const rows = db.db
-        .query<{ meta: string; confidence: number }, [string]>(`SELECT meta, confidence FROM refs WHERE name = 'boot' AND receiver = ?`)
+        .query<{ meta: string; confidence: number }, [string]>(
+          `SELECT meta, confidence FROM refs WHERE name = 'boot' AND receiver = ?`,
+        )
         .all(receiver);
       for (const r of rows) expect(JSON.parse(r.meta).runtime).toBeUndefined();
     }

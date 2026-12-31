@@ -295,27 +295,47 @@ CREATE TABLE export_fingerprints (cluster_id TEXT PRIMARY KEY, fingerprint TEXT 
 CREATE TABLE file_health (path TEXT PRIMARY KEY, syntax_errors INTEGER NOT NULL, secrets TEXT NOT NULL);
 `,
   },
-  {version:9,name:'cluster-entry-membership',sql:`CREATE TABLE IF NOT EXISTS cluster_flows (cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,flow_id TEXT NOT NULL,PRIMARY KEY(cluster_id,flow_id));`},
-  {version:10,name:'source-aliases',sql:`CREATE TABLE aliases (alias TEXT NOT NULL,target TEXT NOT NULL,kind TEXT NOT NULL,meta TEXT NOT NULL,PRIMARY KEY(alias,kind));`},
-  {version:11,name:'resolution-surfaces',sql:`
+  {
+    version: 9,
+    name: 'cluster-entry-membership',
+    sql: `CREATE TABLE IF NOT EXISTS cluster_flows (cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,flow_id TEXT NOT NULL,PRIMARY KEY(cluster_id,flow_id));`,
+  },
+  {
+    version: 10,
+    name: 'source-aliases',
+    sql: `CREATE TABLE aliases (alias TEXT NOT NULL,target TEXT NOT NULL,kind TEXT NOT NULL,meta TEXT NOT NULL,PRIMARY KEY(alias,kind));`,
+  },
+  {
+    version: 11,
+    name: 'resolution-surfaces',
+    sql: `
 CREATE TABLE file_shapes (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, shape TEXT NOT NULL);
 CREATE INDEX idx_refs_name ON refs(name);
 CREATE INDEX idx_refs_receiver ON refs(receiver);
 CREATE INDEX idx_bind_qname ON bindings(target_qname);
-`},
-  {version:12,name:'flow-diagnostics',sql:`
+`,
+  },
+  {
+    version: 12,
+    name: 'flow-diagnostics',
+    sql: `
 CREATE TABLE flow_diagnostics (
   flow_id TEXT PRIMARY KEY REFERENCES flows(id) ON DELETE CASCADE,
   diagnostics TEXT NOT NULL
 ) STRICT;
-`},
-  {version:13,name:'family-quality',sql:`
+`,
+  },
+  {
+    version: 13,
+    name: 'family-quality',
+    sql: `
 CREATE TABLE cluster_quality (
   cluster_id TEXT PRIMARY KEY REFERENCES clusters(id) ON DELETE CASCADE,
   quality TEXT NOT NULL
 ) STRICT;
 INSERT INTO meta(key,value) SELECT 'clusters_stale','true' WHERE EXISTS(SELECT 1 FROM clusters) ON CONFLICT(key) DO UPDATE SET value='true';
-`},
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

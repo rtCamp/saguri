@@ -25,7 +25,17 @@ for (const [name, doc] of Object.entries(slow)) {
 }
 
 test('doc fields keep their names, types and text', () => {
-  const doc = parseDoc(['Save <b>one</b> {@link Invoice}, 2 < 3.', '', '@param int $id - The {@code id}', '@param {string} [name=x] Name', ':param total: Sum', ':type total: float', '@return bool Saved'].join('\n'));
+  const doc = parseDoc(
+    [
+      'Save <b>one</b> {@link Invoice}, 2 < 3.',
+      '',
+      '@param int $id - The {@code id}',
+      '@param {string} [name=x] Name',
+      ':param total: Sum',
+      ':type total: float',
+      '@return bool Saved',
+    ].join('\n'),
+  );
   assert.equal(doc.summary, 'Save one Invoice, 2 < 3.');
   assert.deepEqual(doc.params, [
     { name: 'id', type: 'int', description: 'The id' },
@@ -39,5 +49,7 @@ test('doc fields keep their names, types and text', () => {
     { name: 'b', type: 'str', description: 'Second' },
     { name: 'c', type: '', description: 'Third more' },
   ]);
-  assert.deepEqual(parseDoc('Parameters\n---\nid : int').params, [{ name: 'id', type: 'int', description: '' }]);
+  assert.deepEqual(parseDoc('Parameters\n---\nid : int').params, [
+    { name: 'id', type: 'int', description: '' },
+  ]);
 });

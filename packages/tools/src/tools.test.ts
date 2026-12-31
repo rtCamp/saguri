@@ -82,7 +82,9 @@ describe('answers', () => {
   test('get_symbol returns doc and inline source, avoiding a file read', async () => {
     const b = await build(FIXTURE);
     const out = structured(b, 'get_symbol', { symbol: 'core_save' }) as {
-      doc: string; inlineSource: string; callerCount: number;
+      doc: string;
+      inlineSource: string;
+      callerCount: number;
     };
     expect(out.doc).toBe('Saves a thing.');
     expect(out.inlineSource).toContain('do_action');
@@ -101,7 +103,9 @@ describe('answers', () => {
   test('resolve_hook connects a fire site to a handler across files', async () => {
     const b = await build(FIXTURE);
     const out = structured(b, 'resolve_hook', { name: 'thing_saved' }) as {
-      kind: string; firedBy: { qname: string }[]; handlers: { qname: string; priority: number }[];
+      kind: string;
+      firedBy: { qname: string }[];
+      handlers: { qname: string; priority: number }[];
     }[];
     expect(out[0]!.kind).toBe('action');
     expect(out[0]!.firedBy.map((f) => f.qname)).toContain('core_save');
@@ -126,7 +130,10 @@ describe('answers', () => {
   test('context_pack answers in one call and reports its budget', async () => {
     const b = await build(FIXTURE);
     const out = structured(b, 'context_pack', { query: 'core_save thing_saved' }) as {
-      symbols: { qname: string; why: string }[]; hooks: unknown[]; size: number; truncated: boolean;
+      symbols: { qname: string; why: string }[];
+      hooks: unknown[];
+      size: number;
+      truncated: boolean;
     };
     expect(out.symbols.length).toBeGreaterThan(0);
     expect(out.symbols.some((s) => s.qname === 'core_save')).toBe(true);
@@ -151,7 +158,9 @@ describe('answers', () => {
   test('bounded results always declare whether they were cut short', async () => {
     const b = await build(FIXTURE);
     const out = structured(b, 'search', { query: 'core', limit: 1 }) as {
-      items: unknown[]; truncated: boolean; total: number;
+      items: unknown[];
+      truncated: boolean;
+      total: number;
     };
     expect(out.items).toHaveLength(1);
     expect(typeof out.truncated).toBe('boolean');

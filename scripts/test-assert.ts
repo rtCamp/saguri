@@ -8,7 +8,9 @@ export function expect(actual: any, message?: string) {
       else fn();
     };
     return {
-      get not() { return make(!negated); },
+      get not() {
+        return make(!negated);
+      },
       toBe: (value: unknown) => check(() => assert.strictEqual(actual, value, message)),
       toEqual: (value: unknown) => check(() => assert.deepStrictEqual(actual, value)),
       toBeNull: () => check(() => assert.strictEqual(actual, null)),
@@ -24,11 +26,13 @@ export function expect(actual: any, message?: string) {
       toBeGreaterThan: (value: number) => check(() => assert.ok(actual > value)),
       toBeGreaterThanOrEqual: (value: number) => check(() => assert.ok(actual >= value, message)),
       toBeLessThanOrEqual: (value: number) => check(() => assert.ok(actual <= value)),
-      toThrow: (value?: RegExp | string) => check(() => {
-        if (typeof value === 'string') assert.throws(actual, (error: Error) => error.message.includes(value));
-        else if (value) assert.throws(actual, value);
-        else assert.throws(actual);
-      }),
+      toThrow: (value?: RegExp | string) =>
+        check(() => {
+          if (typeof value === 'string')
+            assert.throws(actual, (error: Error) => error.message.includes(value));
+          else if (value) assert.throws(actual, value);
+          else assert.throws(actual);
+        }),
     };
   };
   return make(false);

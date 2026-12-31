@@ -68,7 +68,11 @@ export interface ResolveOptions {
   /** Resolve only these files and everything depending on them. Omit for all. */
   files?: readonly string[];
   /** Compared parse facts, collected before deletion can erase dependencies. */
-  changes?: { names: readonly {lang:string;name:string;qname:string}[]; dependents: readonly string[]; global: boolean };
+  changes?: {
+    names: readonly { lang: string; name: string; qname: string }[];
+    dependents: readonly string[];
+    global: boolean;
+  };
   /**
    * Language id -> interop group, from `Registry.languageInterop()`.
    *
@@ -118,7 +122,11 @@ export interface ResolveOptions {
    * index and read as dependencies -- which takes real first-party references
    * off the ladder.
    */
-  moduleMap?: readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[];
+  moduleMap?: readonly {
+    readonly prefix: string;
+    readonly directory: string;
+    readonly sourceRoot?: string;
+  }[];
   onProgress?: (phase: string) => void;
 }
 
@@ -188,7 +196,6 @@ const ROLE_TO_EDGE: Record<string, string> = {
  */
 const RESOLVER_EDGE_TYPES = [...new Set(Object.values(ROLE_TO_EDGE))];
 
-
 /**
  * Apply a resolution pass.
  *
@@ -231,8 +238,19 @@ export function resolve(options: ResolveOptions): ResolveReport {
   const progress = (phase: string) => options.onProgress?.(phase);
 
   const report: ResolveReport = {
-    paths: [], filesResolved: 0, refsConsidered: 0, resolved: 0, unresolved: 0, external: 0,
-    receiverExternal: 0, runtimeReceiver: 0, platform: 0, ambiguous: 0, edges: 0, byConfidence: {}, seconds: 0,
+    paths: [],
+    filesResolved: 0,
+    refsConsidered: 0,
+    resolved: 0,
+    unresolved: 0,
+    external: 0,
+    receiverExternal: 0,
+    runtimeReceiver: 0,
+    platform: 0,
+    ambiguous: 0,
+    edges: 0,
+    byConfidence: {},
+    seconds: 0,
   };
 
   let relatedChanged = false;
@@ -246,11 +264,20 @@ export function resolve(options: ResolveOptions): ResolveReport {
     const platforms = activePlatforms(raw, options.platforms);
     const platformKey = JSON.stringify(platforms.map((p) => `${p.id}@${p.version}`));
     const platformChanged = (db.getMeta('platforms') ?? '[]') !== platformKey;
-    scopeToFiles(raw, platformChanged ? undefined : options.files, platformChanged ? undefined : options.changes);
-    report.paths = (raw.prepare('SELECT f.path FROM files f JOIN _target_files t ON t.file_id=f.id ORDER BY f.path').all() as {path:string}[]).map((row) => row.path);
+    scopeToFiles(
+      raw,
+      platformChanged ? undefined : options.files,
+      platformChanged ? undefined : options.changes,
+    );
+    report.paths = (
+      raw
+        .prepare('SELECT f.path FROM files f JOIN _target_files t ON t.file_id=f.id ORDER BY f.path')
+        .all() as { path: string }[]
+    ).map((row) => row.path);
     report.filesResolved = count(raw, `SELECT count(*) c FROM _target_files`);
     report.refsConsidered = count(
-      raw, `SELECT count(*) c FROM refs WHERE file_id IN (SELECT file_id FROM _target_files)`,
+      raw,
+      `SELECT count(*) c FROM refs WHERE file_id IN (SELECT file_id FROM _target_files)`,
     );
 
     progress('scope chains');
@@ -396,7 +423,11 @@ export function resolve(options: ResolveOptions): ResolveReport {
  * depended on it -- not the whole repository, so an incremental index never
  * deletes and rebuilds every non-containment edge.
  */
-function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: ResolveOptions['changes']): void {
+function scopeToFiles(
+  raw: Raw,
+  files: readonly string[] | undefined,
+  changes: ResolveOptions['changes'],
+): void {
   raw.exec(`DROP TABLE IF EXISTS _target_files`);
   raw.exec(`CREATE TEMP TABLE _target_files (file_id INTEGER PRIMARY KEY)`);
 
@@ -410,10 +441,12 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: R
     if (changes) {
       for (const path of changes.dependents) insert.run(path);
       const add = raw.prepare('INSERT OR IGNORE INTO _changed_names VALUES(?,?,?)');
-      for (const name of changes.names) add.run(name.lang,name.name,name.qname);
+      for (const name of changes.names) add.run(name.lang, name.name, name.qname);
     } else {
       // Embedders without a parse delta get conservative file-level expansion.
-      raw.exec(`INSERT OR IGNORE INTO _changed_names SELECT s.lang,s.name,s.qname FROM symbols s JOIN _target_files t ON t.file_id=s.file_id WHERE s.kind!='file'`);
+      raw.exec(
+        `INSERT OR IGNORE INTO _changed_names SELECT s.lang,s.name,s.qname FROM symbols s JOIN _target_files t ON t.file_id=s.file_id WHERE s.kind!='file'`,
+      );
       raw.exec(`WITH RECURSIVE affected(id) AS (
         SELECT file_id FROM _target_files UNION SELECT d.file_id FROM deps d JOIN affected a ON d.depends_on=a.id
       ) INSERT OR IGNORE INTO _target_files SELECT id FROM affected`);
@@ -426,7 +459,9 @@ function scopeToFiles(raw: Raw, files: readonly string[] | undefined, changes: R
     // Candidate populations affect successful and ambiguous lookups too, not
     // just names previously marked undeclared. Include receivers and binding
     // names so a new type can change member resolution without a direct call.
-    raw.exec('DROP TABLE IF EXISTS _lookup_files; CREATE TEMP TABLE _lookup_files(file_id INTEGER PRIMARY KEY)');
+    raw.exec(
+      'DROP TABLE IF EXISTS _lookup_files; CREATE TEMP TABLE _lookup_files(file_id INTEGER PRIMARY KEY)',
+    );
     raw.exec(`
       INSERT OR IGNORE INTO _lookup_files (file_id)
       SELECT DISTINCT r.file_id FROM _changed_names n JOIN refs r ON r.name=n.name
@@ -656,7 +691,9 @@ function buildSymbolTable(raw: Raw): void {
   // PHP reads a class, function or method name in any mix of cases, so a
   // declaration is also listed under each other spelling the code uses.
   raw.exec(`DROP TABLE IF EXISTS _spelling`);
-  raw.exec(`CREATE TEMP TABLE _spelling (low TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (low, name)) WITHOUT ROWID`);
+  raw.exec(
+    `CREATE TEMP TABLE _spelling (low TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (low, name)) WITHOUT ROWID`,
+  );
   raw.exec(`INSERT INTO _spelling SELECT DISTINCT lower(name), name FROM refs
              WHERE file_id IN (SELECT id FROM files WHERE lang = 'php')`);
   raw.exec(`ALTER TABLE _sym ADD COLUMN respelled INTEGER NOT NULL DEFAULT 0`);
@@ -686,13 +723,13 @@ function buildSymbolTable(raw: Raw): void {
   // statistics are the worst of it, because the planner then compares an
   // analysed temp table against an unanalysed real one. Nothing here is worth a
   // 6x regression on a real repository to win on a generated one.
-
-
 }
 
 /** A literal assigned to a stable dotted object path, used across files. */
 function resolveNamespaceObjects(raw: Raw): void {
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT r.id AS ref_id, MIN(s.id) AS sym
       FROM refs r
       JOIN _target_files tf ON tf.file_id = r.file_id
@@ -707,7 +744,9 @@ function resolveNamespaceObjects(raw: Raw): void {
                           AND t.provenance = 'test' AND f.provenance <> 'test')
      GROUP BY r.id
     HAVING count(DISTINCT s.id) = 1
-  `, 0.91);
+  `,
+    0.91,
+  );
 }
 
 /**
@@ -730,7 +769,9 @@ function resolveNamespaceObjects(raw: Raw): void {
 function followBarrels(raw: Raw): void {
   // Follow star barrels as a graph, then resolve either a declaration in the
   // reached file or a named re-export whose own binding already has a target.
-  applyBindingPass(raw, `
+  applyBindingPass(
+    raw,
+    `
     WITH RECURSIVE reachable(rid, file_id, depth) AS (
       SELECT b.rowid, m.file_id, 0
         FROM bindings b JOIN _modfile m ON m.rid = b.rowid
@@ -756,14 +797,17 @@ function followBarrels(raw: Raw): void {
                            AND named.target_symbol IS NOT NULL
     )
     SELECT rid, MIN(sym) AS sym FROM answers GROUP BY rid HAVING count(DISTINCT sym) = 1
-  `);
+  `,
+  );
 
   // Each round can resolve one more barrel in a chain. Stop at convergence;
   // the hard bound is only a cycle/pathology guard, not a semantic depth limit.
   for (let hop = 0; hop < MAX_CHAIN_DEPTH; hop++) {
     const before = count(raw, `SELECT count(*) c FROM bindings WHERE target_symbol IS NOT NULL`);
     // `export { AuthError } from './base'` -- the barrel binds the name itself.
-    applyBindingPass(raw, `
+    applyBindingPass(
+      raw,
+      `
       SELECT b.rowid AS rid, MIN(re.target_symbol) AS sym
         FROM bindings b
         JOIN _modfile m  ON m.rid = b.rowid
@@ -773,11 +817,14 @@ function followBarrels(raw: Raw): void {
                         AND re.target_symbol IS NOT NULL
        WHERE b.target_symbol IS NULL
        GROUP BY b.rowid
-    `);
+    `,
+    );
 
     // `export * from './base'` -- the barrel names a module, and the symbol is
     // declared there.
-    applyBindingPass(raw, `
+    applyBindingPass(
+      raw,
+      `
       SELECT b.rowid AS rid, MIN(s.id) AS sym
         FROM bindings b
         JOIN _modfile m   ON m.rid = b.rowid
@@ -788,11 +835,14 @@ function followBarrels(raw: Raw): void {
                          AND s.name = m.name AND ${IMPORTABLE}
        WHERE b.target_symbol IS NULL
        GROUP BY b.rowid
-    `);
+    `,
+    );
 
     // A star pointing at another barrel. The recursive pass above handles deep
     // chains; this remains as the cheap common-case propagation step.
-    applyBindingPass(raw, `
+    applyBindingPass(
+      raw,
+      `
       SELECT b.rowid AS rid, MIN(re.target_symbol) AS sym
         FROM bindings b
         JOIN _modfile m    ON m.rid = b.rowid
@@ -805,7 +855,8 @@ function followBarrels(raw: Raw): void {
                           AND re.target_symbol IS NOT NULL
        WHERE b.target_symbol IS NULL
        GROUP BY b.rowid
-    `);
+    `,
+    );
     const after = count(raw, `SELECT count(*) c FROM bindings WHERE target_symbol IS NOT NULL`);
     if (after === before) break;
   }
@@ -821,7 +872,9 @@ function followBarrels(raw: Raw): void {
  */
 function resolveImportedFiles(raw: Raw, locate: SpecifierResolver): void {
   raw.exec(`DROP TABLE IF EXISTS _modfile`);
-  raw.exec(`CREATE TEMP TABLE _modfile (rid INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, name TEXT NOT NULL)`);
+  raw.exec(
+    `CREATE TEMP TABLE _modfile (rid INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, name TEXT NOT NULL)`,
+  );
 
   const rows = raw
     .prepare(
@@ -837,7 +890,8 @@ function resolveImportedFiles(raw: Raw, locate: SpecifierResolver): void {
   const fileId = raw.prepare(`SELECT id FROM files WHERE path = ?`);
   // `export { openBlock as o }` is stored as `=o`: what the file calls `o` itself is something else.
   // `export { default } from './edit'` keeps the name, for the next file to answer.
-  const exported = raw.prepare(`SELECT iif(b.local_name = 'default', 'default', b.target_qname) AS name FROM scopes sc JOIN bindings b ON b.scope_id = sc.id
+  const exported =
+    raw.prepare(`SELECT iif(b.local_name = 'default', 'default', b.target_qname) AS name FROM scopes sc JOIN bindings b ON b.scope_id = sc.id
                                  WHERE sc.file_id = ?1 AND sc.kind = 'file' AND b.local_name IN ('=' || ?2, iif(?2 = 'default', 'default', NULL))`);
   const insert = raw.prepare(`INSERT OR IGNORE INTO _modfile (rid, file_id, name) VALUES (?, ?, ?)`);
   for (const row of rows) {
@@ -967,16 +1021,22 @@ function typeGlobals(raw: Raw, platforms: readonly PlatformDeclarations[]): void
      GROUP BY grp, home, name
   `);
   raw.exec(`ALTER TABLE _globaltype ADD COLUMN type TEXT`);
-  raw.exec(`UPDATE _globaltype SET type = (SELECT qname FROM symbols WHERE id = _globaltype.sym) WHERE sym IS NOT NULL`);
+  raw.exec(
+    `UPDATE _globaltype SET type = (SELECT qname FROM symbols WHERE id = _globaltype.sym) WHERE sym IS NOT NULL`,
+  );
   raw.exec(`CREATE INDEX _globaltype_name ON _globaltype(name, grp, home)`);
   for (const platform of platforms) {
     for (const [name, type] of Object.entries(platform.globals ?? {})) {
       raw.prepare(`DELETE FROM _globaltype WHERE name = ? AND home IS NULL AND sym IS NULL`).run(name);
-      raw.prepare(`
+      raw
+        .prepare(
+          `
         INSERT INTO _globaltype (grp, name, type)
         SELECT l.grp, ?, ? FROM _langgroup l
          WHERE l.lang = ? AND NOT EXISTS (SELECT 1 FROM _globaltype g WHERE g.name = ? AND g.grp = l.grp AND g.home IS NULL)
-      `).run(name, type, platform.language, name);
+      `,
+        )
+        .run(name, type, platform.language, name);
     }
   }
 }
@@ -993,7 +1053,9 @@ function resolveBindings(raw: Raw): void {
 function resolveBindingRound(raw: Raw): void {
   // The module the import names, first. A symbol of that name *in that file* is
   // an answer; the same name anywhere in the repository is a guess.
-  applyBindingPass(raw, `
+  applyBindingPass(
+    raw,
+    `
     SELECT b.rowid AS rid, MIN(s.id) AS sym
       FROM bindings b
       JOIN _modfile m ON m.rid = b.rowid
@@ -1001,21 +1063,27 @@ function resolveBindingRound(raw: Raw): void {
                      AND s.name = m.name AND ${IMPORTABLE}
      WHERE b.target_symbol IS NULL
      GROUP BY b.rowid
-  `);
+  `,
+  );
 
   followBarrels(raw);
 
   // A type annotation naming an imported alias inherits that import's actual
   // target, including JS/TS interop. A same-name global is weaker evidence.
-  applyBindingPass(raw, `
+  applyBindingPass(
+    raw,
+    `
     SELECT b.rowid rid,u.target_symbol sym,MIN(c.depth) d FROM bindings b
     JOIN _sc c ON c.scope_id=b.scope_id JOIN bindings u ON u.scope_id=c.anc AND u.local_name=b.target_qname
     WHERE b.target_symbol IS NULL AND b.kind NOT IN('import','use') AND u.kind IN('import','use') AND u.target_symbol IS NOT NULL
     GROUP BY b.rowid
-  `);
+  `,
+  );
 
   // PHP reads a type nothing imported as one of the file's own namespace.
-  applyBindingPass(raw, `
+  applyBindingPass(
+    raw,
+    `
     SELECT b.rowid AS rid, COALESCE(MIN(CASE WHEN s.file_id = bsc.file_id THEN s.id END), MIN(s.id)) AS sym
       FROM bindings b
       JOIN scopes bsc ON bsc.id = b.scope_id
@@ -1026,7 +1094,8 @@ function resolveBindingRound(raw: Raw): void {
        AND NOT EXISTS (SELECT 1 FROM _sc c JOIN bindings u ON u.scope_id = c.anc AND u.local_name = b.target_qname
                         WHERE c.scope_id = b.scope_id AND u.kind = 'use')
      GROUP BY b.rowid
-  `);
+  `,
+  );
 
   raw.exec(`
     UPDATE bindings SET target_symbol = (
@@ -1048,7 +1117,9 @@ function resolveBindingRound(raw: Raw): void {
   `);
 
   // A bare type name resolved through a `use` binding in an enclosing scope.
-  applyBindingPass(raw, `
+  applyBindingPass(
+    raw,
+    `
     SELECT b.rowid AS rid, s.id AS sym, MIN(c.depth) AS d
       FROM bindings b
       JOIN _sc c      ON c.scope_id = b.scope_id
@@ -1060,11 +1131,14 @@ function resolveBindingRound(raw: Raw): void {
        AND b.scope_id IN (SELECT scope_id FROM _sc)
        AND ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED}
      GROUP BY b.rowid
-  `);
+  `,
+  );
 
   // Last resort: a globally unique type of that name. A `use` states the whole
   // name, so it has no shorter one to match.
-  applyBindingPass(raw, `
+  applyBindingPass(
+    raw,
+    `
     SELECT b.rowid AS rid, MIN(s.id) AS sym
       FROM bindings b
       JOIN scopes bsc ON bsc.id = b.scope_id
@@ -1077,7 +1151,8 @@ function resolveBindingRound(raw: Raw): void {
        AND b.kind != 'use'
        AND (s.file_id=bf.id OR (bg.is_module=0 AND s.is_module=0))
      GROUP BY b.rowid HAVING count(DISTINCT s.id) = 1
-  `);
+  `,
+  );
 }
 
 /**
@@ -1185,7 +1260,9 @@ const KIND_FITS = `(s.lang <> 'php' OR r.role IN ('read','write') OR s.klass = '
   OR s.klass = CASE WHEN r.role <> 'call' THEN 'type' WHEN r.receiver IS NULL THEN 'function' ELSE 'method' END)`;
 
 function resolveQualified(raw: Raw): void {
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT r.id AS ref_id, COALESCE(MIN(CASE WHEN s.file_id = r.file_id THEN s.id END), MIN(s.id)) AS sym
       FROM refs r
       JOIN _target_files t ON r.file_id = t.file_id
@@ -1193,7 +1270,9 @@ function resolveQualified(raw: Raw): void {
       JOIN _sym s ON s.qname = json_extract(r.meta, '$.qualified') AND s.grp = fg.grp AND ${KIND_FITS}
      WHERE r.resolved_symbol IS NULL AND json_extract(r.meta, '$.qualified') IS NOT NULL
      GROUP BY r.id
-  `, 1.0);
+  `,
+    1.0,
+  );
   // PHP's `Foo::class` spells out the whole name: a class called Foo elsewhere is never it.
   raw.exec(`
     UPDATE refs SET meta = json_set(meta, '$.external', json_extract(meta, '$.qualified'))
@@ -1212,19 +1291,25 @@ function resolveViaBindings(raw: Raw): void {
   // names, and re-deriving it from the qname here throws that away: with two
   // packages exporting `cn`, the binding knew which file and this rung answered
   // with the other one -- at 0.95, in a monorepo, 226 times.
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT c.ref_id AS ref_id, b.target_symbol AS sym, MIN(c.depth) AS d
       FROM _chain c
       JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
       JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = r.name
      WHERE b.target_symbol IS NOT NULL AND ${NOT_GLOBAL}
      GROUP BY c.ref_id
-  `, 0.95);
+  `,
+    0.95,
+  );
 
   // A binding that never resolved to a symbol still names a target: PHP's
   // `use App\Models\User` carries the qualified name whether or not this index
   // holds the class.
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT c.ref_id AS ref_id, s.id AS sym, MIN(c.depth) AS d
       FROM _chain c
       JOIN refs r     ON r.id = c.ref_id AND r.resolved_symbol IS NULL AND r.receiver IS NULL
@@ -1233,7 +1318,9 @@ function resolveViaBindings(raw: Raw): void {
       JOIN _sym s     ON s.qname = b.target_qname AND s.grp = fg.grp
      WHERE ${IN_REPO_BINDING} AND ${NAME_FALLBACK_ALLOWED} AND ${NOT_GLOBAL}
      GROUP BY c.ref_id
-  `, 0.95);
+  `,
+    0.95,
+  );
 }
 
 /**
@@ -1243,25 +1330,43 @@ function resolveViaBindings(raw: Raw): void {
  */
 function resolveModuleMembers(raw: Raw, locate: SpecifierResolver): void {
   raw.exec(`DROP TABLE IF EXISTS _module_name`);
-  raw.exec(`CREATE TEMP TABLE _module_name (scope_id INTEGER NOT NULL, receiver TEXT NOT NULL, file_id INTEGER NOT NULL, PRIMARY KEY (scope_id, receiver))`);
-  const rows = raw.prepare(`
+  raw.exec(
+    `CREATE TEMP TABLE _module_name (scope_id INTEGER NOT NULL, receiver TEXT NOT NULL, file_id INTEGER NOT NULL, PRIMARY KEY (scope_id, receiver))`,
+  );
+  const rows = raw
+    .prepare(
+      `
     SELECT DISTINCT b.scope_id AS scope, c.receiver, b.local_name AS name, b.target_qname AS target, b.source_module AS module, f.path
       FROM (SELECT DISTINCT scope_id, receiver, substr(receiver, 1, instr(receiver || '.', '.') - 1) AS head FROM _receiver_chain) c
       CROSS JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = c.head
       JOIN scopes sc ON sc.id = b.scope_id
       JOIN files f   ON f.id = sc.file_id AND (f.lang = 'python' OR b.target_qname IS NULL)
      WHERE b.kind = 'import' AND b.source_module IS NOT NULL AND b.target_symbol IS NULL
-  `).all() as { scope: number; receiver: string; name: string; target: string | null; module: string; path: string }[];
+  `,
+    )
+    .all() as {
+    scope: number;
+    receiver: string;
+    name: string;
+    target: string | null;
+    module: string;
+    path: string;
+  }[];
   const fileId = raw.prepare(`SELECT id FROM files WHERE path = ?`);
   const insert = raw.prepare(`INSERT OR IGNORE INTO _module_name VALUES (?, ?, ?)`);
   for (const row of rows) {
     // The receiver spells the rest of the path: `import a.b` binds `a` alone.
-    const from = row.target === row.module || row.target === null ? row.module : `${row.module}${row.module.endsWith('.') ? '' : '.'}${row.target}`;
+    const from =
+      row.target === row.module || row.target === null
+        ? row.module
+        : `${row.module}${row.module.endsWith('.') ? '' : '.'}${row.target}`;
     const path = locate(`${from}${row.receiver.slice(row.name.length)}`, row.path);
-    const file = path === null ? null : fileId.get(path) as { id: number } | null;
+    const file = path === null ? null : (fileId.get(path) as { id: number } | null);
     if (file) insert.run(row.scope, row.receiver, file.id);
   }
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT c.ref_id AS ref_id, COALESCE(s.id, b.target_symbol) AS sym, MIN(c.depth) AS d
       FROM _module_name m
       JOIN _receiver_chain c ON c.scope_id = m.scope_id AND c.receiver = m.receiver
@@ -1274,7 +1379,9 @@ function resolveModuleMembers(raw: Raw, locate: SpecifierResolver): void {
        AND NOT EXISTS (SELECT 1 FROM _receiver_chain n JOIN bindings x ON x.scope_id = n.scope_id AND x.local_name = n.receiver
                         WHERE n.ref_id = c.ref_id AND n.depth < c.depth)
      GROUP BY c.ref_id
-  `, 0.95);
+  `,
+    0.95,
+  );
 }
 
 /** A binding `p` whose value the code around it does not state: a parameter, or a name taken out of an object. */
@@ -1298,7 +1405,9 @@ const NO_KNOWN_VALUE = `(p.kind IN ('param','prop') OR p.kind IN ('alias','assig
  * type, not about what happens to be in scope.
  */
 function resolveInScope(raw: Raw): void {
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT ref_id, sym FROM (
       SELECT c.ref_id AS ref_id, MIN(s.id) AS sym, MIN(c.depth) AS depth,
              count(DISTINCT s.id) AS n
@@ -1313,7 +1422,9 @@ function resolveInScope(raw: Raw): void {
        GROUP BY c.ref_id, c.depth
     ) WHERE n = 1
     GROUP BY ref_id HAVING depth = MIN(depth)
-  `, 0.92);
+  `,
+    0.92,
+  );
 }
 
 /**
@@ -1322,14 +1433,20 @@ function resolveInScope(raw: Raw): void {
  */
 function resolveReturnedNames(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _returned`);
-  raw.exec(`CREATE TEMP TABLE _returned (scope_id INTEGER NOT NULL, local TEXT NOT NULL, file_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope_id, local))`);
-  const made = raw.prepare(`
+  raw.exec(
+    `CREATE TEMP TABLE _returned (scope_id INTEGER NOT NULL, local TEXT NOT NULL, file_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope_id, local))`,
+  );
+  const made = raw
+    .prepare(
+      `
     SELECT r.scope_id AS scope, k.file_id AS file, json_extract(r.meta, '$.assigns') AS pattern
       FROM refs r
       JOIN _target_files t ON t.file_id = r.file_id
       JOIN symbols k ON k.id = r.resolved_symbol
      WHERE r.role = 'call' AND r.confidence >= 0.5 AND r.meta LIKE '%"assigns":"{%'
-  `).all() as { scope: number; file: number; pattern: string }[];
+  `,
+    )
+    .all() as { scope: number; file: number; pattern: string }[];
   const insert = raw.prepare(`INSERT OR IGNORE INTO _returned VALUES (?, ?, ?, ?)`);
   for (const { scope, file, pattern } of made) {
     for (const part of pattern.slice(1, -1).split(',')) {
@@ -1337,7 +1454,9 @@ function resolveReturnedNames(raw: Raw): void {
       if (name) insert.run(scope, local ?? name, file, name);
     }
   }
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT ref_id, sym FROM (
       SELECT c.ref_id AS ref_id, MIN(s.id) AS sym, c.depth AS depth, count(DISTINCT s.id) AS n
         FROM _returned t
@@ -1350,12 +1469,16 @@ function resolveReturnedNames(raw: Raw): void {
        GROUP BY c.ref_id, c.depth
     ) WHERE n = 1
     GROUP BY ref_id HAVING depth = MIN(depth)
-  `, 0.80);
+  `,
+    0.8,
+  );
 }
 
 /** `$this->run()`, `self::make()`, and any parameter with a type hint. */
 function resolveTypedReceivers(raw: Raw, revisitWeak = false): void {
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT v.ref_id AS ref_id, MIN(s.id) AS sym
       FROM _recv v
       CROSS JOIN refs r     ON r.id = v.ref_id
@@ -1364,7 +1487,9 @@ function resolveTypedReceivers(raw: Raw, revisitWeak = false): void {
       CROSS JOIN scopes csc ON csc.symbol_id = bt.id
       CROSS JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
-  `, 0.90);
+  `,
+    0.9,
+  );
 }
 
 /**
@@ -1373,7 +1498,9 @@ function resolveTypedReceivers(raw: Raw, revisitWeak = false): void {
  * assumption that every native PHP array is homogeneous.
  */
 function resolveElementReceivers(raw: Raw, revisitWeak = false): void {
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT v.ref_id AS ref_id, MIN(member.id) AS sym
       FROM _recv v
       JOIN refs r ON r.id = v.ref_id
@@ -1386,7 +1513,9 @@ function resolveElementReceivers(raw: Raw, revisitWeak = false): void {
       JOIN scopes esc ON esc.symbol_id = rt.type_sym
       JOIN _sym member ON member.scope_id = esc.id AND member.name = r.name
      GROUP BY v.ref_id
-  `, 0.90);
+  `,
+    0.9,
+  );
 }
 
 /**
@@ -1396,7 +1525,9 @@ function resolveElementReceivers(raw: Raw, revisitWeak = false): void {
  */
 function resolveTypeNames(raw: Raw): void {
   const TYPE_ROLES = `('new','extends','implements','return-type')`;
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT r.id AS ref_id, MIN(s.id) AS sym
       FROM refs r
       JOIN _target_files t ON r.file_id = t.file_id
@@ -1404,9 +1535,13 @@ function resolveTypeNames(raw: Raw): void {
      WHERE r.resolved_symbol IS NULL AND r.role IN ${TYPE_ROLES} AND ${NOT_GLOBAL} AND ${nameable('r.file_id')}
        AND json_extract(r.meta, '$.external') IS NULL
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
-  `, 0.60);
+  `,
+    0.6,
+  );
 
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT r.id AS ref_id, MIN(s.id) AS sym
       FROM refs r
       JOIN _filegrp fg ON fg.file_id = r.file_id
@@ -1416,7 +1551,9 @@ function resolveTypeNames(raw: Raw): void {
        AND json_extract(r.meta, '$.external') IS NULL
        AND (s.file_id=r.file_id OR (s.is_module=0 AND fg.is_module=0))
      GROUP BY r.id HAVING count(DISTINCT s.id) = 1
-  `, 0.55);
+  `,
+    0.55,
+  );
 }
 
 /**
@@ -1461,7 +1598,10 @@ function buildAncestors(raw: Raw): void {
 
 /** `$this->log->write()` where a parent class states what `$this->log` holds. */
 function typeInheritedProperties(raw: Raw): number {
-  return Number(raw.prepare(`
+  return Number(
+    raw
+      .prepare(
+        `
     INSERT OR IGNORE INTO _recv (ref_id, target_symbol, target_qname, kind, name)
     SELECT r.id, b.target_symbol, b.target_qname, b.kind, b.local_name
       FROM refs r
@@ -1473,7 +1613,10 @@ function typeInheritedProperties(raw: Raw): number {
       CROSS JOIN bindings b      ON b.scope_id = asc.id AND b.local_name = r.receiver
      WHERE (r.receiver LIKE '$this->%' OR r.receiver LIKE 'this.%' OR r.receiver LIKE 'self.%')
      ORDER BY c.depth, a.rank
-  `).run().changes);
+  `,
+      )
+      .run().changes,
+  );
 }
 
 /**
@@ -1481,7 +1624,10 @@ function typeInheritedProperties(raw: Raw): number {
  * object holding the property, or a parent of it, states what the property is.
  */
 function typeNestedProperties(raw: Raw): number {
-  return Number(raw.prepare(`
+  return Number(
+    raw
+      .prepare(
+        `
     INSERT OR IGNORE INTO _recv (ref_id, target_symbol, target_qname, kind, name)
     WITH nested AS MATERIALIZED (
       SELECT r.id AS ref_id, r.file_id, json_extract(r.meta, '$.holderRefOff') AS holder_off,
@@ -1510,7 +1656,10 @@ function typeNestedProperties(raw: Raw): number {
       JOIN bindings b ON b.scope_id = asc.id AND b.local_name = h.prop
      WHERE h.type_sym IS NOT NULL
      ORDER BY a.rank
-  `).run().changes);
+  `,
+      )
+      .run().changes,
+  );
 }
 
 /** `abstract function get();` only asks for a `get`, so one with code comes first. */
@@ -1518,7 +1667,9 @@ const NO_CODE = `CASE WHEN (SELECT signature FROM symbols WHERE id = s.id) LIKE 
 
 /** A member missing from the receiver's own class, found on an ancestor. */
 function resolveInherited(raw: Raw, revisitWeak = false): void {
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
       FROM _recv v
       JOIN refs r       ON r.id = v.ref_id
@@ -1528,7 +1679,9 @@ function resolveInherited(raw: Raw, revisitWeak = false): void {
       CROSS JOIN scopes asc   ON asc.symbol_id = a.ancestor
       CROSS JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
-  `, 0.88);
+  `,
+    0.88,
+  );
 }
 
 /**
@@ -1652,16 +1805,22 @@ function buildStaticReceivers(raw: Raw): void {
 function resolveStaticReceivers(raw: Raw): void {
   buildStaticReceivers(raw);
 
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT v.ref_id AS ref_id, MIN(s.id) AS sym
       FROM _recvtype v
       JOIN refs r     ON r.id = v.ref_id AND r.resolved_symbol IS NULL
       JOIN scopes csc ON csc.symbol_id = v.sym
       JOIN _sym s     ON s.scope_id = csc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
-  `, 0.87);
+  `,
+    0.87,
+  );
 
-  applyPass(raw, `
+  applyPass(
+    raw,
+    `
     SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
       FROM _recvtype v
       JOIN refs r       ON r.id = v.ref_id AND r.resolved_symbol IS NULL
@@ -1669,7 +1828,9 @@ function resolveStaticReceivers(raw: Raw): void {
       JOIN scopes asc   ON asc.symbol_id = a.ancestor
       JOIN _sym s       ON s.scope_id = asc.id AND s.name = r.name AND ${KIND_FITS}
      GROUP BY v.ref_id
-  `, 0.86);
+  `,
+    0.86,
+  );
 }
 
 /**
@@ -1702,9 +1863,19 @@ function resolveChainedReceivers(raw: Raw): void {
   const HANDED_ON = `CASE WHEN k.kind = 'class' THEN k.id ELSE rt.type_sym END`;
 
   // `$this->a()->b()->c()` settles one call per pass.
-  const settled = () => count(raw, `SELECT count(*) c FROM _call_shape c JOIN refs r ON r.id = c.ref_id WHERE r.resolved_symbol IS NOT NULL`);
-  for (let hop = 0, before = -1, now = settled(); hop < MAX_CHAIN_DEPTH && now !== before; hop++, before = now, now = settled()) {
-    applyPass(raw, `
+  const settled = () =>
+    count(
+      raw,
+      `SELECT count(*) c FROM _call_shape c JOIN refs r ON r.id = c.ref_id WHERE r.resolved_symbol IS NOT NULL`,
+    );
+  for (
+    let hop = 0, before = -1, now = settled();
+    hop < MAX_CHAIN_DEPTH && now !== before;
+    hop++, before = now, now = settled()
+  ) {
+    applyPass(
+      raw,
+      `
       SELECT o.id AS ref_id, MIN(s.id) AS sym
         FROM _call_shape c
         CROSS JOIN refs o ON o.id=c.ref_id
@@ -1716,9 +1887,13 @@ function resolveChainedReceivers(raw: Raw): void {
        WHERE o.resolved_symbol IS NULL
          AND c.receiver_off IS NOT NULL
        GROUP BY o.id
-    `, 0.89);
+    `,
+      0.89,
+    );
 
-    applyPass(raw, `
+    applyPass(
+      raw,
+      `
       SELECT o.id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
         FROM _call_shape c
         CROSS JOIN refs o ON o.id=c.ref_id
@@ -1731,7 +1906,9 @@ function resolveChainedReceivers(raw: Raw): void {
        WHERE o.resolved_symbol IS NULL
          AND c.receiver_off IS NOT NULL
        GROUP BY o.id
-    `, 0.89);
+    `,
+      0.89,
+    );
   }
 }
 
@@ -1783,7 +1960,6 @@ function buildReturnTypes(raw: Raw, weakest: number): void {
 }
 
 function propagateReturnTypes(raw: Raw): number {
-
   raw.exec(`DROP TABLE IF EXISTS _flow`);
   raw.exec(`
     CREATE TEMP TABLE _flow AS
@@ -1945,9 +2121,13 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
   buildArity(raw);
 
   const passes = [
-    { label: 'same file', confidence: 0.80, where: `s.file_id = w.file_id AND s.klass = w.klass` },
-    { label: 'same file (any kind)', confidence: 0.70, where: `s.file_id = w.file_id` },
-    { label: 'global unique', confidence: 0.60, where: `s.klass = w.klass AND s.is_module=0 AND w.is_module=0` },
+    { label: 'same file', confidence: 0.8, where: `s.file_id = w.file_id AND s.klass = w.klass` },
+    { label: 'same file (any kind)', confidence: 0.7, where: `s.file_id = w.file_id` },
+    {
+      label: 'global unique',
+      confidence: 0.6,
+      where: `s.klass = w.klass AND s.is_module=0 AND w.is_module=0`,
+    },
     { label: 'global unique (any kind)', confidence: 0.45, where: `1 = 1` },
   ] as const;
 
@@ -1976,18 +2156,24 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
 
   for (const pass of passes) {
     progress(pass.label);
-    applyPass(raw, `
+    applyPass(
+      raw,
+      `
       SELECT w.ref_id AS ref_id, MIN(s.id) AS sym
         FROM _want w
         JOIN _sym s ON s.name = w.name AND s.grp = w.grp AND (${pass.where})
        WHERE ${kindSanity}
        GROUP BY w.ref_id
       HAVING count(DISTINCT s.id) = 1 AND NOT max(s.scope_id IS w.not_scope)
-    `, pass.confidence);
+    `,
+      pass.confidence,
+    );
 
     // Same rung, same confidence, for the refs it left ambiguous: the call
     // site's argument count as a tie-breaker.
-    applyPass(raw, `
+    applyPass(
+      raw,
+      `
       SELECT w.ref_id AS ref_id, MIN(s.id) AS sym
         FROM _want w
         JOIN refs r ON r.id = w.ref_id AND r.resolved_symbol IS NULL
@@ -1995,7 +2181,9 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
        WHERE ${kindSanity} AND ${ARITY_OK}
        GROUP BY w.ref_id
       HAVING count(DISTINCT s.id) = 1 AND NOT max(s.scope_id IS w.not_scope)
-    `, pass.confidence);
+    `,
+      pass.confidence,
+    );
 
     // Shrink the worklist, so later passes do not rescan what already resolved.
     raw.exec(`
@@ -2017,12 +2205,17 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
  * Returns which packages mention which, for noticing that an update changed it.
  */
 function dropUnrelatedGuesses(raw: Raw, platforms: readonly PlatformDeclarations[] | undefined): string {
-  raw.exec(`DROP TABLE IF EXISTS _package; CREATE TEMP TABLE _package (file_id INTEGER PRIMARY KEY, name TEXT NOT NULL)`);
+  raw.exec(
+    `DROP TABLE IF EXISTS _package; CREATE TEMP TABLE _package (file_id INTEGER PRIMARY KEY, name TEXT NOT NULL)`,
+  );
   const insert = raw.prepare(`INSERT OR IGNORE INTO _package VALUES (?, ?)`);
   for (const { packageDirs, language } of platforms ?? []) {
     if (!packageDirs) continue;
     const inPackage = new RegExp(`^(?:.*?/)??(?:${packageDirs.join('|')})/[^/]+(?=/)`);
-    for (const file of raw.prepare(`SELECT id, path FROM files WHERE lang = ?`).all(language) as { id: number; path: string }[]) {
+    for (const file of raw.prepare(`SELECT id, path FROM files WHERE lang = ?`).all(language) as {
+      id: number;
+      path: string;
+    }[]) {
       insert.run(file.id, inPackage.exec(file.path)?.[0] ?? '');
     }
   }
@@ -2062,7 +2255,13 @@ function dropUnrelatedGuesses(raw: Raw, platforms: readonly PlatformDeclarations
          AND NOT EXISTS (SELECT 1 FROM _related k WHERE k.src = a.name AND k.dst = b.name)
          AND NOT EXISTS (SELECT 1 FROM _shared k WHERE k.src = a.name AND k.dst = b.name AND k.variable = r.receiver))
   `);
-  return JSON.stringify(raw.prepare(`SELECT src, dst, NULL AS variable FROM _related UNION SELECT * FROM _shared ORDER BY src, dst, variable`).all());
+  return JSON.stringify(
+    raw
+      .prepare(
+        `SELECT src, dst, NULL AS variable FROM _related UNION SELECT * FROM _shared ORDER BY src, dst, variable`,
+      )
+      .all(),
+  );
 }
 
 /**
@@ -2081,7 +2280,9 @@ function dropUnrelatedGuesses(raw: Raw, platforms: readonly PlatformDeclarations
  */
 function buildExternalModules(
   raw: Raw,
-  moduleMap: readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[] | undefined,
+  moduleMap:
+    | readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[]
+    | undefined,
 ): void {
   const head = (module: string) => module.split(/[./\\]/)[0] ?? module;
 
@@ -2110,8 +2311,10 @@ function buildExternalModules(
   const insert = raw.prepare(`INSERT OR IGNORE INTO _extmod (module) VALUES (?)`);
 
   const modules = raw
-    .prepare(`SELECT b.source_module AS m, max(f.lang IN ('python', 'php')) AS by_path FROM bindings b JOIN scopes sc ON sc.id = b.scope_id
-      JOIN files f ON f.id = sc.file_id WHERE b.source_module IS NOT NULL GROUP BY b.source_module`)
+    .prepare(
+      `SELECT b.source_module AS m, max(f.lang IN ('python', 'php')) AS by_path FROM bindings b JOIN scopes sc ON sc.id = b.scope_id
+      JOIN files f ON f.id = sc.file_id WHERE b.source_module IS NOT NULL GROUP BY b.source_module`,
+    )
     .all() as { m: string; by_path: number }[];
   for (const { m, by_path } of modules) {
     if (m.startsWith('.')) continue;
@@ -2141,7 +2344,9 @@ type SpecifierResolver = (module: string, from: string) => string | null;
  */
 function specifierResolver(
   raw: Raw,
-  moduleMap: readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[] | undefined,
+  moduleMap:
+    | readonly { readonly prefix: string; readonly directory: string; readonly sourceRoot?: string }[]
+    | undefined,
 ): SpecifierResolver {
   const paths = new Set<string>();
   for (const row of raw.prepare(`SELECT path FROM files`).all() as { path: string }[]) paths.add(row.path);
@@ -2236,7 +2441,9 @@ function followReexports(raw: Raw, locate: SpecifierResolver): void {
         AND b.source_module IN (SELECT module FROM _extmod)
       LIMIT 1`,
   );
-  const insert = raw.prepare(`INSERT OR IGNORE INTO _reexport (scope_id, local_name, module) VALUES (?, ?, ?)`);
+  const insert = raw.prepare(
+    `INSERT OR IGNORE INTO _reexport (scope_id, local_name, module) VALUES (?, ?, ?)`,
+  );
 
   for (const row of rows) {
     const file = fileFor(row.module, row.path);
@@ -2264,7 +2471,10 @@ function resolveRelative(from: string, specifier: string): string | null {
     // `./x`, `../../x`: one level up per dot beyond the first pair.
     let up = dots - 1;
     rest = rest.slice(1);
-    while (rest.startsWith('../')) { up += 1; rest = rest.slice(3); }
+    while (rest.startsWith('../')) {
+      up += 1;
+      rest = rest.slice(3);
+    }
     for (let i = 0; i < up; i++) segments.pop();
   } else {
     // `.client`, `..pkg.mod`: one level up per dot beyond the first.
@@ -2546,17 +2756,23 @@ function markUndeclared(raw: Raw): void {
  * Requiring a marker keeps a PHP application that happens to call `__()` from
  * being read as code for a platform it never runs on.
  */
-function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | undefined): PlatformDeclarations[] {
+function activePlatforms(
+  raw: Raw,
+  platforms: readonly PlatformDeclarations[] | undefined,
+): PlatformDeclarations[] {
   raw.exec(`DROP TABLE IF EXISTS _platform`);
-  raw.exec(`CREATE TEMP TABLE _platform (lang TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, platform TEXT NOT NULL, PRIMARY KEY (lang, name))`);
+  raw.exec(
+    `CREATE TEMP TABLE _platform (lang TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, platform TEXT NOT NULL, PRIMARY KEY (lang, name))`,
+  );
   const active: PlatformDeclarations[] = [];
   for (const platform of platforms ?? []) {
     if (platform.markers.length === 0) continue;
     const marks = platform.markers.map(() => '?').join(',');
     // A marker the global way, as `buildPlatformNames` reads names: unqualified
     // or fully qualified, and not imported from somewhere else in its file.
-    const referenced = raw.prepare(
-      `SELECT 1 FROM refs r JOIN files f ON f.id = r.file_id
+    const referenced = raw
+      .prepare(
+        `SELECT 1 FROM refs r JOIN files f ON f.id = r.file_id
         WHERE f.lang = ? AND r.receiver IS NULL AND r.name IN (${marks})
           AND (json_extract(r.meta, '$.qualified') IS NULL OR ltrim(json_extract(r.meta, '$.qualified'), '\\') = r.name)
           AND (json_extract(r.meta, '$.qualified') IS NOT NULL OR NOT EXISTS (
@@ -2564,11 +2780,16 @@ function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | 
              WHERE sc.file_id = r.file_id AND b.kind = 'use' AND b.local_name = r.name
                AND ltrim(b.target_qname, '\\') != r.name))
         LIMIT 1`,
-    ).get(platform.language, ...platform.markers);
-    const imported = referenced ?? raw.prepare(
-      `SELECT 1 FROM bindings b JOIN scopes sc ON sc.id = b.scope_id JOIN files f ON f.id = sc.file_id
+      )
+      .get(platform.language, ...platform.markers);
+    const imported =
+      referenced ??
+      raw
+        .prepare(
+          `SELECT 1 FROM bindings b JOIN scopes sc ON sc.id = b.scope_id JOIN files f ON f.id = sc.file_id
         WHERE f.lang = ? AND b.kind = 'use' AND ltrim(b.target_qname, '\\') IN (${marks}) LIMIT 1`,
-    ).get(platform.language, ...platform.markers);
+        )
+        .get(platform.language, ...platform.markers);
     if (!imported) continue;
     const declarations = platform.declarations();
     const functions = [...declarations].filter(([, kind]) => kind === 'function').map(([name]) => name);
@@ -2576,11 +2797,16 @@ function activePlatforms(raw: Raw, platforms: readonly PlatformDeclarations[] | 
     raw.exec(`CREATE TEMP TABLE _platform_fn (name TEXT PRIMARY KEY)`);
     const fn = raw.prepare(`INSERT OR IGNORE INTO _platform_fn (name) VALUES (?)`);
     for (const name of functions) fn.run(name);
-    const declared = count(raw, `SELECT count(DISTINCT s.qname) c FROM symbols s JOIN _platform_fn p ON p.name = s.qname
-      WHERE s.kind = 'function' AND s.lang = '${platform.language.replace(/'/g, "''")}'`);
+    const declared = count(
+      raw,
+      `SELECT count(DISTINCT s.qname) c FROM symbols s JOIN _platform_fn p ON p.name = s.qname
+      WHERE s.kind = 'function' AND s.lang = '${platform.language.replace(/'/g, "''")}'`,
+    );
     raw.exec(`DROP TABLE IF EXISTS _platform_fn`);
     if (declared * 2 >= functions.length) continue;
-    const insert = raw.prepare(`INSERT OR IGNORE INTO _platform (lang, name, kind, platform) VALUES (?, ?, ?, ?)`);
+    const insert = raw.prepare(
+      `INSERT OR IGNORE INTO _platform (lang, name, kind, platform) VALUES (?, ?, ?, ?)`,
+    );
     for (const [name, kind] of declarations) insert.run(platform.language, name, kind, platform.id);
     active.push(platform);
   }
@@ -3041,7 +3267,10 @@ function buildLateBoundListEdges(raw: Raw): void {
                           AND l.resolved_symbol IS NOT NULL
      WHERE r.role = 'new' AND json_extract(r.meta, '$.staticList') IS NOT NULL
   `);
-  for (const [type, dst] of [['constructs', 'x.dst'], ['calls', 'i.init']] as const) {
+  for (const [type, dst] of [
+    ['constructs', 'x.dst'],
+    ['calls', 'i.init'],
+  ] as const) {
     raw.exec(`
       INSERT INTO edges (src, dst, type, confidence, weight, meta)
       SELECT src, dst, '${type}', MAX(confidence), COUNT(*),
@@ -3159,11 +3388,54 @@ function confidenceHistogram(raw: Raw): Record<string, number> {
 
 function dropTemp(raw: Raw): void {
   const tables = [
-    '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
-    '_ambiguous', '_parent', '_ancestors', '_langgroup', '_module_name', '_filegrp', '_filens', '_extmod', '_target_files',
-    '_recv', '_family', '_returned', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_package', '_related', '_shared', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
-    '_changed_names', '_spelling',
-    '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref', '_platform_name', '_built', '_init', '_init_cand', '_late_list',
+    '_chain',
+    '_sc',
+    '_scope_owner',
+    '_sym',
+    '_want',
+    '_cand',
+    '_ambiguous',
+    '_parent',
+    '_ancestors',
+    '_langgroup',
+    '_module_name',
+    '_filegrp',
+    '_filens',
+    '_extmod',
+    '_target_files',
+    '_recv',
+    '_family',
+    '_returned',
+    '_recv_typed',
+    '_untyped_global',
+    '_recvtype',
+    '_arity',
+    '_global',
+    '_runtime',
+    '_reexport',
+    '_globaltype',
+    '_package',
+    '_related',
+    '_shared',
+    '_rettype',
+    '_flow',
+    '_modfile',
+    '_inferred',
+    '_bind',
+    '_builtin',
+    '_changed_names',
+    '_spelling',
+    '_lookup_files',
+    '_call_shape',
+    '_static_candidates',
+    '_receiver_chain',
+    '_platform',
+    '_platform_ref',
+    '_platform_name',
+    '_built',
+    '_init',
+    '_init_cand',
+    '_late_list',
   ];
   for (const table of tables) raw.exec(`DROP TABLE IF EXISTS ${table}`);
 }

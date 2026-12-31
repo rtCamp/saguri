@@ -52,7 +52,13 @@ export class Writer {
   readonly #clearScopes: Statement;
 
   readonly stats: WriteStats = {
-    files: 0, scopes: 0, symbols: 0, bindings: 0, refs: 0, duplicateQnames: 0, crossFileCollisions: 0,
+    files: 0,
+    scopes: 0,
+    symbols: 0,
+    bindings: 0,
+    refs: 0,
+    duplicateQnames: 0,
+    crossFileCollisions: 0,
   };
 
   constructor(db: GraphDb) {
@@ -133,30 +139,50 @@ export class Writer {
 
   /** Replaces a file's contents, preserving its id. */
   write(input: FileWriteInput): number {
-    const stats={...this.stats};const changes=this.impact.changes;
-    const before={names:changes.names.length,dependents:changes.dependents.length,global:changes.global,removed:this.removedSymbols.length};
+    const stats = { ...this.stats };
+    const changes = this.impact.changes;
+    const before = {
+      names: changes.names.length,
+      dependents: changes.dependents.length,
+      global: changes.global,
+      removed: this.removedSymbols.length,
+    };
     this.#db.db.exec('SAVEPOINT write_file');
-    try {const id=this.writeFile(input);this.#db.db.exec('RELEASE write_file');return id;}
-    catch(error){
+    try {
+      const id = this.writeFile(input);
+      this.#db.db.exec('RELEASE write_file');
+      return id;
+    } catch (error) {
       this.#db.db.exec('ROLLBACK TO write_file; RELEASE write_file');
-      Object.assign(this.stats,stats);changes.names.length=before.names;changes.dependents.length=before.dependents;changes.global=before.global;this.removedSymbols.length=before.removed;
+      Object.assign(this.stats, stats);
+      changes.names.length = before.names;
+      changes.dependents.length = before.dependents;
+      changes.global = before.global;
+      this.removedSymbols.length = before.removed;
       throw error;
     }
   }
 
   private writeFile(input: FileWriteInput): number {
-    const scanned=scanSecrets(JSON.stringify(input.result));
+    const scanned = scanSecrets(JSON.stringify(input.result));
     // Parse outcomes already obey the plain-JSON pack contract. Copy their
     // entire object graph only when sanitization actually changed a value.
-    if(scanned.fingerprints.length)input={...input,result:JSON.parse(scanned.source)};
+    if (scanned.fingerprints.length) input = { ...input, result: JSON.parse(scanned.source) };
     const row = this.#insertFile.get(
-      input.path, input.lang, input.contentHash, input.size, input.mtime, Date.now(),
+      input.path,
+      input.lang,
+      input.contentHash,
+      input.size,
+      input.mtime,
+      Date.now(),
       input.provenance ?? 'first_party',
     ) as { id: number } | null;
     if (!row) throw new Error(`failed to insert file row for ${input.path}`);
     const fileId = row.id;
 
-    const previous = this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(fileId) as {id:string}[];
+    const previous = this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(fileId) as {
+      id: string;
+    }[];
     // Scope deletion nulls a surviving symbol's scope pointer, not its inbound
     // reference targets. Reattach those symbols to the new scopes below.
     this.#clearRefs.run(fileId);
@@ -168,8 +194,14 @@ export class Writer {
     for (const scope of input.result.scopes) {
       const parent = scope.parentLocalId === null ? null : (scopeIds.get(scope.parentLocalId) ?? null);
       const inserted = this.#insertScope.run(
-        fileId, parent, scope.kind, scope.name,
-        scope.lineStart, scope.lineEnd, scope.offStart, scope.offEnd,
+        fileId,
+        parent,
+        scope.kind,
+        scope.name,
+        scope.lineStart,
+        scope.lineEnd,
+        scope.offStart,
+        scope.offEnd,
       );
       scopeIds.set(scope.localId, Number(inserted.lastInsertRowid));
       this.stats.scopes++;
@@ -188,10 +220,7 @@ export class Writer {
         this.stats.duplicateQnames++;
         let ordinal = 1;
         do {
-          id = symbolId(
-            input.lang, input.path, symbol.qname,
-            `${symbol.discriminator ?? ''}#${ordinal++}`,
-          );
+          id = symbolId(input.lang, input.path, symbol.qname, `${symbol.discriminator ?? ''}#${ordinal++}`);
         } while (seen.has(id) && ordinal < 1000);
         if (seen.has(id)) continue;
       }
@@ -200,16 +229,33 @@ export class Writer {
 
       const fields = parseDoc(symbol.doc);
       const inserted = this.#insertSymbol.run(
-        id, fileId,
+        id,
+        fileId,
         symbol.scopeLocalId === null ? null : (scopeIds.get(symbol.scopeLocalId) ?? null),
-        symbol.kind, symbol.name, symbol.qname, input.lang,
-        symbol.lineStart, symbol.lineEnd, symbol.colStart, symbol.colEnd,
-        symbol.offStart, symbol.offEnd,
-        symbol.doc ?? null, symbol.signature ?? null, symbol.inlineSource ?? null,
+        symbol.kind,
+        symbol.name,
+        symbol.qname,
+        input.lang,
+        symbol.lineStart,
+        symbol.lineEnd,
+        symbol.colStart,
+        symbol.colEnd,
+        symbol.offStart,
+        symbol.offEnd,
+        symbol.doc ?? null,
+        symbol.signature ?? null,
+        symbol.inlineSource ?? null,
         JSON.stringify(symbol.meta ?? {}),
-        String(symbol.meta?.contentHash ?? input.contentHash),fields.summary,JSON.stringify(fields),Number(docDrift(fields,symbol.signature)),
+        String(symbol.meta?.contentHash ?? input.contentHash),
+        fields.summary,
+        JSON.stringify(fields),
+        Number(docDrift(fields, symbol.signature)),
       );
-      if (!inserted.changes) {this.stats.crossFileCollisions++;ids.delete(symbol);continue;}
+      if (!inserted.changes) {
+        this.stats.crossFileCollisions++;
+        ids.delete(symbol);
+        continue;
+      }
       this.stats.symbols++;
 
       // Link the scope this declaration opens back to it, so a reference can be
@@ -224,63 +270,94 @@ export class Writer {
       const scopeId = scopeIds.get(binding.scopeLocalId);
       if (scopeId === undefined) continue;
       this.#insertBinding.run(
-        scopeId, binding.localName, binding.targetQname, binding.kind, binding.sourceModule ?? null,
+        scopeId,
+        binding.localName,
+        binding.targetQname,
+        binding.kind,
+        binding.sourceModule ?? null,
       );
       this.stats.bindings++;
     }
 
-    for (let offset=0;offset<input.result.refs.length;offset+=32) {
-      const length=Math.min(32,input.result.refs.length-offset);
-      let statement=this.#refBatches.get(length);
-      if(!statement){
-        statement=length===1?this.#insertRef:this.#db.db.prepare(`INSERT INTO refs
+    for (let offset = 0; offset < input.result.refs.length; offset += 32) {
+      const length = Math.min(32, input.result.refs.length - offset);
+      let statement = this.#refBatches.get(length);
+      if (!statement) {
+        statement =
+          length === 1
+            ? this.#insertRef
+            : this.#db.db.prepare(`INSERT INTO refs
           (file_id,scope_id,name,receiver,role,line,col,off,resolved_symbol,confidence,meta)
           VALUES ${Array(length).fill('(?,?,?,?,?,?,?,?,NULL,0.0,?)').join(',')}`);
-        this.#refBatches.set(length,statement);
+        this.#refBatches.set(length, statement);
       }
-      const values:(string|number|null)[]=[];
-      for(let i=offset;i<offset+length;i++){
-      const ref=input.result.refs[i]!;
-      const meta = { ...(ref.meta ?? {}), ...(ref.qualified ? { qualified: ref.qualified } : {}) };
-      values.push(
-        fileId,
-        ref.scopeLocalId === null ? null : (scopeIds.get(ref.scopeLocalId) ?? null),
-        ref.name, ref.receiver, ref.role, ref.line, ref.col, ref.off,
-        JSON.stringify(meta),
-      );
+      const values: (string | number | null)[] = [];
+      for (let i = offset; i < offset + length; i++) {
+        const ref = input.result.refs[i]!;
+        const meta = { ...(ref.meta ?? {}), ...(ref.qualified ? { qualified: ref.qualified } : {}) };
+        values.push(
+          fileId,
+          ref.scopeLocalId === null ? null : (scopeIds.get(ref.scopeLocalId) ?? null),
+          ref.name,
+          ref.receiver,
+          ref.role,
+          ref.line,
+          ref.col,
+          ref.off,
+          JSON.stringify(meta),
+        );
       }
       statement.run(...values);
-      this.stats.refs+=length;
+      this.stats.refs += length;
     }
 
     this.impact.update(fileId, input.lang, resolutionShape(input.result, ids));
-    for (const {id} of previous) if (!seen.has(id)) this.removeSymbol(id);
+    for (const { id } of previous) if (!seen.has(id)) this.removeSymbol(id);
 
     return fileId;
   }
 
   /** Record a non-source file so a pack can find and read it. Never parsed. */
-  writeAuxiliary(
-    input: { path: string; contentHash: string; size: number; mtime: number | null; provenance?: string },
-  ): void {
-    const old = this.#db.db.prepare('SELECT id,lang FROM files WHERE path=?').get(input.path) as {id:number;lang:string|null}|null;
+  writeAuxiliary(input: {
+    path: string;
+    contentHash: string;
+    size: number;
+    mtime: number | null;
+    provenance?: string;
+  }): void {
+    const old = this.#db.db.prepare('SELECT id,lang FROM files WHERE path=?').get(input.path) as {
+      id: number;
+      lang: string | null;
+    } | null;
     if (old?.lang) {
       this.impact.remove(old.id);
-      for (const symbol of this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(old.id) as {id:string}[]) this.removeSymbol(symbol.id);
-      this.#clearRefs.run(old.id); this.#clearScopes.run(old.id);
+      for (const symbol of this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(old.id) as {
+        id: string;
+      }[])
+        this.removeSymbol(symbol.id);
+      this.#clearRefs.run(old.id);
+      this.#clearScopes.run(old.id);
       this.#db.db.run('DELETE FROM file_shapes WHERE file_id=?', [old.id]);
     }
     this.#insertFile.get(
-      input.path, null, input.contentHash, input.size, input.mtime, Date.now(),
+      input.path,
+      null,
+      input.contentHash,
+      input.size,
+      input.mtime,
+      Date.now(),
       input.provenance ?? 'first_party',
     );
   }
 
   removeFile(path: string): void {
-    const row = this.#db.db.prepare('SELECT id FROM files WHERE path=?').get(path) as {id:number}|null;
+    const row = this.#db.db.prepare('SELECT id FROM files WHERE path=?').get(path) as { id: number } | null;
     if (row) {
       this.impact.remove(row.id);
-      for (const symbol of this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(row.id) as {id:string}[]) this.removeSymbol(symbol.id);
+      for (const symbol of this.#db.db.prepare('SELECT id FROM symbols WHERE file_id=?').all(row.id) as {
+        id: string;
+      }[])
+        this.removeSymbol(symbol.id);
     }
     this.#deleteFile.run(path);
   }

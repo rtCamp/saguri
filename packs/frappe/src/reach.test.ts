@@ -17,7 +17,9 @@ import { runModuleAliasPass } from '../../python/src/modules.ts';
 import { runVueComponentPass } from '../../js-ts/src/vue.ts';
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 async function build(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'sgr-frappe-reach-'));
@@ -109,30 +111,49 @@ describe('Frappe reach through dotted paths, hooks.py keys and the frontend', ()
   test('a dotted module path names a Python function', async () => {
     const db = await build(APP);
     expect(lookupCandidates(db, 'acme.jobs.reindex').map((c) => c.qname)).toEqual(['reindex']);
-    expect(lookupCandidates(db, 'acme.overrides.AcmeAssignmentRule').map((c) => c.qname)).toEqual(['AcmeAssignmentRule']);
+    expect(lookupCandidates(db, 'acme.overrides.AcmeAssignmentRule').map((c) => c.qname)).toEqual([
+      'AcmeAssignmentRule',
+    ]);
   });
 
   test('hook finds doc events by event or DocType, cron jobs by cron, and class overrides', async () => {
     const db = await build(APP);
-    const names = (name: string) => resolveHook(db, name).map((h) => `${h.kind} ${h.name}`).sort();
+    const names = (name: string) =>
+      resolveHook(db, name)
+        .map((h) => `${h.kind} ${h.name}`)
+        .sort();
     expect(names('on_trash')).toEqual(['doc_event *:on_trash']);
     expect(names('cron')).toEqual(['scheduled_job cron:*/5 * * * *']);
-    expect(resolveHook(db, 'override_doctype_class')[0]!.handlers.map((h) => h.qname)).toEqual(['AcmeAssignmentRule']);
+    expect(resolveHook(db, 'override_doctype_class')[0]!.handlers.map((h) => h.qname)).toEqual([
+      'AcmeAssignmentRule',
+    ]);
   });
 
   test('frappe.enqueue reaches the job function, by string or by reference', async () => {
     const db = await build(APP);
     const expire = lookupCandidates(db, 'acme.jobs.expire')[0]!.id;
-    const reached = db.db.prepare(`SELECT d.qname FROM edges e JOIN symbols d ON d.id = e.dst WHERE e.src = ? AND e.type = 'frappe:calls_method' ORDER BY 1`).all(expire) as { qname: string }[];
+    const reached = db.db
+      .prepare(
+        `SELECT d.qname FROM edges e JOIN symbols d ON d.id = e.dst WHERE e.src = ? AND e.type = 'frappe:calls_method' ORDER BY 1`,
+      )
+      .all(expire) as { qname: string }[];
     expect(reached.map((r) => r.qname)).toEqual(['rebuild', 'reindex']);
   });
 
   test('frontend call( CONST ) and useCall( { url } ) reach whitelisted methods, visible to callers and brief', async () => {
     const db = await build(APP);
     const publish = lookupCandidates(db, 'acme.api.publish_draft')[0]!.id;
-    expect(callers(db, publish).items.map((c) => c.qname).sort()).toEqual(['frontend/src/components/PublishButton.vue:{closure#0}', 'publish']);
+    expect(
+      callers(db, publish)
+        .items.map((c) => c.qname)
+        .sort(),
+    ).toEqual(['frontend/src/components/PublishButton.vue:{closure#0}', 'publish']);
     const composable = lookupCandidates(db, 'useDraft')[0]!.id;
-    expect(boundaryCalls(db, composable).map((r) => r.qname).sort()).toEqual(['publish_draft', 'reindex']);
+    expect(
+      boundaryCalls(db, composable)
+        .map((r) => r.qname)
+        .sort(),
+    ).toEqual(['publish_draft', 'reindex']);
   });
 
   test('a doc event answers to "DocType event", and a tuple key registers for each DocType', async () => {
@@ -147,13 +168,23 @@ describe('Frappe reach through dotted paths, hooks.py keys and the frontend', ()
     const component = lookupCandidates(db, 'PublishButton');
     expect(component.map((c) => c.qname)).toEqual(['frontend/src/components/PublishButton.vue']);
     const publish = lookupCandidates(db, 'acme.api.publish_draft')[0]!.id;
-    expect(callers(db, publish).items.map((c) => c.path).sort()).toEqual(['frontend/src/components/PublishButton.vue', 'frontend/src/useDraft.ts']);
+    expect(
+      callers(db, publish)
+        .items.map((c) => c.path)
+        .sort(),
+    ).toEqual(['frontend/src/components/PublishButton.vue', 'frontend/src/useDraft.ts']);
     // Lines point into the .vue file itself.
-    const site = db.db.prepare("SELECT s.line_start line FROM symbols s WHERE s.name = 'publish' AND s.qname NOT LIKE '%useDraft%' AND s.kind = 'function'").get() as { line: number };
+    const site = db.db
+      .prepare(
+        "SELECT s.line_start line FROM symbols s WHERE s.name = 'publish' AND s.qname NOT LIKE '%useDraft%' AND s.kind = 'function'",
+      )
+      .get() as { line: number };
     expect(site.line).toBe(7);
     // The component's callees include what its inner functions and closures call.
     const refs = buildCommands(buildRegistry()).find((tool) => tool.name === 'refs')!;
-    const callees = refs.run(db, { symbol: 'PublishButton', callees: true }) as { items: { qname: string }[] };
+    const callees = refs.run(db, { symbol: 'PublishButton', callees: true }) as {
+      items: { qname: string }[];
+    };
     expect(callees.items.map((c) => c.qname)).toContain('publish_draft');
   });
 });
@@ -237,7 +268,12 @@ export function watch() { frappe.realtime.on('trip_done', showDone); }
 function showDone() {}
 export function closeTrip(frm) { return frm.call({ method: CLOSE }); }
 `,
-  'fleet/ops/doctype/trip/trip.json': JSON.stringify({ doctype: 'DocType', name: 'Trip', module: 'Ops', fields: [] }),
+  'fleet/ops/doctype/trip/trip.json': JSON.stringify({
+    doctype: 'DocType',
+    name: 'Trip',
+    module: 'Ops',
+    fields: [],
+  }),
   'fleet/ops/doctype/trip/trip.py': `
 from fleet.base import Tracked
 
@@ -325,13 +361,19 @@ def store(name):
 };
 
 test('an app at the root of the repository keeps to its own paths', async () => {
-  const db = await build({ 'hooks.py': 'app_name = "acme"\nown_hook = "acme.api.run"\nother_hook = "elsewhere.api.get"\n', 'api.py': 'def run():\n    pass\n\ndef get():\n    pass\n' });
+  const db = await build({
+    'hooks.py': 'app_name = "acme"\nown_hook = "acme.api.run"\nother_hook = "elsewhere.api.get"\n',
+    'api.py': 'def run():\n    pass\n\ndef get():\n    pass\n',
+  });
   expect(resolveHook(db, 'own_hook')[0]!.handlers.map((h) => h.qname)).toEqual(['run']);
   expect(resolveHook(db, 'other_hook')).toEqual([]);
 });
 
 describe('Frappe wiring that is not written in place', () => {
-  const handlers = (db: GraphDb, name: string) => resolveHook(db, name).flatMap((h) => h.handlers.map((x) => x.qname)).sort();
+  const handlers = (db: GraphDb, name: string) =>
+    resolveHook(db, name)
+      .flatMap((h) => h.handlers.map((x) => x.qname))
+      .sort();
 
   test('hooks written as lists, as strings, or for another app to read', async () => {
     const db = await build(FLEET);
@@ -353,13 +395,27 @@ describe('Frappe wiring that is not written in place', () => {
 
   test('frontend calls reach Python through templates, constants, conditions and overrides', async () => {
     const db = await build(FLEET);
-    const calls = (db.db.prepare("SELECT s.name || ' > ' || d.name AS link FROM edges e JOIN symbols d ON d.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.lang <> 'python' AND e.type = 'frappe:calls_method' ORDER BY 1").all() as { link: string }[]).map((r) => r.link);
-    expect(calls).toEqual(['closeTrip > close_trip', 'useReplaced > get', 'useToggle > close_trip', 'useToggle > reopen_trip', 'useTrip > get']);
+    const calls = (
+      db.db
+        .prepare(
+          "SELECT s.name || ' > ' || d.name AS link FROM edges e JOIN symbols d ON d.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.lang <> 'python' AND e.type = 'frappe:calls_method' ORDER BY 1",
+        )
+        .all() as { link: string }[]
+    ).map((r) => r.link);
+    expect(calls).toEqual([
+      'closeTrip > close_trip',
+      'useReplaced > get',
+      'useToggle > close_trip',
+      'useToggle > reopen_trip',
+      'useTrip > get',
+    ]);
   });
 
   test('a realtime event joins its sender to its listeners', async () => {
     const db = await build(FLEET);
-    expect(db.db.prepare("SELECT name FROM entities WHERE kind = 'realtime_event'").all()).toEqual([{ name: 'trip_done' }]);
+    expect(db.db.prepare("SELECT name FROM entities WHERE kind = 'realtime_event'").all()).toEqual([
+      { name: 'trip_done' },
+    ]);
     const event = resolveHook(db, 'trip_done')[0]!;
     expect(event.firedBy.map((site) => site.qname)).toEqual(['finish']);
     expect(event.handlers.map((handler) => handler.qname).sort()).toEqual(['showDone', 'useDone']);
@@ -367,15 +423,35 @@ describe('Frappe wiring that is not written in place', () => {
 
   test('raw SQL writes the table it changes and reads the others', async () => {
     const db = await build(FLEET);
-    const tables = (from: string) => (db.db.prepare("SELECT substr(e.type, 8) || ' ' || en.name AS use FROM edges e JOIN entities en ON en.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.qname = ? ORDER BY 1").all(from) as { use: string }[]).map((r) => r.use);
+    const tables = (from: string) =>
+      (
+        db.db
+          .prepare(
+            "SELECT substr(e.type, 8) || ' ' || en.name AS use FROM edges e JOIN entities en ON en.id = e.dst JOIN symbols s ON s.id = e.src WHERE s.qname = ? ORDER BY 1",
+          )
+          .all(from) as { use: string }[]
+      ).map((r) => r.use);
     expect(tables('close_routes')).toEqual(['reads Route', 'reads Stop', 'writes Route', 'writes Trip Log']);
     expect(tables('reset_routes')).toEqual(['writes Route', 'writes Stop', 'writes Trip Log']);
   });
 
   test('jobs are found by constant, import, module, keyword and method', async () => {
     const db = await build(FLEET);
-    const jobs = (from: string) => (db.db.prepare("SELECT f.path || ' ' || d.qname AS job FROM edges e JOIN symbols d ON d.id = e.dst JOIN files f ON f.id = d.file_id JOIN symbols s ON s.id = e.src WHERE s.qname = ? AND e.type = 'frappe:calls_method' ORDER BY 1").all(from) as { job: string }[]).map((r) => r.job);
-    expect(jobs('schedule')).toEqual(['fleet/jobs.py close', 'fleet/ops/doctype/trip/trip.py Trip.recount', 'fleet/setup.py check_request', 'fleet/setup.py sync_fields', 'fleet/setup.py sync_roles']);
+    const jobs = (from: string) =>
+      (
+        db.db
+          .prepare(
+            "SELECT f.path || ' ' || d.qname AS job FROM edges e JOIN symbols d ON d.id = e.dst JOIN files f ON f.id = d.file_id JOIN symbols s ON s.id = e.src WHERE s.qname = ? AND e.type = 'frappe:calls_method' ORDER BY 1",
+          )
+          .all(from) as { job: string }[]
+      ).map((r) => r.job);
+    expect(jobs('schedule')).toEqual([
+      'fleet/jobs.py close',
+      'fleet/ops/doctype/trip/trip.py Trip.recount',
+      'fleet/setup.py check_request',
+      'fleet/setup.py sync_fields',
+      'fleet/setup.py sync_roles',
+    ]);
     expect(jobs('Runner.start')).toEqual(['fleet/jobs.py Runner.work']);
     // A parameter is not the local variable or the function that shares its name.
     expect(jobs('passed_on')).toEqual([]);
@@ -383,8 +459,14 @@ describe('Frappe wiring that is not written in place', () => {
 
   test('an override names the original and never points a method at itself', async () => {
     const db = await build(FLEET);
-    const target = db.db.prepare("SELECT f.path FROM entities en JOIN edges e ON e.src = en.id JOIN symbols s ON s.id = e.dst JOIN files f ON f.id = s.file_id WHERE en.kind = 'method_override' AND en.name = 'garage.api.get'").all() as { path: string }[];
+    const target = db.db
+      .prepare(
+        "SELECT f.path FROM entities en JOIN edges e ON e.src = en.id JOIN symbols s ON s.id = e.dst JOIN files f ON f.id = s.file_id WHERE en.kind = 'method_override' AND en.name = 'garage.api.get'",
+      )
+      .all() as { path: string }[];
     expect(target.map((r) => r.path)).toEqual(['fleet/api.py']);
-    expect(db.db.prepare("SELECT count(*) c FROM edges WHERE type = 'frappe:overrides'").get()).toEqual({ c: 0 });
+    expect(db.db.prepare("SELECT count(*) c FROM edges WHERE type = 'frappe:overrides'").get()).toEqual({
+      c: 0,
+    });
   });
 });

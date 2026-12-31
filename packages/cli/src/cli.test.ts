@@ -62,6 +62,8 @@ describe('run', () => {
 
   test('version is the root package version', () => {
     expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(VERSION).toBe(JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version);
+    expect(VERSION).toBe(
+      JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version,
+    );
   });
 });

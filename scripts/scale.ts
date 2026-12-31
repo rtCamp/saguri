@@ -50,14 +50,17 @@ const wantPhases = args.includes('--phases');
 function phpModule(i: number, total: number): string {
   const a = (i + 1) % total;
   const b = (i + 7) % total;
-  const body = Array.from({ length: 6 }, (_, k) => `
+  const body = Array.from(
+    { length: 6 },
+    (_, k) => `
     /** @return Model${a} */
     public function step${k}(Model${b} $dep, $count)
     {
         $near = $dep->value${k % 4}();
         $far = $this->helper->render${k}($near, $count);
         return sprintf('%s', strlen($far));
-    }`).join('\n');
+    }`,
+  ).join('\n');
 
   return `<?php
 namespace Generated\\Mod${i};
@@ -102,11 +105,14 @@ class Helper${i}
 /** The same shape in TypeScript, so the sweep exercises more than one pack. */
 function tsModule(i: number, total: number): string {
   const a = (i + 1) % total;
-  const methods = Array.from({ length: 6 }, (_, k) => `
+  const methods = Array.from(
+    { length: 6 },
+    (_, k) => `
   step${k}(dep: Widget${a}, count: number): number {
     const near = dep.value${k % 4}();
     return this.helper.render${k}(near, count);
-  }`).join('\n');
+  }`,
+  ).join('\n');
 
   return `import { Widget${a} } from '../mod${a}/widget.ts';
 
@@ -247,7 +253,8 @@ console.log('');
 console.log(HEADER);
 for (const fileCount of sizes) {
   process.stderr.write(`  ${num(fileCount)} files...`);
-  const child = spawn(process.execPath,
+  const child = spawn(
+    process.execPath,
     [fileURLToPath(import.meta.url), '--one', String(fileCount), ...(wantPhases ? ['--phases'] : [])],
     {
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -255,14 +262,16 @@ for (const fileCount of sizes) {
     },
   );
   let out = '';
-  child.stdout!.on('data', (data) => { out += data; });
+  child.stdout!.on('data', (data) => {
+    out += data;
+  });
   const [code] = await once(child, 'exit');
   process.stderr.write(`\r\x1b[K`);
   if (code !== 0) {
     throw new Error(`${num(fileCount)} files: child exited ${code}`);
   }
   const run = JSON.parse(out.trim()) as Run;
-  if(!run.peak || run.peak <= 0) throw new Error('child peak RSS measurement unavailable');
+  if (!run.peak || run.peak <= 0) throw new Error('child peak RSS measurement unavailable');
   runs.push(run);
   // Printed as each size lands: a sweep large enough to be worth running is
   // long enough that a table withheld until the end is a table nobody watches.
@@ -283,4 +292,11 @@ if (first && last && runs.length > 1 && first.lines > 0) {
 }
 console.log('');
 
-if(args.includes('--json'))console.log(JSON.stringify({runs,code_ratio:first&&last?last.lines/first.lines:null,rss_ratio:first?.peak&&last?.peak?last.peak/first.peak:null}));
+if (args.includes('--json'))
+  console.log(
+    JSON.stringify({
+      runs,
+      code_ratio: first && last ? last.lines / first.lines : null,
+      rss_ratio: first?.peak && last?.peak ? last.peak / first.peak : null,
+    }),
+  );

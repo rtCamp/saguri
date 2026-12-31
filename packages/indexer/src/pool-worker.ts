@@ -25,7 +25,12 @@ const languages = registry
   .packs()
   .flatMap((pack) => pack.languages ?? [])
   .filter((language) => !workerData?.languageIds || workerData.languageIds.includes(language.id))
-  .map((language) => ({ id: language.id, grammarPath: language.grammarPath, extract: language.extract, ...(language.nativeGrammar?{nativeGrammar:language.nativeGrammar}:{}) }));
+  .map((language) => ({
+    id: language.id,
+    grammarPath: language.grammarPath,
+    extract: language.extract,
+    ...(language.nativeGrammar ? { nativeGrammar: language.nativeGrammar } : {}),
+  }));
 
 const parserPromise = FileParser.create(languages);
 
@@ -34,19 +39,25 @@ parserPromise.then(
   (error: Error) => parentPort!.postMessage({ type: 'ready', error: error.message }),
 );
 
-
 parentPort!.on('message', async (data: unknown) => {
   const message = data as { type: string; path: string; source: string; languageId: string };
   if (message.type === 'close') {
-    try { (await parserPromise).close(); }
-    finally { parentPort!.close(); }
+    try {
+      (await parserPromise).close();
+    } finally {
+      parentPort!.close();
+    }
     return;
   }
   if (message.type !== 'parse') return;
 
   try {
     const parser = await parserPromise;
-    const outcome = parser.parse({ path: message.path, source: message.source, languageId: message.languageId });
+    const outcome = parser.parse({
+      path: message.path,
+      source: message.source,
+      languageId: message.languageId,
+    });
     parentPort!.postMessage({ type: 'result', outcome });
   } catch (error) {
     parentPort!.postMessage({ type: 'result', error: (error as Error).message });

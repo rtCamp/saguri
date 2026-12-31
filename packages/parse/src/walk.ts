@@ -110,7 +110,12 @@ export function cleanDocComment(raw: string): string | undefined {
     .replace(/^\/\*\*?/, '')
     .replace(/\*\/$/, '')
     .split('\n')
-    .map((line) => line.replace(/^\s*\*\s?/, '').replace(/^\s*(\/\/|#)\s?/, '').trimEnd())
+    .map((line) =>
+      line
+        .replace(/^\s*\*\s?/, '')
+        .replace(/^\s*(\/\/|#)\s?/, '')
+        .trimEnd(),
+    )
     .join('\n')
     .trim();
   return cleaned.length > 0 ? cleaned : undefined;

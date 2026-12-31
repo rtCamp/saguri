@@ -147,8 +147,12 @@ export function handle(request: Request, api: ReturnType<typeof buildApi>): Resp
   if (path === '/api/blind-spots') {
     const raw = url.searchParams.get('category');
     const category =
-      raw === 'builtin' || raw === 'global' || raw === 'platform' || raw === 'dependency' ||
-      raw === 'undeclared' || raw === 'unknown'
+      raw === 'builtin' ||
+      raw === 'global' ||
+      raw === 'platform' ||
+      raw === 'dependency' ||
+      raw === 'undeclared' ||
+      raw === 'unknown'
         ? raw
         : undefined;
     return json(api.blindSpots(num('limit', 40), category));
@@ -181,5 +185,11 @@ export function serveViz(options: VizOptions): VizHandle {
     }
   });
   server.listen(options.port, host);
-  return { url: `http://${host}:${options.port}`, stop: () => { server.closeAllConnections(); server.close(); } };
+  return {
+    url: `http://${host}:${options.port}`,
+    stop: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
 }

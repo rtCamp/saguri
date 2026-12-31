@@ -33,22 +33,32 @@ describe('schema', () => {
   });
 
   test('migration 12 preserves v11 flows and diagnostic records cascade on deletion', () => {
-    const root=mkdtempSync(join(tmpdir(),'saguri-schema-'));
-    const path=join(root,'graph.sqlite');
-    const legacy=new Database(path);
-    try{
-      for(const migration of MIGRATIONS.filter((migration)=>migration.version<=11))legacy.exec(migration.sql);
+    const root = mkdtempSync(join(tmpdir(), 'saguri-schema-'));
+    const path = join(root, 'graph.sqlite');
+    const legacy = new Database(path);
+    try {
+      for (const migration of MIGRATIONS.filter((migration) => migration.version <= 11))
+        legacy.exec(migration.sql);
       legacy.exec('PRAGMA user_version = 11');
       legacy.run("INSERT INTO flows VALUES('flow','entry','listener','fingerprint')");
-    }finally{legacy.close();}
-    const db=GraphDb.open({root,path});
-    try{
-      assert.equal(db.userVersion(),SCHEMA_VERSION);
-      assert.equal((db.db.prepare("SELECT fingerprint FROM flows WHERE id='flow'").get() as {fingerprint:string}).fingerprint,'fingerprint');
+    } finally {
+      legacy.close();
+    }
+    const db = GraphDb.open({ root, path });
+    try {
+      assert.equal(db.userVersion(), SCHEMA_VERSION);
+      assert.equal(
+        (db.db.prepare("SELECT fingerprint FROM flows WHERE id='flow'").get() as { fingerprint: string })
+          .fingerprint,
+        'fingerprint',
+      );
       db.db.run("INSERT INTO flow_diagnostics VALUES('flow','{}')");
       db.db.run("DELETE FROM flows WHERE id='flow'");
-      assert.equal((db.db.prepare('SELECT count(*) n FROM flow_diagnostics').get() as {n:number}).n,0);
-    }finally{db.close();rmSync(root,{recursive:true,force:true});}
+      assert.equal((db.db.prepare('SELECT count(*) n FROM flow_diagnostics').get() as { n: number }).n, 0);
+    } finally {
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('every declared table exists', () => {
@@ -59,35 +69,59 @@ describe('schema', () => {
         .all()
         .map((r) => r.name),
     );
-    for (const t of ['meta', 'files', 'scopes', 'symbols', 'bindings', 'refs', 'edges', 'entities', 'deps', 'symbol_fts']) {
+    for (const t of [
+      'meta',
+      'files',
+      'scopes',
+      'symbols',
+      'bindings',
+      'refs',
+      'edges',
+      'entities',
+      'deps',
+      'symbol_fts',
+    ]) {
       expect(tables.has(t)).toBe(true);
     }
     db.close();
   });
 
   test('migration 13 preserves old clusters, marks them stale, and cascades quality', () => {
-    const root=mkdtempSync(join(tmpdir(),'saguri-quality-schema-')), path=join(root,'graph.sqlite');
-    const legacy=new Database(path);
+    const root = mkdtempSync(join(tmpdir(), 'saguri-quality-schema-')),
+      path = join(root, 'graph.sqlite');
+    const legacy = new Database(path);
     try {
-      for(const migration of MIGRATIONS.filter(migration=>migration.version<=12)) legacy.exec(migration.sql);
+      for (const migration of MIGRATIONS.filter((migration) => migration.version <= 12))
+        legacy.exec(migration.sql);
       legacy.exec('PRAGMA user_version = 12');
       legacy.run("INSERT INTO clusters VALUES('family','family','[]','old')");
       legacy.run("INSERT INTO meta VALUES('clusters_stale','false')");
-    } finally {legacy.close();}
-    const db=GraphDb.open({root,path});
+    } finally {
+      legacy.close();
+    }
+    const db = GraphDb.open({ root, path });
     try {
-      assert.equal(db.getMeta('clusters_stale'),'true');
-      assert.equal((db.db.prepare("SELECT fingerprint FROM clusters WHERE id='family'").get() as {fingerprint:string}).fingerprint,'old');
+      assert.equal(db.getMeta('clusters_stale'), 'true');
+      assert.equal(
+        (db.db.prepare("SELECT fingerprint FROM clusters WHERE id='family'").get() as { fingerprint: string })
+          .fingerprint,
+        'old',
+      );
       db.db.run("INSERT INTO cluster_quality VALUES('family','{}')");
       db.db.run("DELETE FROM clusters WHERE id='family'");
-      assert.equal((db.db.prepare('SELECT count(*) n FROM cluster_quality').get() as {n:number}).n,0);
-    } finally {db.close();rmSync(root,{recursive:true,force:true});}
+      assert.equal((db.db.prepare('SELECT count(*) n FROM cluster_quality').get() as { n: number }).n, 0);
+    } finally {
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('traversal indexes are composite on (endpoint, type)', () => {
     const db = open();
     const sql = db.db
-      .query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type='index' AND name LIKE 'idx_edges%'")
+      .query<{ sql: string }, []>(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name LIKE 'idx_edges%'",
+      )
       .all()
       .map((r) => r.sql)
       .join('\n');
@@ -98,7 +132,9 @@ describe('schema', () => {
 
   test('deleting a file cascades to its symbols', () => {
     const db = open();
-    db.db.run("INSERT INTO files (id, path, lang, content_hash, size, indexed_at) VALUES (1, 'a.php', 'php', 'h', 10, 0)");
+    db.db.run(
+      "INSERT INTO files (id, path, lang, content_hash, size, indexed_at) VALUES (1, 'a.php', 'php', 'h', 10, 0)",
+    );
     db.db.run(
       "INSERT INTO symbols (id, file_id, kind, name, qname, lang, line_start, line_end, col_start, col_end, off_start, off_end) VALUES ('s1', 1, 'function', 'f', 'f', 'php', 1, 2, 0, 1, 0, 5)",
     );
@@ -145,8 +181,9 @@ describe('ids', () => {
   test('the same declaration in two files is two symbols', () => {
     // WordPress defines maybe_create_table in two files. Collapsing them makes
     // the owning file depend on index order, and edges flip on re-index.
-    expect(symbolId('php', 'x.php', 'maybe_create_table'))
-      .not.toBe(symbolId('php', 'y.php', 'maybe_create_table'));
+    expect(symbolId('php', 'x.php', 'maybe_create_table')).not.toBe(
+      symbolId('php', 'y.php', 'maybe_create_table'),
+    );
   });
 
   test('entity ids are namespaced by framework, so same-named events cannot collide', () => {
@@ -167,11 +204,16 @@ test('scanSecrets accepts a file embedded as one very long string next to a shor
   const long = alphabet.repeat(1000);
   const short = [...alphabet].reverse().join('');
   expect(scanSecretsForTest(`a = "${long}";`).source).toMatch(/^a = "secret:sha256:\w{16}";$/);
-  expect(scanSecretsForTest(`a = "${long}"; b = "${short}";`).source).toMatch(/^a = "secret:sha256:\w{16}"; b = "secret:sha256:\w{16}";$/);
+  expect(scanSecretsForTest(`a = "${long}"; b = "${short}";`).source).toMatch(
+    /^a = "secret:sha256:\w{16}"; b = "secret:sha256:\w{16}";$/,
+  );
 });
 
 test('scanSecrets replaces many distinct values in one pass, longest first', () => {
-  const hashes = Array.from({ length: 300 }, (_, i) => `sha512-${createHashForTest('sha512').update(String(i)).digest('base64')}`);
+  const hashes = Array.from(
+    { length: 300 },
+    (_, i) => `sha512-${createHashForTest('sha512').update(String(i)).digest('base64')}`,
+  );
   const source = hashes.map((hash) => `"integrity": "${hash}"`).join(',\n');
   const { source: scanned, fingerprints } = scanSecretsForTest(source);
   expect(fingerprints.length).toBe(300);
@@ -185,7 +227,9 @@ test('scanSecrets keeps long class and hook names, and still hides random tokens
   const hidden = [
     'live_9aF3kQ7ZxT1mB8vR2nY6wE4cU0pLsDgH',
     'app/fields/token=prod_Zx81kQ_5f4f109648250',
-    ...Array.from({ length: 2000 }, (_, i) => createHashForTest('sha512').update(String(i)).digest('base64url')),
+    ...Array.from({ length: 2000 }, (_, i) =>
+      createHashForTest('sha512').update(String(i)).digest('base64url'),
+    ),
   ];
   expect(hidden.filter((value) => scanSecretsForTest(`'${value}'`).fingerprints.length === 0)).toEqual([]);
 });

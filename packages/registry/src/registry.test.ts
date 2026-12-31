@@ -20,7 +20,9 @@ describe('Registry', () => {
   test('a pack can add an edge kind, and it carries a colour and weight', () => {
     const r = new Registry([
       pack({
-        edgeKinds: [{ id: 'demo:fires', label: 'fires', weight: 5, control: true, color: '#fff', description: '' }],
+        edgeKinds: [
+          { id: 'demo:fires', label: 'fires', weight: 5, control: true, color: '#fff', description: '' },
+        ],
       }),
     ]);
     // The failure mode this guards against: a new edge type getting no colour,
@@ -31,16 +33,27 @@ describe('Registry', () => {
   });
 
   test('redefining an existing edge kind fails loudly', () => {
-    expect(() =>
-      new Registry([
-        pack({ edgeKinds: [{ id: 'calls', label: 'x', weight: 1, control: true, color: '#000', description: '' }] }),
-      ]),
+    expect(
+      () =>
+        new Registry([
+          pack({
+            edgeKinds: [
+              { id: 'calls', label: 'x', weight: 1, control: true, color: '#000', description: '' },
+            ],
+          }),
+        ]),
     ).toThrow(/redefines edge kind/);
   });
 
   test('two packs claiming the same extension fails rather than silently overriding', () => {
-    const a = pack({ id: 'a', languages: [{ id: 'php', extensions: ['.php'], grammarPath: '/g/php.wasm', extract: noop }] });
-    const b = pack({ id: 'b', languages: [{ id: 'php2', extensions: ['.php'], grammarPath: '/g/other.wasm', extract: noop }] });
+    const a = pack({
+      id: 'a',
+      languages: [{ id: 'php', extensions: ['.php'], grammarPath: '/g/php.wasm', extract: noop }],
+    });
+    const b = pack({
+      id: 'b',
+      languages: [{ id: 'php2', extensions: ['.php'], grammarPath: '/g/other.wasm', extract: noop }],
+    });
     expect(() => new Registry([a, b])).toThrow(/already claimed/);
   });
 
@@ -49,7 +62,9 @@ describe('Registry', () => {
   });
 
   test('resolves a language by file extension, case-insensitively', () => {
-    const r = new Registry([pack({ languages: [{ id: 'php', extensions: ['.php'], grammarPath: '/g/php.wasm', extract: noop }] })]);
+    const r = new Registry([
+      pack({ languages: [{ id: 'php', extensions: ['.php'], grammarPath: '/g/php.wasm', extract: noop }] }),
+    ]);
     expect(r.languageForPath('src/Plugin.PHP')?.id).toBe('php');
     expect(r.languageForPath('README.md')).toBeNull();
     expect(r.languageForPath('Makefile')).toBeNull();

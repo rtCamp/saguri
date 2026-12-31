@@ -99,15 +99,25 @@ export function scoreResolution(db: GraphDb, labels: readonly Label[], options: 
     const got = found.confidence >= minConfidence ? found.got : null;
     const outcome: Outcome =
       label.expect === null
-        ? got === null ? 'abstained' : 'overreached'
-        : got === null ? 'missed'
-        : got === label.expect ? 'correct' : 'wrong';
+        ? got === null
+          ? 'abstained'
+          : 'overreached'
+        : got === null
+          ? 'missed'
+          : got === label.expect
+            ? 'correct'
+            : 'wrong';
 
     return { ...base, outcome, got, confidence: found.confidence };
   });
 
   const counts: Record<Outcome, number> = {
-    correct: 0, wrong: 0, missed: 0, abstained: 0, overreached: 0, absent: 0,
+    correct: 0,
+    wrong: 0,
+    missed: 0,
+    abstained: 0,
+    overreached: 0,
+    absent: 0,
   };
   for (const site of sites) counts[site.outcome]++;
 
@@ -124,8 +134,17 @@ export function scoreResolution(db: GraphDb, labels: readonly Label[], options: 
 /** A one-line-per-failure summary, for a test that needs to say what broke. */
 export function explainFailures(score: Score): string {
   return score.sites
-    .filter((s) => s.outcome === 'wrong' || s.outcome === 'overreached' || s.outcome === 'absent' || s.outcome === 'missed')
-    .map((s) => `  ${s.outcome}: ${s.at}\n    expected ${s.expect ?? 'no target'}, got ${s.got ?? 'no target'}` +
-      (s.why ? `\n    (${s.why})` : ''))
+    .filter(
+      (s) =>
+        s.outcome === 'wrong' ||
+        s.outcome === 'overreached' ||
+        s.outcome === 'absent' ||
+        s.outcome === 'missed',
+    )
+    .map(
+      (s) =>
+        `  ${s.outcome}: ${s.at}\n    expected ${s.expect ?? 'no target'}, got ${s.got ?? 'no target'}` +
+        (s.why ? `\n    (${s.why})` : ''),
+    )
     .join('\n');
 }

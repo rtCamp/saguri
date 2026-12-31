@@ -18,37 +18,63 @@ export function publishCanonical(db: GraphDb): void {
       CREATE UNIQUE INDEX scope_old ON scope_map(old);
       CREATE UNIQUE INDEX file_old ON file_map(old);
     `);
-    const tables = target.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'symbol_fts%' ORDER BY name").all() as {name:string}[];
+    const tables = target.db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'symbol_fts%' ORDER BY name",
+      )
+      .all() as { name: string }[];
     target.transaction(() => {
-      for (const {name} of tables) {
+      for (const { name } of tables) {
         // An unused legacy table, kept so older indexes still open; never part of graph bytes.
         if (name === 'export_fingerprints') continue;
-        const columns = target.db.prepare(`PRAGMA table_info("${name}")`).all() as {name:string;pk:number}[];
-        const expression = (column:string):string => {
+        const columns = target.db.prepare(`PRAGMA table_info("${name}")`).all() as {
+          name: string;
+          pk: number;
+        }[];
+        const expression = (column: string): string => {
           if (name === 'files' && column === 'id') return '(SELECT canonical FROM file_map WHERE old=t.id)';
           if (name === 'scopes' && column === 'id') return '(SELECT canonical FROM scope_map WHERE old=t.id)';
-          if (name === 'refs' && column === 'id') return "row_number() OVER (ORDER BY (SELECT canonical FROM file_map WHERE old=t.file_id),t.off,t.role,t.name,COALESCE(t.receiver,''),t.id)";
-          if (column === 'file_id' || name === 'deps' && column === 'depends_on') return `(SELECT canonical FROM file_map WHERE old=t."${column}")`;
-          if (column === 'scope_id' || name === 'scopes' && column === 'parent_id') return `(SELECT canonical FROM scope_map WHERE old=t."${column}")`;
+          if (name === 'refs' && column === 'id')
+            return "row_number() OVER (ORDER BY (SELECT canonical FROM file_map WHERE old=t.file_id),t.off,t.role,t.name,COALESCE(t.receiver,''),t.id)";
+          if (column === 'file_id' || (name === 'deps' && column === 'depends_on'))
+            return `(SELECT canonical FROM file_map WHERE old=t."${column}")`;
+          if (column === 'scope_id' || (name === 'scopes' && column === 'parent_id'))
+            return `(SELECT canonical FROM scope_map WHERE old=t."${column}")`;
           if (name === 'files' && column === 'mtime') return 'NULL';
           if (name === 'files' && column === 'indexed_at') return '0';
-          if (name === 'meta' && column === 'value') return "CASE WHEN key IN ('indexed_at','resolved_at') THEN '0' ELSE value END";
+          if (name === 'meta' && column === 'value')
+            return "CASE WHEN key IN ('indexed_at','resolved_at') THEN '0' ELSE value END";
           return `t."${column}"`;
         };
-        const keys = columns.filter((column)=>column.pk).sort((a,b)=>a.pk-b.pk);
-        target.db.exec(`INSERT INTO "${name}" SELECT ${columns.map((column)=>expression(column.name)).join(',')} FROM original."${name}" t ${name==='meta'?"WHERE key<>'root'":''} ORDER BY ${keys.map((column)=>columns.indexOf(column)+1).join(',')}`);
+        const keys = columns.filter((column) => column.pk).sort((a, b) => a.pk - b.pk);
+        target.db.exec(
+          `INSERT INTO "${name}" SELECT ${columns.map((column) => expression(column.name)).join(',')} FROM original."${name}" t ${name === 'meta' ? "WHERE key<>'root'" : ''} ORDER BY ${keys.map((column) => columns.indexOf(column) + 1).join(',')}`,
+        );
       }
-      target.db.exec('INSERT INTO symbol_fts(symbol_id,name,qname,path,doc,source) SELECT symbol_id,name,qname,path,doc,source FROM original.symbol_fts ORDER BY symbol_id');
+      target.db.exec(
+        'INSERT INTO symbol_fts(symbol_id,name,qname,path,doc,source) SELECT symbol_id,name,qname,path,doc,source FROM original.symbol_fts ORDER BY symbol_id',
+      );
     });
     const violations = target.db.prepare('PRAGMA foreign_key_check').all();
     if (violations.length) throw new Error(`Canonical graph has ${violations.length} foreign-key violations`);
     target.db.run('VACUUM INTO ?', [output]);
-  } catch(error) { rmSync(directory,{recursive:true,force:true});throw error; } finally { target.close(); }
-  const published=new Database(output);
-  try { published.exec('PRAGMA journal_mode=WAL'); } finally { published.close(); }
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  } finally {
+    target.close();
+  }
+  const published = new Database(output);
+  try {
+    published.exec('PRAGMA journal_mode=WAL');
+  } finally {
+    published.close();
+  }
   db.close();
   try {
     renameSync(output, db.info.path);
-    for (const suffix of ['-wal','-shm']) rmSync(db.info.path+suffix,{force:true});
-  } finally { rmSync(directory,{recursive:true,force:true}); }
+    for (const suffix of ['-wal', '-shm']) rmSync(db.info.path + suffix, { force: true });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
