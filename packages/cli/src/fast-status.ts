@@ -1,4 +1,4 @@
-import { readFileSync, existsSync, appendFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, appendFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { commitsSince } from '../../indexer/src/git.ts';
 
@@ -11,8 +11,7 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
   result.root=root;if(result.snapshot_identity)result.snapshot_identity.repo_root=root;
   Object.assign(result,commitsSince(root,result.indexed_head??null));
   result.stale ||= result.commits_since_index !== 0 || result.history_diverged;
-  const usagePath=join(root,'.saguri','usage.json');
-  const usage=existsSync(usagePath)?JSON.parse(readFileSync(usagePath,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};
+  const usage=readUsage(join(root,'.saguri','usage.json'));
   result.usage={...usage,tool_use_rate:usage.structural_prompts?usage.tasks_with_tool/usage.structural_prompts:null};
   if(argv.includes('--verify')){
     const { discoverIndexInputs }=await import('../../indexer/src/selection.ts');
@@ -40,8 +39,23 @@ export async function fastStatus(argv:readonly string[]):Promise<number> {
   }
   process.stdout.write(JSON.stringify(result,null,argv.includes('--json')?undefined:2)+'\n');return 0;
 }
+/** The usage counts, starting again from zero when the file is missing or was cut short. */
+function readUsage(path:string) {
+  try{return JSON.parse(readFileSync(path,'utf8'));}catch{return {structural_prompts:0,tasks_with_tool:0,tool_calls:0};}
+}
+/** Counts a command. The counts are only statistics, so failing to write them never fails the command. */
 export function logCommand(root:string,command:string):void {
-  const directory=join(root,'.saguri');if(existsSync(directory)){const path=join(directory,'usage.json');const usage=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{structural_prompts:0,tasks_with_tool:0,tool_calls:0};usage.tool_calls++;if(usage.current_prompt_used===false){usage.tasks_with_tool++;usage.current_prompt_used=true;}writeFileSync(path,JSON.stringify(usage));appendFileSync(join(directory,'usage.ndjson'),JSON.stringify({kind:'command',command,at:Date.now()})+'\n');}
+  const directory=join(root,'.saguri');
+  if(!existsSync(directory))return;
+  const path=join(directory,'usage.json'),usage=readUsage(path);
+  usage.tool_calls++;
+  if(usage.current_prompt_used===false){usage.tasks_with_tool++;usage.current_prompt_used=true;}
+  try{
+    // Renaming swaps the whole file at once, so another command never reads half of it.
+    writeFileSync(`${path}.${process.pid}`,JSON.stringify(usage));
+    renameSync(`${path}.${process.pid}`,path);
+    appendFileSync(join(directory,'usage.ndjson'),JSON.stringify({kind:'command',command,at:Date.now()})+'\n');
+  }catch{}
 }
 /** A one-line stderr warning when the index lags git HEAD, or null when it is current or there is no snapshot. */
 export function staleNotice(root:string):string|null {
