@@ -162,6 +162,14 @@ describe('ids', () => {
 
 import { scanSecrets as scanSecretsForTest } from './secrets.ts';
 import { createHash as createHashForTest } from 'node:crypto';
+test('scanSecrets accepts a file embedded as one very long string next to a short value', () => {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const long = alphabet.repeat(1000);
+  const short = [...alphabet].reverse().join('');
+  expect(scanSecretsForTest(`a = "${long}";`).source).toMatch(/^a = "secret:sha256:\w{16}";$/);
+  expect(scanSecretsForTest(`a = "${long}"; b = "${short}";`).source).toMatch(/^a = "secret:sha256:\w{16}"; b = "secret:sha256:\w{16}";$/);
+});
+
 test('scanSecrets replaces many distinct values in one pass, longest first', () => {
   const hashes = Array.from({ length: 300 }, (_, i) => `sha512-${createHashForTest('sha512').update(String(i)).digest('base64')}`);
   const source = hashes.map((hash) => `"integrity": "${hash}"`).join(',\n');

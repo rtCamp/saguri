@@ -22,6 +22,13 @@ export function scanSecrets(source: string): { source: string; fingerprints: str
   }
   // One pass, longest value first: a lockfile carries thousands of integrity
   // hashes, and a split/join per value rescans the whole text each time.
-  const pattern = new RegExp([...replacement.keys()].sort((a, b) => b.length - a.length || (a < b ? -1 : 1)).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
-  return { source: source.replace(pattern, (value) => replacement.get(value)!), fingerprints };
+  const ordered = [...replacement.keys()].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+  const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // V8 rejects a pattern that joins a value over 32,767 characters, such as an
+  // embedded file, with any other, so each of those gets a pattern of its own.
+  const patterns = [
+    ...ordered.filter((value) => value.length > 30_000).map(escape),
+    ordered.filter((value) => value.length <= 30_000).map(escape).join('|'),
+  ].filter(Boolean);
+  return { source: patterns.reduce((text, pattern) => text.replace(new RegExp(pattern, 'g'), (value) => replacement.get(value)!), source), fingerprints };
 }

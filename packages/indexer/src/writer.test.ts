@@ -37,3 +37,20 @@ test('reference batches preserve order and a later batch failure rolls back the 
   assert.equal((db.db.prepare('SELECT content_hash FROM files').get() as {content_hash:string}).content_hash,'good');
  }finally{db.close();}
 });
+
+test('a run that links everything again does not collect what changed',()=>{
+  const db=GraphDb.open({path:':memory:'});
+  const file=(name:string):ExtractResult=>({scopes:[{localId:1,parentLocalId:null,kind:'file',name:'a.js',lineStart:1,lineEnd:1,offStart:0,offEnd:1}],symbols:[{scopeLocalId:1,kind:'function',name,qname:name,lineStart:1,lineEnd:1,colStart:0,colEnd:1,offStart:0,offEnd:1}],bindings:[],refs:[],imports:[]});
+  const write=(writer:Writer,path:string,name:string)=>writer.write({path,lang:'javascript',contentHash:name,size:1,mtime:null,result:file(name)});
+  try{
+    const first=new Writer(db);
+    const target=write(first,'a.js','before');
+    const user=write(first,'b.js','user');
+    db.db.run('INSERT INTO deps(file_id,depends_on) VALUES(?,?)',[user,target]);
+    const scoped=new Writer(db);write(scoped,'a.js','after');
+    assert.deepEqual(scoped.impact.changes.dependents,['b.js']);
+    const everything=new Writer(db);everything.impact.changes.global=true;
+    write(everything,'a.js','last');everything.removeFile('a.js');
+    assert.deepEqual(everything.impact.changes,{names:[],dependents:[],global:true});
+  }finally{db.close();}
+});

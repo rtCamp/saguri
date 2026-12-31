@@ -1212,19 +1212,19 @@ function resolveTypeNames(raw: Raw): void {
 /**
  * The class hierarchy, from resolved extends/implements references.
  *
- * `weakest` is the lowest confidence of any link on the path, kept for the
- * passes that must not build on a parent the ambiguous rung only guessed at.
+ * Only parents this pass can have settled: a relink also sees the guesses an
+ * earlier run left in files it does not revisit.
  */
 function buildAncestors(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _parent`);
   raw.exec(`
     CREATE TEMP TABLE _parent AS
-    SELECT owner.id AS child, p.id AS ancestor, MAX(r.confidence) AS confidence
+    SELECT owner.id AS child, p.id AS ancestor
       FROM refs r
       JOIN scopes sc  ON sc.id = r.scope_id
       JOIN _sym owner ON owner.id = sc.symbol_id
       JOIN _sym p     ON p.id = r.resolved_symbol
-     WHERE r.role IN ('extends','implements') AND r.resolved_symbol IS NOT NULL
+     WHERE r.role IN ('extends','implements') AND r.confidence >= 0.5
      GROUP BY owner.id, p.id
   `);
   raw.exec(`CREATE INDEX _parent_child ON _parent(child)`);
@@ -1232,14 +1232,14 @@ function buildAncestors(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _ancestors`);
   raw.exec(`
     CREATE TEMP TABLE _ancestors AS
-    WITH RECURSIVE up(child, ancestor, depth, weakest) AS (
-      SELECT child, ancestor, 1, confidence FROM _parent
+    WITH RECURSIVE up(child, ancestor, depth) AS (
+      SELECT child, ancestor, 1 FROM _parent
       UNION
-      SELECT u.child, p.ancestor, u.depth + 1, MIN(u.weakest, p.confidence)
+      SELECT u.child, p.ancestor, u.depth + 1
         FROM up u JOIN _parent p ON p.child = u.ancestor
        WHERE u.depth < ${MAX_CHAIN_DEPTH}
     )
-    SELECT child, ancestor, MIN(depth) AS depth, MAX(weakest) AS weakest FROM up GROUP BY child, ancestor
+    SELECT child, ancestor, MIN(depth) AS depth FROM up GROUP BY child, ancestor
   `);
   raw.exec(`CREATE INDEX _anc_child ON _ancestors(child, depth)`);
 }
@@ -1272,7 +1272,7 @@ function inferTypes(raw: Raw, progress: (phase: string) => void, first: boolean)
     // blamed `type names` for 290s of a 337s resolve, and `type names` had
     // nothing to do at all.
     progress('return type table');
-    buildReturnTypes(raw);
+    buildReturnTypes(raw, first ? 0.5 : 0.45);
 
     progress('container element receivers');
     resolveElementReceivers(raw, !first);
@@ -1471,8 +1471,12 @@ function resolveChainedReceivers(raw: Raw): void {
  * for code older than those, which is most of WordPress -- an `@return` docblock
  * the pack emits as an ordinary reference. One type per function, agreed by
  * everything the function says about itself.
+ *
+ * A relink also sees the answers earlier runs left in files it does not
+ * revisit. `weakest` leaves out those a fresh index would not have yet, above
+ * all the ambiguous rung's guesses, so both reach the same graph.
  */
-function buildReturnTypes(raw: Raw): void {
+function buildReturnTypes(raw: Raw, weakest: number): void {
   raw.exec(`DROP TABLE IF EXISTS _rettype`);
   raw.exec(`
     CREATE TEMP TABLE _rettype AS
@@ -1480,7 +1484,7 @@ function buildReturnTypes(raw: Raw): void {
       FROM refs r
       JOIN _scope_owner o ON o.scope_id = r.scope_id
       JOIN _sym t        ON t.id = r.resolved_symbol AND t.klass = 'type'
-     WHERE r.role = 'return-type'
+     WHERE r.role = 'return-type' AND r.confidence >= ${weakest}
      GROUP BY o.symbol_id
     HAVING count(DISTINCT r.resolved_symbol) = 1
   `);
@@ -2471,7 +2475,6 @@ function buildInitializerEdges(raw: Raw): void {
          UNION ALL
         SELECT a.child, a.ancestor, a.depth
           FROM _ancestors a JOIN _built b ON b.type_id = a.child
-         WHERE a.weakest >= 0.5
       ) c
       JOIN symbols k ON k.id = c.ancestor AND k.kind != 'interface'
       JOIN scopes sc ON sc.symbol_id = c.ancestor
@@ -2533,8 +2536,8 @@ function buildInitializerEdges(raw: Raw): void {
  * edge of its own, marked `dispatch: override` and kept below every rung that
  * names its target.
  *
- * Only down links the resolver is sure of (0.5 and up, every step of the way):
- * a parent the ambiguous rung picked among same-named classes would put a
+ * Only down links the resolver is sure of, which is all `_ancestors` holds: a
+ * parent the ambiguous rung picked among same-named classes would put a
  * confident edge on a guess.
  *
  * Only a receiver the pack bound as `this` -- a name for the runtime class:
@@ -2565,7 +2568,7 @@ function buildOverrideEdges(raw: Raw): void {
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN files f         ON f.id = r.file_id
       JOIN _recv v         ON v.ref_id = r.id AND v.own_kind = 'this'
-      JOIN _ancestors a    ON a.ancestor = v.target_symbol AND a.weakest >= 0.5
+      JOIN _ancestors a    ON a.ancestor = v.target_symbol
       JOIN scopes msc      ON msc.symbol_id = a.child
       JOIN _sym m          ON m.scope_id = msc.id AND m.name = r.name AND m.klass IN ('method', 'function')
       JOIN _scope_owner o  ON o.scope_id = r.scope_id
@@ -2619,7 +2622,7 @@ function buildLateBoundListEdges(raw: Raw): void {
       JOIN _scope_owner o  ON o.scope_id = r.scope_id
       JOIN symbols base    ON base.file_id = r.file_id AND base.kind = 'class'
                           AND base.qname = json_extract(r.meta, '$.listClass')
-      JOIN _ancestors a    ON a.ancestor = base.id AND a.weakest >= 0.5
+      JOIN _ancestors a    ON a.ancestor = base.id
       JOIN scopes lsc      ON lsc.symbol_id = a.child
       JOIN refs l          ON l.scope_id = lsc.id AND l.role = 'new'
                           AND json_extract(l.meta, '$.listedIn') = json_extract(r.meta, '$.staticList')

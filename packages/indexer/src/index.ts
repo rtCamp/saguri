@@ -177,8 +177,9 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   const cache = new ParseCache(root);
   const stamped = db.getMeta('extractor_signature');
   // A fresh index has nothing to invalidate, and saying "reparsed everything" on
-  // a first run is noise rather than news.
-  const extractorsChanged = stamped !== null && stamped !== signature;
+  // a first run is noise rather than news. Files without a signature were left by
+  // a run that stopped before finishing, possibly by another version.
+  const extractorsChanged = stored.length > 0 && stamped !== signature;
   const ownershipChanged = db.getMeta('provenance_signature') !== provenanceSignature;
   const full = options.full === true || extractorsChanged;
 
@@ -217,6 +218,8 @@ export async function index(options: IndexOptions): Promise<IndexReport> {
   };
 
   const writer = new Writer(db);
+  // Everything is linked again, and listing every file's dependents can run out of memory.
+  writer.impact.changes.global = full;
   const present = new Set([...found.paths, ...found.auxiliary]);
 
   // Parse workers may finish out of order, but the single SQLite writer must
