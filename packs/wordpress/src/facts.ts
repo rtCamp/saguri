@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { GraphDb } from '@saguri/core';
 import { Facts, literal, type Call, type Literal } from '../../support/src/facts.ts';
 import { classesOf, lateBoundStrings, localAssignment, localString, loopRowsOf, methodReturnsString, nearestMethod } from '../../support/src/php-source.ts';
@@ -196,15 +196,21 @@ function sqlText(code: string, owner: string, root: string, facts: Facts, depth 
     return value === null ? '?' : sqlText(value, owner, root, facts, depth + 1);
   };
   // A double-quoted string, a single-quoted one, a variable, a joining dot, or anything else.
-  return code.replace(/"((?:[^"\\]|\\.)*)"?|'((?:[^'\\]|\\.)*)'?|(\$\w+)(?:->(\w+))?|([\s.]+)|[^\s.]/gs, (whole, double, single, variable, property, join) =>
+  // `$wpdb->get_blog_prefix( $id )` is a prefix; any other method's result is unknown.
+  return code.replace(/\{\$wpdb->get_blog_prefix\([^()]*\)\}/g, '').replace(/\$wpdb->get_blog_prefix\([^()]*\)/g, "''").replace(/"((?:[^"\\]|\\.)*)"?|'((?:[^'\\]|\\.)*)'?|(\$\w+)(?:->(\w+)\b(?!\())?|([\s.]+)|[^\s.]/gs, (whole, double, single, variable, property, join) =>
     double?.replace(/\{?(\$\w+)(?:->(\w+))?\}?/g, fill) ?? single ?? (variable ? fill(whole, variable, property) : join ? '' : '?'));
 }
 
-/** The tables a statement names: the ones it changes are written, any other is read. */
+/**
+ * The tables a statement names: the ones it changes are written, any other is
+ * read. Unknown code after a name is the next clause, unless the name ends in
+ * `_` and so goes on: `'FROM items' . $where` names `items`, `'FROM acme_' . $name` nothing.
+ */
 function sqlTables(sql: string): { name: string; edge: string }[] {
   const deletes = /^delete$/i.test(/\b(?:SELECT|INSERT|REPLACE|UPDATE|DELETE)\b/i.exec(sql)?.[0] ?? '');
-  const tables = [...sql.matchAll(/(?:\b(FROM|JOIN|INTO|TRUNCATE|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)|^\s*UPDATE(?:\s+(?:LOW_PRIORITY|IGNORE))*)\s+`?(?!(?:IF|TABLE|LOW_PRIORITY|IGNORE)\b)(\w+)`?(?![\w.?])/gi)];
-  return tables.map(([, before = '', name], index) => ({ name: name!, edge: /^(?:FROM|JOIN)$/i.test(before) && !(index === 0 && deletes) ? 'reads' : 'writes' }));
+  const tables = [...sql.replace(/^\s*(?:#|--\s).*/gm, '').matchAll(/(?:\b(FROM|JOIN|INTO|TRUNCATE|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)|^\s*UPDATE(?:\s+(?:LOW_PRIORITY|IGNORE))*)\s+`?(?!(?:IF|TABLE|LOW_PRIORITY|IGNORE|STATUS|DUAL)\b)(\w+)`?(?![\w.]|(?<=_)\?)/gi)];
+  // `WITH recent AS ( SELECT ... )` names a result, not a table.
+  return tables.filter(([, , name]) => !new RegExp(`\\b${name}\\s+AS\\s*\\(`, 'i').test(sql)).map(([, before = '', name], index) => ({ name: name!, edge: /^(?:FROM|JOIN)$/i.test(before) && !(index === 0 && deletes) ? 'reads' : 'writes' }));
 }
 
 /** A route with regex groups (`/acme/v1/items/(?P<id>\d+)`), each group one path segment. */
@@ -407,7 +413,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
     if (call.name === 'add_command' && isWpCli(call.receiver) && !literal(call.args[0])) listedCommands(call, facts, root);
     if (ADMIN_PAGES[call.name] && call.receiver === null) adminPage(call, ADMIN_PAGES[call.name]!, facts, root);
     if (call.receiver === '$wpdb' || (call.name === 'dbDelta' && call.receiver === null)) {
-      const read = (arg: Literal | undefined) => literal(arg) ?? sqlText(String(arg?.raw ?? arg?.value ?? ''), call.owner, root, facts);
+      const read = (arg: Literal | undefined) => literal(arg) ?? sqlText(String(arg?.raw ?? arg?.value ?? '?'), call.owner, root, facts);
       let text = read(call.args[0]);
       if (call.name === 'prepare') {
         // Each placeholder takes the next argument, and `%i` is the one for a table name.
@@ -423,7 +429,8 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       for(const name of Object.keys(headers??{}))facts.edge(call.owner,facts.entity('header',name),'writes',1,site);
       const url = literal(call.args[0]); if(url) { try { const host=new URL(url).host; facts.edge(call.owner,facts.entity('api_host',host),'calls_api',1,site); } catch {} }
     }
-    if (call.name === 'header') { const value=literal(call.args[0]); if(value) facts.edge(call.owner,facts.entity('header',value.split(':')[0]!),'writes',1,site); }
+    if (call.name === 'header') { // `header( 'Location: ' . $url )` is written up to its colon at least.
+      const value=literal(call.args[0]) ?? /^["']([\w-]+):/.exec(String(call.args[0]?.raw ?? call.args[0]?.value))?.[1]; if(value) facts.edge(call.owner,facts.entity('header',value.split(':')[0]!),'writes',1,site); }
     if (call.name === 'register_rest_route') {
       // One route, one entity: the namespace and path joined, with every
       // callback and permission callback of every option set linked to it.
@@ -497,7 +504,8 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
   }
   runAssetAliases(facts,root);
   for(const file of facts.files('*theme.json')){try{facts.entity('theme_config',file.path,null,JSON.parse(readFileSync(join(root,file.path),'utf8')));}catch{facts.notes.push(`${file.path}: invalid JSON`);}}
-  for(const file of facts.files('*.php')){const name=file.path.split('/').at(-1)!;if(/^(?:index|single|archive|page|home|front-page|search|404|category|taxonomy|author|date)(?:-[\w-]+)?\.php$/.test(name))facts.entity('template',name,null,{path:file.path,condition:'runtime query and active theme'});}
+  // WordPress looks for these in a theme's own folder, beside its style.css, and plugins ship overridable ones in templates/.
+  for(const file of facts.files('*.php')){const name=file.path.split('/').at(-1)!;const folder=dirname(file.path);if((basename(folder)==='templates'||existsSync(join(root,folder,'style.css')))&&/^(?:index|single|archive|page|home|front-page|search|404|category|taxonomy|author|date)(?:-[\w-]+)?\.php$/.test(name))facts.entity('template',name,null,{path:file.path,condition:'runtime query and active theme'});}
   for(const row of db.db.prepare("SELECT DISTINCT b.source_module FROM bindings b WHERE b.source_module LIKE '@wordpress/%'").all() as {source_module:string}[])facts.entity('script',`wp-${row.source_module.slice('@wordpress/'.length)}`);
   const inventory = runWordPressInventory(db,root);
   return {entities:facts.entities+inventory.entities,edges:facts.edges+inventory.edges,notes:[...facts.notes,...inventory.notes]};

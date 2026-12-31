@@ -648,7 +648,8 @@ function handleEntity(
   result: HookPassResult,
 ): void {
   const nameArg = args[spec.nameArg];
-  if (!nameArg || nameArg.kind !== 'string') {
+  // A base class often declares the name as '' for its children to fill in.
+  if (!nameArg || nameArg.kind !== 'string' || !nameArg.value) {
     if (nameArg) result.notes.push(`${row.path}:${row.line} ${row.name}: name is not a literal`);
     return;
   }
