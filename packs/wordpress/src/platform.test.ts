@@ -48,6 +48,27 @@ describe('WordPress core catalog', () => {
     for (const marker of wordpressCore.markers) expect(declarations.get(marker)).toBe('function');
   });
 
+  test('a call on a WordPress global never reaches a class of the repository that shares the method name', async () => {
+    for (const type of Object.values(wordpressCore.globals!)) expect(wordpressCore.declarations().get(type)).toBe('class');
+    const { db } = await build({
+      'forms.php': `<?php class Forms_Db { public function get_var( $sql ) {} }`,
+      // Assigned from a value nothing here can read, as many plugins do.
+      'cron.php': `<?php add_action( 'init', 'cron' ); function cron() { global $wpdb; $wpdb = make(); }`,
+      'plugin.php': `<?php function total() { global $wpdb; return $wpdb->get_var( 'x' ); } $GLOBALS['wpdb']->get_var( 'y' );`,
+    });
+    const calls = db.db.query<{ target: string | null; type: string | null }, []>(
+      `SELECT resolved_symbol target, json_extract(meta, '$.external') type FROM refs WHERE name = 'get_var' AND role = 'call'`).all();
+    expect(calls).toEqual([{ target: null, type: 'wpdb' }, { target: null, type: 'wpdb' }]);
+  });
+
+  test('a repository that says what it puts in a WordPress global is believed', async () => {
+    const { db } = await build({
+      'db.php': `<?php add_action( 'init', 'x' ); class Fast_Db { public function get_var( $sql ) {} } $wpdb = new Fast_Db();`,
+      'plugin.php': `<?php function total() { global $wpdb; return $wpdb->get_var( 'x' ); }`,
+    });
+    expect(callees(db, lookup(db, 'total')!).items.map((item) => item.qname)).toEqual(['Fast_Db::get_var']);
+  });
+
   test('a plugin indexed without WordPress ends at core leaves, not blind spots', async () => {
     const { db, registry } = await build({
       'my-plugin.php': `<?php

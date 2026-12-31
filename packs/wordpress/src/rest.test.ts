@@ -49,6 +49,15 @@ const requested = (db: GraphDb) =>
   (db.db.prepare(`SELECT a.name || ' > ' || b.name AS link FROM edges e JOIN symbols a ON a.id = e.src JOIN symbols b ON b.id = e.dst
      WHERE e.type = 'wordpress:calls_route' ORDER BY link`).all() as { link: string }[]).map((row) => row.link);
 
+test('a hook handler on a variable is the method of the class it holds, not of another with that name', async () => {
+  const { db } = await build({
+    'log.php': `<?php class Log { public function start() {} }`,
+    'job.php': `<?php class Job { public function start() {} }`,
+    'boot.php': `<?php function boot() { $job = new Job(); add_action( 'init', [ $job, 'start' ] ); }`,
+  });
+  expect(resolveHook(db, 'init')[0]!.handlers.map((handler) => [handler.qname, handler.confidence])).toEqual([['Job::start', 0.85]]);
+});
+
 describe('naming a method or class without calling it', () => {
   const users = (db: GraphDb, name: string) => callers(db, lookup(db, name)!).items.map((item) => `${item.qname} ${item.type}`);
 

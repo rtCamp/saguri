@@ -157,6 +157,8 @@ export interface PlatformDeclarations {
   readonly markers: readonly string[];
   /** Name -> kind (`function`, `class`, `interface`, `trait`), loaded lazily. */
   readonly declarations: () => ReadonlyMap<string, string>;
+  /** Global variables the platform sets -> the class each one holds. */
+  readonly globals?: Readonly<Record<string, string>>;
 }
 
 /** Edge type from a symbol to a platform leaf. */
@@ -265,7 +267,7 @@ export function resolve(options: ResolveOptions): ResolveReport {
     resolveBindings(raw);
 
     progress('globals');
-    typeGlobals(raw);
+    typeGlobals(raw, platforms);
     // Inferred types live here, never in the bindings table: an inference is
     // this run's derivation, and writing it back would make the next run start
     // from a different index than a fresh one -- which is exactly the
@@ -866,8 +868,11 @@ const NAME_FALLBACK_ALLOWED = `(
  * packs list each file's global writes (any right-hand side) on its file
  * symbol. A global with no row is never assigned here, and is left to the
  * runtime by markUntypedGlobalReceivers.
+ *
+ * A global the platform sets, like WordPress's `$wpdb`, holds the platform's
+ * class unless the repository states another one.
  */
-function typeGlobals(raw: Raw): void {
+function typeGlobals(raw: Raw, platforms: readonly PlatformDeclarations[]): void {
   raw.exec(`DROP TABLE IF EXISTS _globaltype`);
   raw.exec(`
     CREATE TEMP TABLE _globaltype AS
@@ -904,6 +909,16 @@ function typeGlobals(raw: Raw): void {
   raw.exec(`ALTER TABLE _globaltype ADD COLUMN type TEXT`);
   raw.exec(`UPDATE _globaltype SET type = (SELECT qname FROM symbols WHERE id = _globaltype.sym) WHERE sym IS NOT NULL`);
   raw.exec(`CREATE INDEX _globaltype_name ON _globaltype(name, grp, home)`);
+  for (const platform of platforms) {
+    for (const [name, type] of Object.entries(platform.globals ?? {})) {
+      raw.prepare(`DELETE FROM _globaltype WHERE name = ? AND home IS NULL AND sym IS NULL`).run(name);
+      raw.prepare(`
+        INSERT INTO _globaltype (grp, name, type)
+        SELECT l.grp, ?, ? FROM _langgroup l
+         WHERE l.lang = ? AND NOT EXISTS (SELECT 1 FROM _globaltype g WHERE g.name = ? AND g.grp = l.grp AND g.home IS NULL)
+      `).run(name, type, platform.language, name);
+    }
+  }
 }
 
 function resolveBindings(raw: Raw): void {
@@ -1019,7 +1034,7 @@ function buildReceivers(raw: Raw): void {
       JOIN _filegrp fg ON fg.file_id = bs.file_id
       JOIN _globaltype g ON g.name = b.local_name AND g.grp = fg.grp
                         AND g.home IS (CASE WHEN fg.is_module = 1 THEN fg.file_id END)
-     WHERE b.kind = 'global' AND b.target_qname IS NULL AND g.sym IS NOT NULL
+     WHERE b.kind = 'global' AND b.target_qname IS NULL AND g.type IS NOT NULL
      UNION ALL
     SELECT scope_id, local_name, target_qname, target_symbol, 1 AS inferred, 'inferred' FROM _inferred
   `);
