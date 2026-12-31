@@ -23,8 +23,26 @@ const RULES: Record<string, [string, number, string]> = {
   wp_register_script:['script',0,'registers'], wp_enqueue_script:['script',0,'enqueues'], wp_register_style:['style',0,'registers'], wp_enqueue_style:['style',0,'enqueues'],
   add_command:['cli_command',0,'registers'], registerBlockType:['block',0,'registers'], serialize_block:['api',-1,'calls_api'],
 };
-/** The names in RULES that are called on an object. The rest are functions, so `$plugin->get_option()` is not WordPress's. */
-const METHODS = ['add_cap', 'remove_cap', 'add_command', 'registerBlockType'];
+/**
+ * The names in RULES that also count as methods. The rest are functions, so
+ * `$plugin->get_option()` is not WordPress's. A plugin's own
+ * `current_user_can()` still names a WordPress capability.
+ */
+const METHODS = ['add_cap', 'remove_cap', 'add_command', 'registerBlockType', 'current_user_can'];
+
+/**
+ * Whether a call surely reaches a plugin's method that hands the name to the
+ * WordPress function it is called after: `function get_option( $name ) { return \get_option( $name ); }`.
+ */
+function passesName(call: Call, index: number, facts: Facts): boolean {
+  const inner = facts.db.db.prepare(`SELECT s.signature, w.meta FROM refs r JOIN symbols s ON s.id = r.resolved_symbol JOIN scopes c ON c.symbol_id = s.id
+    JOIN refs w ON w.scope_id = c.id AND w.name = r.name AND w.receiver IS NULL WHERE r.id = ? AND r.confidence >= 0.5`).all(call.id) as { signature: string | null; meta: string }[];
+  return inner.some(({ signature, meta }) => {
+    const parameter = signature?.match(/\$\w+/g)?.[index];
+    return !!parameter && JSON.parse(meta).args?.[index]?.value === parameter;
+  });
+}
+
 /**
  * Functions given a callback that WordPress runs later: the kind of thing
  * registered, the argument naming it, and the arguments holding a callback. A
@@ -347,7 +365,7 @@ export function runWordPressFacts(db: GraphDb, root: string = db.info.root) {
       continue;
     }
     const rule = RULES[call.name];
-    if (rule && (call.receiver === null || METHODS.includes(call.name))) {
+    if (rule && (call.receiver === null || METHODS.includes(call.name) || passesName(call, rule[1], facts))) {
       const [kind,index,edge] = rule;
       const name = index === -1 ? 'serialize_block' : literal(call.args[index]);
       if (name) {
