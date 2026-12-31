@@ -1043,6 +1043,18 @@ function pick($tool) {
 
 describe("what the repository says about its own layout", () => {
 
+  test('a method called on an imported instance reaches its class', async () => {
+    const { db } = await build({
+      'store.ts': `class Store { load() {} }\nexport const store = new Store();\nexport const other = make();`,
+      'index.ts': `export * from './store';`,
+      'app.ts': `import { store as s, other } from './index';\ns.load();\nother.load();`,
+      'near.ts': `class Near { load() {} }`,
+    });
+    const calls = db.db.query<{ line: number; qname: string }, []>(`SELECT r.line, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = r.file_id WHERE f.path = 'app.ts' AND r.role = 'call' AND r.confidence >= 0.5`).all();
+    expect(calls).toEqual([{ line: 2, qname: 'Store.load' }]);
+  });
+
   test('a tsconfig path alias is first-party, not a dependency', async () => {
     // `@/lib/util` names no directory in the index, so the file-tree test calls
     // it a dependency and takes the reference off the ladder -- losing a real
@@ -1290,6 +1302,42 @@ describe('an index built by an older build', () => {
     // A first index that was stopped halfway has files but no signature.
     db.db.run("DELETE FROM meta WHERE key = 'extractor_signature'");
     expect((await index({ root, db, registry })).parsed).toBe(1);
+  });
+});
+
+describe('Python modules, super() and local functions', () => {
+  test('a call reaches the file the import names, the parent class, or the function beside it', async () => {
+    const { db } = await build({
+      'app/__init__.py': `from app.core import ready\n`,
+      'app/core.py': `def ready(): pass\n`,
+      'app/api/__init__.py': ``,
+      'app/api/helpers.py': `def run(): pass\nclass Job: pass\n`,
+      'app/other.py': `def run(): pass\nclass Job: pass\ndef ready(): pass\n`,
+      'app/main.py': `import app
+import app.api.helpers
+from app.api import helpers
+from .api import helpers as h
+class Base:
+    def save(self): pass
+class Doc(Base):
+    def save(self):
+        super().save()
+        def later(): pass
+        later()
+def go():
+    helpers.run()
+    h.Job()
+    app.api.helpers.run()
+    app.ready()
+def shadowed(helpers):
+    helpers.run()
+`,
+    });
+    const calls = db.db.query<{ line: number; qname: string; path: string }, []>(`SELECT r.line, s.qname, f.path FROM refs r
+      JOIN symbols s ON s.id = r.resolved_symbol JOIN files f ON f.id = s.file_id WHERE r.confidence >= 0.5 AND r.role IN ('call', 'new') ORDER BY r.line`).all();
+    expect(calls.map((c) => `${c.line} ${c.path} ${c.qname}`)).toEqual([
+      '9 app/main.py Base.save', '11 app/main.py Doc.later', '13 app/api/helpers.py run', '14 app/api/helpers.py Job',
+      '15 app/api/helpers.py run', '16 app/core.py ready']);
   });
 });
 
