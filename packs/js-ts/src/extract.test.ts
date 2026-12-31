@@ -150,6 +150,11 @@ function loose() { return arguments.length; }
     expect(arity('loose')).toEqual({ min: 0, max: null });
   });
 
+  test('an awaited generic call keeps its arguments', () => {
+    const r = ts(`async function run() { const x = await call<string>('app.fn'); await api.call<string>('app.other'); }`);
+    expect(r.refs.filter((x) => x.name === 'call').map((x) => x.meta?.args)).toEqual([[{ kind: 'string', value: 'app.fn' }], [{ kind: 'string', value: 'app.other' }]]);
+  });
+
   test('a comment between arguments is not one of them', () => {
     const r = js(`load(\n  // the saved report\n  'report', /* limit */ 5\n);`);
     const call = r.refs.find((x) => x.name === 'load');

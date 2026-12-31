@@ -1090,6 +1090,21 @@ define(function () { function Adapter() {} return Adapter; });`,
       { line: 10, name: 'onClose', qname: 'Props.onClose' }, { line: 11, name: 'Adapter', qname: 'Adapter' }]);
   });
 
+  test('an awaited generic call is a call, and a method never reaches the variable it fills', async () => {
+    const { db } = await build({
+      'app.ts': `async function get<T>(url: string): Promise<T> {}
+class Api { async send<T>(url: string): Promise<T> {} }
+export async function run(api: Api, text: string) {
+  const match = text.match(/x/);
+  await get<string>('/a');
+  await api.send<string[]>('/b');
+}`,
+    });
+    const calls = db.db.query<{ line: number; name: string; qname: string | null }, []>(`SELECT r.line, r.name, s.qname FROM refs r
+      LEFT JOIN symbols s ON s.id = r.resolved_symbol AND r.confidence >= 0.5 WHERE r.role = 'call' ORDER BY r.line`).all();
+    expect(calls).toEqual([{ line: 4, name: 'match', qname: null }, { line: 5, name: 'get', qname: 'get' }, { line: 6, name: 'send', qname: 'Api.send' }]);
+  });
+
   test('an alias written only in a Vite config names its folder', async () => {
     const { db } = await build({
       'web/vite.config.js': `export default { resolve: { alias: {
@@ -1592,6 +1607,18 @@ class Formatter extends Base { function run() { $this->open()->close(); } }`,
     expect(calls).toEqual([{ kind: 'method', n: 6 }]);
   });
 
+  test('this.render() is not the render of a class in another file', async () => {
+    const { db } = await build({
+      'select.js': `Select.prototype.open = function () { this.render(); this.close(); };`,
+      'edit.js': `class Edit { render() {} }`,
+      'box.js': `import { Base } from './base.js'; class Box extends Base { run() { this.close(); } }`,
+      'base.js': `export class Base { close() {} }`,
+    });
+    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN files f ON f.id = r.file_id
+      JOIN symbols s ON s.id = r.resolved_symbol WHERE r.role = 'call' AND r.confidence >= 0.5`).all();
+    expect(calls).toEqual([{ path: 'box.js', qname: 'Base.close' }]);
+  });
+
   test('PHP names match in any mix of cases, and JavaScript names do not', async () => {
     const { db } = await build({
       'field.php': `<?php class acf_field { function setUp() {} } function WC() {}`,
@@ -1838,6 +1865,23 @@ describe('an import names a file, not just a name', () => {
       .get();
     expect(call?.path).toBe('src/backend/base.ts');
     expect(call?.confidence).toBe(0.95);
+  });
+
+  test('a name taken out of what a function returned is the one in the file of that function', async () => {
+    const { db } = await build({
+      'users.js': `import { defineStore } from 'pinia';
+export const usersStore = defineStore('users', () => { function getUser() {} const load = () => {}; return { getUser, load }; });`,
+      'other.js': `export class Other { getUser() {} } export function capture() {}`,
+      'a.js': `import { usersStore } from './users.js';
+import { useTelemetry } from 'elsewhere';
+const { getUser, load: fetchAll } = usersStore();
+const { capture } = useTelemetry();
+function run() { getUser(); fetchAll(); capture(); }
+function hidden(getUser) { getUser(); }`,
+    });
+    const calls = db.db.query<{ line: number; name: string; qname: string }, []>(`SELECT r.line, r.name, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = r.file_id WHERE f.path = 'a.js' AND r.role = 'call' AND r.line > 4 ORDER BY r.off`).all();
+    expect(calls).toEqual([{ line: 5, name: 'getUser', qname: 'getUser' }, { line: 5, name: 'fetchAll', qname: 'load' }]);
   });
 
   test('the default value of a parameter calls the function it names', async () => {
