@@ -1,4 +1,4 @@
-import { glob, readFile } from 'node:fs/promises';
+import { glob, readdir, readFile } from 'node:fs/promises';
 /**
  * Path aliases, from the repository's own tsconfig.json or jsconfig.json.
  *
@@ -13,6 +13,7 @@ import { glob, readFile } from 'node:fs/promises';
  * `extends` is not followed: a base config outside the repository is not
  * something the index can see anyway.
  */
+import { posix } from 'node:path';
 import type { ModuleMapping } from '@saguri/registry';
 
 interface TsConfig {
@@ -40,9 +41,9 @@ const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.saguri|graphify-out|\.git|
  * specifier is first-party -- and would not be for picking which file it names,
  * which nothing here does yet.
  */
-async function configPaths(root: string): Promise<string[]> {
+async function configPaths(root: string, names: readonly string[]): Promise<string[]> {
   const found: string[] = [];
-  for (const name of CANDIDATES) {
+  for (const name of names) {
     const pattern = `**/${name}`;
     // Dot-directories are walked, because the indexer walks them: a config in
     // one governs files that are in the index.
@@ -57,7 +58,7 @@ async function configPaths(root: string): Promise<string[]> {
 export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> {
   const out: ModuleMapping[] = [];
 
-  for (const relative of await configPaths(root)) {
+  for (const relative of await configPaths(root, CANDIDATES)) {
     const directory = relative.includes('/') ? `${relative.slice(0, relative.lastIndexOf('/'))}/` : '';
 
     let parsed: TsConfig;
@@ -84,8 +85,42 @@ export async function tsconfigModuleMap(root: string): Promise<ModuleMapping[]> 
         });
       }
     }
+    // `baseUrl` lets `src/util` name a folder with no alias written for it.
+    if (parsed.compilerOptions?.baseUrl === undefined) continue;
+    for (const entry of await readdir(`${root}/${base}`, { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory() && !SKIP.test(entry.name)) out.push({ prefix: `${entry.name}/`, directory: `${base}${entry.name}/`, sourceRoot: directory });
+    }
   }
 
+  return out;
+}
+
+export const VITE_CONFIG = 'vite.config.{js,ts,mjs,mts}';
+
+/** `'@': path.resolve(__dirname, 'src')` and the other usual ways a Vite config writes an alias to a folder. */
+const VITE_ALIAS = new RegExp([
+  String.raw`(['"])(?<name>[^'"\n]+)\1\s*(?::|,\s*replacement\s*:)\s*(?:`,
+  String.raw`(?:path\.)?(?:resolve|join)\(\s*(?:__dirname|import\.meta\.dirname)\s*,\s*(['"])(?<resolved>[^'"\n]+)\3\s*,?\s*\)`,
+  String.raw`|fileURLToPath\(\s*new URL\(\s*(['"])(?<url>[^'"\n]+)\5\s*,\s*import\.meta\.url\s*\)\s*\)`,
+  '|`\\$\\{__dirname\\}/(?<template>[^`$\\n]+)`)',
+].join(''), 'g');
+
+/**
+ * Path aliases a Vite config declares. Many Vue apps write `@` only there, with
+ * no tsconfig beside it. The config is code, so it is read as text and an alias
+ * built any other way is left out.
+ */
+export async function viteModuleMap(root: string): Promise<ModuleMapping[]> {
+  const out: ModuleMapping[] = [];
+  for (const relative of await configPaths(root, [VITE_CONFIG])) {
+    const sourceRoot = relative.slice(0, relative.lastIndexOf('/') + 1);
+    for (const { groups } of (await readFile(`${root}/${relative}`, 'utf8')).matchAll(VITE_ALIAS)) {
+      const { name, resolved, url, template } = groups!;
+      const directory = posix.join(sourceRoot, (resolved ?? url ?? template)!, '/');
+      if (directory.startsWith('../')) continue;
+      out.push({ prefix: name!.endsWith('/') ? name! : `${name}/`, directory: directory === './' ? '' : directory, sourceRoot });
+    }
+  }
   return out;
 }
 

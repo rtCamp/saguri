@@ -50,7 +50,8 @@ export async function indexGraph(root:string,options:GraphIndexOptions={}) {
     const report=await index({root,db,registry,extractionStamp:stamp.extraction,full:options.full===true,parallel:options.parallel??true,...(options.provenanceRules?{provenanceRules:options.provenanceRules}:{})});phase('discover_parse_write');
     const changed=report.changedPaths.length>0;
     const needsResolve=changed || report.inventoryChanged || report.extractorsChanged || pipelineChanged || db.getMeta('resolved_at')===null;
-    const scoped=report.unchanged>0&&!report.extractorsChanged&&!pipelineChanged&&!options.full&&report.auxiliary===0;
+    const mapChanged=registry.packs().some((pack)=>pack.resolvers?.some((resolver)=>resolver.inputs?.some((pattern)=>report.changedPaths.some((path)=>matchesGlob(path,pattern)))));
+    const scoped=!mapChanged&&report.unchanged>0&&!report.extractorsChanged&&!pipelineChanged&&!options.full&&report.auxiliary===0;
     const resolution=!options.skipResolve && needsResolve?resolve({db,interop:registry.languageInterop(),globals:registry.runtimeGlobals(),builtins:registry.languageVocabulary(),platforms:registry.platforms(),moduleMap:await registry.moduleMap(root),...(scoped?{files:report.changedPaths,...(report.resolutionChanges?{changes:report.resolutionChanges}:{})}:{})}):null;phase('resolve');
     const passes:{id:string;[key:string]:unknown}[]=[];
     if(!options.skipPasses&&(needsResolve||report.auxiliary>0)){

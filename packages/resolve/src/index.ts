@@ -725,16 +725,16 @@ function followBarrels(raw: Raw): void {
         JOIN _modfile sm ON sm.rid = star.rowid
        WHERE r.depth < ${MAX_CHAIN_DEPTH}
     ), answers AS (
-      SELECT b.rowid AS rid, s.id AS sym
-        FROM bindings b JOIN reachable r ON r.rid = b.rowid
+      SELECT b.rid AS rid, s.id AS sym
+        FROM _modfile b JOIN reachable r ON r.rid = b.rid
         JOIN symbols s ON s.file_id = r.file_id
-                      AND s.name = COALESCE(b.target_qname, b.local_name)
+                      AND s.name = b.name AND ${IMPORTABLE}
       UNION ALL
-      SELECT b.rowid AS rid, named.target_symbol AS sym
-        FROM bindings b JOIN reachable r ON r.rid = b.rowid
+      SELECT b.rid AS rid, named.target_symbol AS sym
+        FROM _modfile b JOIN reachable r ON r.rid = b.rid
         JOIN scopes sc ON sc.file_id = r.file_id AND sc.kind = 'file'
         JOIN bindings named ON named.scope_id = sc.id
-                           AND named.local_name = COALESCE(b.target_qname, b.local_name)
+                           AND named.local_name = b.name
                            AND named.target_symbol IS NOT NULL
     )
     SELECT rid, MIN(sym) AS sym FROM answers GROUP BY rid HAVING count(DISTINCT sym) = 1
@@ -751,7 +751,7 @@ function followBarrels(raw: Raw): void {
         JOIN _modfile m  ON m.rid = b.rowid
         JOIN scopes bsc  ON bsc.file_id = m.file_id AND bsc.kind = 'file'
         JOIN bindings re ON re.scope_id = bsc.id
-                        AND re.local_name = COALESCE(b.target_qname, b.local_name)
+                        AND re.local_name = m.name
                         AND re.target_symbol IS NOT NULL
        WHERE b.target_symbol IS NULL
        GROUP BY b.rowid
@@ -767,7 +767,7 @@ function followBarrels(raw: Raw): void {
         JOIN bindings star ON star.scope_id = bsc.id AND star.local_name LIKE '*%'
         JOIN _modfile sm  ON sm.rid = star.rowid
         JOIN symbols s    ON s.file_id = sm.file_id
-                         AND s.name = COALESCE(b.target_qname, b.local_name)
+                         AND s.name = m.name AND ${IMPORTABLE}
        WHERE b.target_symbol IS NULL
        GROUP BY b.rowid
     `);
@@ -783,7 +783,7 @@ function followBarrels(raw: Raw): void {
         JOIN _modfile sm   ON sm.rid = star.rowid
         JOIN scopes ssc    ON ssc.file_id = sm.file_id AND ssc.kind = 'file'
         JOIN bindings re   ON re.scope_id = ssc.id
-                          AND re.local_name = COALESCE(b.target_qname, b.local_name)
+                          AND re.local_name = m.name
                           AND re.target_symbol IS NOT NULL
        WHERE b.target_symbol IS NULL
        GROUP BY b.rowid
@@ -803,26 +803,32 @@ function followBarrels(raw: Raw): void {
  */
 function resolveImportedFiles(raw: Raw, locate: SpecifierResolver): void {
   raw.exec(`DROP TABLE IF EXISTS _modfile`);
-  raw.exec(`CREATE TEMP TABLE _modfile (rid INTEGER PRIMARY KEY, file_id INTEGER NOT NULL)`);
+  raw.exec(`CREATE TEMP TABLE _modfile (rid INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, name TEXT NOT NULL)`);
 
   const rows = raw
     .prepare(
-      `SELECT b.rowid AS rid, b.source_module AS module, f.path AS path
+      `SELECT b.rowid AS rid, b.source_module AS module, f.path AS path, b.local_name AS local, COALESCE(b.target_qname, b.local_name) AS name
          FROM bindings b
          JOIN scopes sc ON sc.id = b.scope_id
          JOIN files f   ON f.id = sc.file_id
         -- A PHP use names a namespace, which is no file even where a folder of that name holds an index.php.
         WHERE b.kind = 'import' AND b.source_module IS NOT NULL AND b.target_symbol IS NULL`,
     )
-    .all() as { rid: number; module: string; path: string }[];
+    .all() as { rid: number; module: string; path: string; local: string; name: string }[];
 
   const fileId = raw.prepare(`SELECT id FROM files WHERE path = ?`);
-  const insert = raw.prepare(`INSERT OR IGNORE INTO _modfile (rid, file_id) VALUES (?, ?)`);
+  // `export { openBlock as o }` is stored as `=o`: what the file calls `o` itself is something else.
+  // `export { default } from './edit'` keeps the name, for the next file to answer.
+  const exported = raw.prepare(`SELECT iif(b.local_name = 'default', 'default', b.target_qname) AS name FROM scopes sc JOIN bindings b ON b.scope_id = sc.id
+                                 WHERE sc.file_id = ?1 AND sc.kind = 'file' AND b.local_name IN ('=' || ?2, iif(?2 = 'default', 'default', NULL))`);
+  const insert = raw.prepare(`INSERT OR IGNORE INTO _modfile (rid, file_id, name) VALUES (?, ?, ?)`);
   for (const row of rows) {
     const target = locate(row.module, row.path);
     if (target === null || target === row.path) continue;
     const id = fileId.get(target) as { id: number } | null;
-    if (id) insert.run(row.rid, id.id);
+    if (!id) continue;
+    const own = (exported.get(id.id, row.name) as { name: string } | undefined)?.name;
+    insert.run(row.rid, id.id, own ?? (row.name === 'default' ? row.local : row.name));
   }
 }
 
@@ -848,6 +854,9 @@ const IN_REPO_BINDING = `(
   OR b.target_qname LIKE '%\\%' OR b.target_qname LIKE '%.%' OR b.target_qname LIKE '%/%'
 )`;
 
+/** An import names what a module declares at its top, never a member of a class or something inside a function. */
+const IMPORTABLE = `s.qname NOT LIKE '%.%' AND s.qname NOT LIKE '%::%' AND s.scope_id NOT IN (SELECT id FROM scopes WHERE kind = 'function')`;
+
 /**
  * Whether a binding may fall through to matching its name across the repository.
  *
@@ -860,11 +869,12 @@ const IN_REPO_BINDING = `(
  *
  * The same holds for any relative specifier, resolved or not: `./config.js`
  * names one file, and if it is not in the index that is a gap to report rather
- * than a name to guess at.
+ * than a name to guess at. And `default` is every module's own, so it says
+ * nothing without its file.
  */
 const NAME_FALLBACK_ALLOWED = `(
   b.source_module IS NULL
-  OR (b.source_module NOT LIKE '.%' AND b.rowid NOT IN (SELECT rid FROM _modfile))
+  OR (b.source_module NOT LIKE '.%' AND b.target_qname IS NOT 'default' AND b.rowid NOT IN (SELECT rid FROM _modfile))
 )`;
 
 /**
@@ -970,7 +980,7 @@ function resolveBindingRound(raw: Raw): void {
       FROM bindings b
       JOIN _modfile m ON m.rid = b.rowid
       JOIN symbols s  ON s.file_id = m.file_id
-                     AND s.name = COALESCE(b.target_qname, b.local_name)
+                     AND s.name = m.name AND ${IMPORTABLE}
      WHERE b.target_symbol IS NULL
      GROUP BY b.rowid
   `);
@@ -1221,14 +1231,14 @@ function resolveModuleMembers(raw: Raw, locate: SpecifierResolver): void {
       FROM (SELECT DISTINCT scope_id, receiver, substr(receiver, 1, instr(receiver || '.', '.') - 1) AS head FROM _receiver_chain) c
       CROSS JOIN bindings b ON b.scope_id = c.scope_id AND b.local_name = c.head
       JOIN scopes sc ON sc.id = b.scope_id
-      JOIN files f   ON f.id = sc.file_id AND f.lang = 'python'
+      JOIN files f   ON f.id = sc.file_id AND (f.lang = 'python' OR b.target_qname IS NULL)
      WHERE b.kind = 'import' AND b.source_module IS NOT NULL AND b.target_symbol IS NULL
-  `).all() as { scope: number; receiver: string; name: string; target: string; module: string; path: string }[];
+  `).all() as { scope: number; receiver: string; name: string; target: string | null; module: string; path: string }[];
   const fileId = raw.prepare(`SELECT id FROM files WHERE path = ?`);
   const insert = raw.prepare(`INSERT OR IGNORE INTO _module_name VALUES (?, ?, ?)`);
   for (const row of rows) {
     // The receiver spells the rest of the path: `import a.b` binds `a` alone.
-    const from = row.target === row.module ? row.target : `${row.module}${row.module.endsWith('.') ? '' : '.'}${row.target}`;
+    const from = row.target === row.module || row.target === null ? row.module : `${row.module}${row.module.endsWith('.') ? '' : '.'}${row.target}`;
     const path = locate(`${from}${row.receiver.slice(row.name.length)}`, row.path);
     const file = path === null ? null : fileId.get(path) as { id: number } | null;
     if (file) insert.run(row.scope, row.receiver, file.id);
@@ -1920,7 +1930,8 @@ function resolveByName(raw: Raw, progress: (phase: string) => void): void {
  *
  * The test is the file tree: a specifier whose leading segment matches a
  * top-level directory or module in the index is first-party, whatever syntax
- * imported it.
+ * imported it. Except in JavaScript, where `storybook/test` is always a package,
+ * even in a repository with a `storybook/test` folder.
  */
 function buildExternalModules(
   raw: Raw,
@@ -1953,13 +1964,14 @@ function buildExternalModules(
   const insert = raw.prepare(`INSERT OR IGNORE INTO _extmod (module) VALUES (?)`);
 
   const modules = raw
-    .prepare(`SELECT DISTINCT source_module AS m FROM bindings WHERE source_module IS NOT NULL`)
-    .all() as { m: string }[];
-  for (const { m } of modules) {
+    .prepare(`SELECT b.source_module AS m, max(f.lang IN ('python', 'php')) AS by_path FROM bindings b JOIN scopes sc ON sc.id = b.scope_id
+      JOIN files f ON f.id = sc.file_id WHERE b.source_module IS NOT NULL GROUP BY b.source_module`)
+    .all() as { m: string; by_path: number }[];
+  for (const { m, by_path } of modules) {
     if (m.startsWith('.')) continue;
     const rewritten = mapped(m);
     if (rewritten !== null && (rewritten === '' || own.has(head(rewritten)))) continue;
-    if (own.has(head(m))) continue;
+    if (by_path && own.has(head(m))) continue;
     insert.run(m);
   }
 }
@@ -2026,6 +2038,8 @@ function specifierResolver(
       if (found) return found;
     }
 
+    // Only Python reads a bare name as a path.
+    if (!/\.pyi?$/.test(from)) return null;
     return hit(module.replace(/\./g, '/').replace(/\\/g, '/'));
   };
 }

@@ -183,7 +183,7 @@ function visitImport(node: Node, ctx: Context): void {
   for (const child of clause.namedChildren) {
     if (child.type === 'identifier') {
       // Default import: `import Foo from './foo'`.
-      ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: child.text, kind: 'import', ...from });
+      ctx.bindings.push({ scopeLocalId: scope, localName: child.text, targetQname: 'default', kind: 'import', ...from });
     } else if (child.type === 'namespace_import') {
       const alias = child.namedChildren.find((c) => c.type === 'identifier');
       if (alias) ctx.bindings.push({ scopeLocalId: scope, localName: alias.text, targetQname: null, kind: 'import', ...from });
@@ -225,11 +225,18 @@ function visitReexport(node: Node, ctx: Context): void {
 
   const source = field(node, 'source');
   const specifier = source?.namedChildren.find((c) => c.type === 'string_fragment')?.text;
-  // `export const x = 1` has no source: a declaration, handled elsewhere.
-  if (!specifier) return;
+  if (node.children.some((c) => c.type === 'default')) {
+    const value = field(node, 'value');
+    const name = value ? (value.type === 'identifier' ? value.text : null) : fieldText(field(node, 'declaration') ?? node, 'name');
+    if (name) ctx.bindings.push({ scopeLocalId: scope, localName: '=default', targetQname: name, kind: 'alias' });
+    return;
+  }
 
-  const from = { sourceModule: specifier, kind: 'import' as const };
   const clause = node.namedChildren.find((c) => c.type === 'export_clause');
+  // `export const x = 1` has no source: a declaration, handled elsewhere.
+  if (!specifier && !clause) return;
+
+  const from = specifier ? { sourceModule: specifier, kind: 'import' as const } : { kind: 'alias' as const };
   if (!clause) {
     ctx.bindings.push({ scopeLocalId: scope, localName: `*${specifier}`, targetQname: null, ...from });
     return;
@@ -238,10 +245,11 @@ function visitReexport(node: Node, ctx: Context): void {
   for (const spec of clause.namedChildren) {
     if (spec.type !== 'export_specifier') continue;
     const [name, alias] = spec.namedChildren.filter((c) => c.type === 'identifier' || c.type === 'string');
-    if (!name) continue;
+    if (!name || (!specifier && !alias)) continue;
     ctx.bindings.push({
       scopeLocalId: scope,
-      localName: (alias ?? name).text,
+      // `=` marks a name only other files see: here `o` may be another function.
+      localName: specifier ? (alias ?? name).text : `=${alias!.text}`,
       targetQname: name.text,
       ...from,
     });
@@ -486,7 +494,12 @@ function visitVariable(node: Node, ctx: Context, input: ExtractInput): void {
     ctx.assignTo = { off: value.startIndex, name };
   }
   const stated = annotatedType(node) ?? newlyCreatedType(value);
-  if (stated && ctx.scope !== null) {
+  const pattern = field(node, 'name');
+  const module = requiredModule(value);
+  if (pattern && module && ctx.scope !== null) {
+    bindRequired(pattern, module, ctx.scope, ctx);
+  }
+  else if (stated && ctx.scope !== null) {
     ctx.bindings.push({ scopeLocalId: ctx.scope, localName: name, targetQname: stated, kind: 'assign' });
   }
 
@@ -598,6 +611,25 @@ function pushReturnTypeRef(node: Node, ctx: Context): void {
     col: pos.colStart,
     off: pos.offStart,
   });
+}
+
+/** The module in `require('./x')` or `await import('./x')`. */
+function requiredModule(value: Node | null): string | null {
+  const call = value?.type === 'await_expression' ? value.namedChildren[0] : value;
+  if (call?.type !== 'call_expression' || !/^(require|import)$/.test(field(call, 'function')?.text ?? '')) return null;
+  const [module] = field(call, 'arguments')?.namedChildren ?? [];
+  return module?.type === 'string' ? module.text.slice(1, -1) : null;
+}
+
+/** `const { run, stop: halt } = require('./x')` names what an import of the same file would. */
+function bindRequired(pattern: Node, sourceModule: string, scope: number, ctx: Context): void {
+  const bind = (localName: string, targetQname: string | null) => { ctx.bindings.push({ scopeLocalId: scope, localName, targetQname, sourceModule, kind: 'import' }); };
+  if (pattern.type === 'identifier') bind(pattern.text, null);
+  for (const part of pattern.namedChildren) {
+    const value = field(part, 'value');
+    if (part.type === 'shorthand_property_identifier_pattern') bind(part.text, part.text);
+    else if (part.type === 'pair_pattern' && value?.type === 'identifier') bind(value.text, fieldText(part, 'key'));
+  }
 }
 
 function bindParameters(node: Node, ctx: Context): void {

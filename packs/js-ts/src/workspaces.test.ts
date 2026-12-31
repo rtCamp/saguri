@@ -86,6 +86,11 @@ describe('workspace package resolution', () => {
     expect(find(map, '@acme/adw')?.sourceRoot).toBeUndefined();
   });
 
+  test('a package that points at its build is also looked up in src', async () => {
+    const map = await workspaceModuleMap(tree({ 'packages/data/package.json': { name: '@acme/data', main: 'build/index.cjs' } }));
+    expect(map.filter((m) => m.prefix === '@acme/data').map((m) => m.directory)).toEqual(['packages/data/build/index.cjs', 'packages/data/src/index.cjs']);
+  });
+
   test('a dependency inside node_modules is not this repository', async () => {
     const map = await workspaceModuleMap(
       tree({ 'node_modules/left-pad/package.json': { name: 'left-pad', main: './index.js' } }),
