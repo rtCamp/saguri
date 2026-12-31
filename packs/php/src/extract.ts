@@ -443,7 +443,8 @@ function visitTraitUse(node: Node, ctx: Context): void {
 }
 
 /**
- * The fully qualified class a class name means, when the file alone says so.
+ * The fully qualified class a class name means, when the file alone says so. A
+ * function name with a `\` in it follows the same rules.
  *
  * Fully qualified (`\Foo\Bar`) as written; a prefix that is an imported name
  * expands through the import; otherwise, inside a namespace, relative to that
@@ -462,6 +463,11 @@ function qualifiedClassName(ctx: Context, text: string): string | null {
   return qualify(ctx.namespace, text);
 }
 
+/** The same, and a name with a `\` in it is always complete enough to keep. */
+function writtenClass(ctx: Context, text: string): string | null {
+  return qualifiedClassName(ctx, text) ?? (text.includes('\\') ? normaliseQualified(text) : null);
+}
+
 /**
  * A class named as a parent, an interface, or a trait.
  *
@@ -478,7 +484,7 @@ function qualifiedClassName(ctx: Context, text: string): string | null {
 function pushTypeRef(ctx: Context, node: Node, role: 'extends' | 'implements'): void {
   const pos = positionOf(node);
   const text = node.text;
-  const qualified = qualifiedClassName(ctx, text);
+  const qualified = writtenClass(ctx, text);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: text.split('\\').pop()!,
@@ -1146,6 +1152,7 @@ function pushReturnTypeRef(ctx: Context, node: Node): void {
   // Builtins carry no graph value.
   if (/^(void|int|string|bool|float|array|mixed|never|null|callable|iterable|object|static|self|false|true)$/i.test(text)) return;
   const pos = positionOf(node);
+  const qualified = writtenClass(ctx, text);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: text.split('\\').pop()!,
@@ -1154,7 +1161,7 @@ function pushReturnTypeRef(ctx: Context, node: Node): void {
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...(node.text.startsWith('\\') ? { qualified: normaliseQualified(text) } : {}),
+    ...(qualified ? { qualified } : {}),
   });
 }
 
@@ -1164,19 +1171,19 @@ function docParamTypes(doc: string | undefined): Map<string, string> {
   if (!doc) return out;
   for (const match of doc.matchAll(/@param\s+([^\s*]+)\s+(\$[A-Za-z_][\w]*)/g)) {
     const type = singleNominalType(match[1]!);
-    if (type) out.set(match[2]!, type);
+    if (type) out.set(match[2]!, normaliseQualified(type));
   }
   return out;
 }
 
-/** One nominal type, or null for a union, a nullable pair, or a builtin. */
+/** One nominal type as written, or null for a union, a nullable pair, or a builtin. */
 function singleNominalType(written: string): string | null {
   const arms = written.replace(/\[\]$/, '').split('|').filter((a) => a.toLowerCase() !== 'null');
   if (arms.length !== 1) return null;
   const type = stripNullable(arms[0]!);
   if (!type || !/^[\\\w]+$/.test(type) || NON_NOMINAL_TYPES.has(type.toLowerCase())) return null;
   if (/^(self|static|parent|mixed|object|callable|resource|iterable|array)$/i.test(type)) return null;
-  return normaliseQualified(type);
+  return type;
 }
 
 /**
@@ -1196,6 +1203,7 @@ function pushDocReturnTypeRef(ctx: Context, doc: string | undefined, node: Node)
   if (!written) return;
 
   const pos = positionOf(node);
+  const qualified = writtenClass(ctx, written);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: written.split('\\').pop()!,
@@ -1204,7 +1212,7 @@ function pushDocReturnTypeRef(ctx: Context, doc: string | undefined, node: Node)
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...(written.startsWith('\\') ? { qualified: normaliseQualified(written) } : {}),
+    ...(qualified ? { qualified } : {}),
     meta: { fromDoc: true },
   });
 }
@@ -1305,7 +1313,7 @@ function visitFunctionCall(node: Node, ctx: Context): void {
     line: pos.lineStart,
     col: pos.colStart,
     off: pos.offStart,
-    ...(raw.includes('\\') ? { qualified: normaliseQualified(raw) } : {}),
+    ...(raw.includes('\\') ? { qualified: qualifiedClassName(ctx, raw) ?? normaliseQualified(raw) } : {}),
     ...callMeta(node, ctx),
   });
 }
@@ -1348,7 +1356,9 @@ function visitMethodCall(node: Node, ctx: Context): void {
     return;
   }
 
-  const writtenReceiver = receiverText(receiverNode);
+  // `Util\Text::trim()` starts at an import or this namespace: spelled out in full.
+  const partial = receiverNode?.type === 'qualified_name' ? qualifiedClassName(ctx, receiverNode.text) : null;
+  const writtenReceiver = partial ? `\\${partial}` : receiverText(receiverNode);
   // A global read either way: `$GLOBALS['db']->query()` anywhere, and a plain
   // `$db->query()` at file or namespace level, where every variable is global.
   const globalReceiver = !writtenReceiver ? null
@@ -1430,7 +1440,7 @@ function visitObjectCreation(node: Node, ctx: Context): void {
   const pos = positionOf(target);
   const raw = target.text;
   // `new Own()` in `App` means `App\Own`, exactly as `extends Own` does.
-  const qualified = qualifiedClassName(ctx, raw) ?? (raw.includes('\\') ? normaliseQualified(raw) : null);
+  const qualified = writtenClass(ctx, raw);
   ctx.addRef({
     scopeLocalId: ctx.scope,
     name: raw.split('\\').pop()!,
@@ -1576,8 +1586,7 @@ function classListRefs(classes: Node[], ctx: Context, source: string, via?: numb
   if (ctx.scope === null) return;
   for (const target of classes) {
     const pos = positionOf(target);
-    const qualified = qualifiedClassName(ctx, target.text)
-      ?? (target.text.includes('\\') ? normaliseQualified(target.text) : null);
+    const qualified = writtenClass(ctx, target.text);
     ctx.addRef({
       scopeLocalId: ctx.scope,
       name: target.text.split('\\').pop()!,
@@ -1628,8 +1637,7 @@ function listingRefs(node: Node, ctx: Context): void {
   for (const [constant, classes] of ctx.classLists) {
     for (const target of classes) {
       const pos = positionOf(target);
-      const qualified = qualifiedClassName(ctx, target.text)
-        ?? (target.text.includes('\\') ? normaliseQualified(target.text) : null);
+      const qualified = writtenClass(ctx, target.text);
       ctx.addRef({
         scopeLocalId: ctx.scope,
         name: target.text.split('\\').pop()!,

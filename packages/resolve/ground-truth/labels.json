@@ -165,9 +165,9 @@
       "why": "two declarations of `label`; the no-argument stub cannot be what `label('Save')` calls"
     },
     {
-      "at": "php/src/Caller.php:15:collect",
-      "expect": null,
-      "why": "both declarations accept two arguments -- the stub declares none but reads func_get_args(), which PHP lets take any number -- so the count separates nothing and picking one would be a guess"
+      "at": "php/src/Caller.php:13:collect",
+      "expect": "App\\Real\\collect",
+      "why": "written in App\\Real, where PHP looks in that namespace and then the global one, never in App\\Stubs"
     },
     {
       "at": "js/widgets.js:6:measure",
