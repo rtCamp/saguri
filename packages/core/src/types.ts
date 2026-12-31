@@ -59,8 +59,10 @@ export type BindingKind =
   | 'use'
   | 'alias'
   | 'param'
-  /** A name for the class the code is written in: PHP's `self`, `parent`. */
+  /** A name for the class the code is written in: PHP's `self`. */
   | 'self'
+  /** A name for the class it extends: PHP's `parent`. */
+  | 'parent'
   /**
    * A name for the object's *runtime* class: `$this`, `static`, `this`, Python's
    * `self`. A method call on it can land in an override in any subclass.

@@ -1293,6 +1293,36 @@ describe('an index built by an older build', () => {
   });
 });
 
+describe('where an inherited member is found', () => {
+  test('a trait before the parent class, and an interface last', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+interface Has { public function settings(); public function name(); }
+trait Settings { public function settings() {} public function shared() {} }
+class Base { public function name() {} public function shared() {} }
+class Module extends Base implements Has { use Settings;
+  public function run() { $this->settings(); $this->name(); $this->shared(); }
+}`,
+    });
+    const called = db.db.query<{ qname: string }, []>(`SELECT s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'call' ORDER BY r.off`).all().map((row) => row.qname);
+    expect(called).toEqual(['Settings::settings', 'Base::name', 'Settings::shared']);
+  });
+
+  test('the parent class before a trait that only asks for the method', async () => {
+    const { db } = await build({
+      'a.php': `<?php
+trait Embed { abstract public function get( $key ); }
+class Model { public function get( $key ) {} }
+class Course extends Model { use Embed;
+  public function run() { $this->get( 'id' ); }
+}`,
+    });
+    expect(db.db.query<{ qname: string }, []>(`SELECT s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      WHERE r.role = 'call'`).all().map((row) => row.qname)).toEqual(['Model::get']);
+  });
+});
+
 describe('names the language defines', () => {
   test('a bare PHP name means the namespace it is written in or the global one', async () => {
     const { db } = await build({
@@ -1362,6 +1392,18 @@ function sheet() {}`,
     expect(refs.map((r) => `${r.name} ${r.kind}`).sort()).toEqual(['WP_Scripts class', 'WP_Scripts class', 'add method', 'wp_scripts function']);
   });
 
+  test('$this is the class in its own file, not another copy or a function of that name', async () => {
+    const { db } = await build({
+      'a.php': `<?php class Box { function open() {} }`,
+      'b.php': `<?php class Box { function open() {} function run() { $this->open(); } }`,
+      'c.php': `<?php function field() {} class field { function save() {} function run() { $this->save(); } }`,
+      'd.php': `<?php class Other { function save() {} }`,
+    });
+    const calls = db.db.query<{ path: string; qname: string }, []>(`SELECT f.path, s.qname FROM refs r JOIN symbols s ON s.id = r.resolved_symbol
+      JOIN files f ON f.id = s.file_id WHERE r.role = 'call' AND r.confidence = 0.9 ORDER BY r.file_id`).all();
+    expect(calls).toEqual([{ path: 'b.php', qname: 'Box::open' }, { path: 'c.php', qname: 'field::save' }]);
+  });
+
   test('a class shipped twice returns the copy in its own file', async () => {
     const copy = `<?php namespace Lib; class Query { public function where(): Query {} }`;
     const { db } = await build({ 'one/query.php': copy, 'two/query.php': copy });
@@ -1395,6 +1437,23 @@ function mine() { new RuntimeException(); }`,
       JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE s.qname = ?`).all(from).map((row) => row.qname);
     expect(targets('App\\run')).toEqual(['str_contains']);
     expect(targets('App\\mine')).toEqual(['Vendor\\RuntimeException']);
+});
+
+  test('parent:: reaches the parent class or nothing, never the method it is written in', async () => {
+    const { db } = await build({
+      'other.php': `<?php namespace Other; class Model { public function save() {} }`,
+      'a.php': `<?php namespace App;
+class Model { public function save() {} }
+class Post extends Model {
+  public function save() { parent::save(); }
+  public function load() { parent::load(); }
+}
+class Job extends \\Vendor\\Queue\\Job { public function run() { parent::run(); } }`,
+    });
+    const calls = db.db.query<{ src: string; dst: string }, []>(`SELECT s.qname src, d.qname dst FROM edges e
+      JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst WHERE e.type = 'calls'`).all();
+    expect(calls).toEqual([{ src: 'App\\Post::save', dst: 'App\\Model::save' }]);
+    expect(db.db.query(`SELECT count(*) c FROM refs WHERE role = 'call' AND confidence > 0`).get()).toEqual({ c: 1 });
   });
 
   test('a builtin is not answered with a candidate list', async () => {

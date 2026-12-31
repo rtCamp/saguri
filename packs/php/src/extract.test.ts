@@ -487,11 +487,12 @@ class Child extends Base {
   public function go() { return parent::go(); }
 }
 `);
-    // Recorded as the source spells it, like a parameter type: `extends Base`
-    // in a namespace may mean App\\Base or whatever a `use` above mapped it to,
-    // and resolving that is the binding pass's job, not the pack's.
+    // With no `use` above it, `extends Base` in a namespace is that namespace's.
     const parent = r.bindings.find((b) => b.localName === 'parent');
-    expect(parent?.targetQname).toBe('Base');
+    expect(parent?.targetQname).toBe('App\\Base');
+    // An imported one stays as written: the import's own binding answers it.
+    const imported = run(`<?php\nnamespace App;\nuse Lib\\Base;\nclass Child extends Base {}`);
+    expect(imported.bindings.find((b) => b.localName === 'parent')?.targetQname).toBe('Base');
 
     // No base class, no binding: `parent::` in a class that extends nothing is
     // a PHP error, and inventing a target for it would be worse than silence.
@@ -779,7 +780,7 @@ describe('receivers that dispatch on the runtime class', () => {
     expect(kind('$this')).toBe('this');
     expect(kind('static')).toBe('this');
     expect(kind('self')).toBe('self');
-    expect(kind('parent')).toBe('self');
+    expect(kind('parent')).toBe('parent');
   });
 });
 

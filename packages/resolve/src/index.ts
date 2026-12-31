@@ -993,7 +993,9 @@ function resolveBindingRound(raw: Raw): void {
         JOIN _filegrp sg ON sg.file_id=s.file_id
        WHERE s.qname = bindings.target_qname AND s.lang = bf.lang
          AND (s.file_id=bf.id OR (bg.is_module=0 AND sg.is_module=0))
-       ORDER BY s.id LIMIT 1
+       -- What $this or a typed variable holds is a class, never a function of
+       -- that name, and a class shipped twice is the copy in this file.
+       ORDER BY (bindings.kind NOT IN ('import','use') AND s.kind = 'function'), (s.file_id != bf.id), s.id LIMIT 1
     )
     WHERE target_symbol IS NULL AND target_qname IS NOT NULL
       AND scope_id IN (SELECT scope_id FROM _sc)
@@ -1285,6 +1287,8 @@ function resolveTypeNames(raw: Raw): void {
  *
  * Only parents this pass can have settled: a relink also sees the guesses an
  * earlier run left in files it does not revisit.
+ * `rank` orders where an inherited member is looked up: nearest first, a trait
+ * before the parent class, and an interface, which holds no code, after both.
  */
 function buildAncestors(raw: Raw): void {
   raw.exec(`DROP TABLE IF EXISTS _parent`);
@@ -1310,15 +1314,20 @@ function buildAncestors(raw: Raw): void {
         FROM up u JOIN _parent p ON p.child = u.ancestor
        WHERE u.depth < ${MAX_CHAIN_DEPTH}
     )
-    SELECT child, ancestor, MIN(depth) AS depth FROM up GROUP BY child, ancestor
+    SELECT child, ancestor, MIN(depth) AS depth,
+           MIN(depth) * 2 + CASE k.kind WHEN 'trait' THEN 0 WHEN 'interface' THEN ${MAX_CHAIN_DEPTH * 4} ELSE 1 END AS rank
+      FROM up JOIN symbols k ON k.id = ancestor GROUP BY child, ancestor
   `);
   raw.exec(`CREATE INDEX _anc_child ON _ancestors(child, depth)`);
 }
 
+/** `abstract function get();` only asks for a `get`, so one with code comes first. */
+const NO_CODE = `CASE WHEN (SELECT signature FROM symbols WHERE id = s.id) LIKE '%abstract %function%' THEN ${MAX_CHAIN_DEPTH * 2} ELSE 0 END`;
+
 /** A member missing from the receiver's own class, found on an ancestor. */
 function resolveInherited(raw: Raw, revisitWeak = false): void {
   applyPass(raw, `
-    SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.depth) AS d
+    SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
       FROM _recv v
       JOIN refs r       ON r.id = v.ref_id
                        AND (r.resolved_symbol IS NULL${revisitWeak ? ` OR r.confidence < 0.88` : ``})
@@ -1460,7 +1469,7 @@ function resolveStaticReceivers(raw: Raw): void {
   `, 0.87);
 
   applyPass(raw, `
-    SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.depth) AS d
+    SELECT v.ref_id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
       FROM _recvtype v
       JOIN refs r       ON r.id = v.ref_id AND r.resolved_symbol IS NULL
       JOIN _ancestors a ON a.child = v.sym
@@ -1510,7 +1519,7 @@ function resolveChainedReceivers(raw: Raw): void {
   `, 0.89);
 
   applyPass(raw, `
-    SELECT o.id AS ref_id, s.id AS sym, MIN(a.depth) AS d
+    SELECT o.id AS ref_id, s.id AS sym, MIN(a.rank + ${NO_CODE}) AS d
       FROM _call_shape c
       CROSS JOIN refs o ON o.id=c.ref_id
       CROSS JOIN refs i ON i.file_id=o.file_id AND i.off=c.receiver_off
@@ -2074,7 +2083,8 @@ function markTypedReceiverMisses(raw: Raw): number {
        -- on WordPress core, the largest group this pass touches. The ambiguous
        -- rung records the implementations as a candidate list, which is the
        -- honest answer to a call that genuinely has several.
-       AND NOT EXISTS (
+       -- A call on the parent class never reaches a descendant.
+       AND (v.kind = 'parent' OR NOT EXISTS (
          SELECT 1
            FROM _sym t
            JOIN _ancestors a ON a.ancestor = t.id
@@ -2082,7 +2092,7 @@ function markTypedReceiverMisses(raw: Raw): number {
            JOIN _sym m       ON m.scope_id = msc.id AND m.name = r.name
           WHERE t.klass = 'type'
             AND (t.id = v.target_symbol OR t.qname = v.target_qname OR t.name = v.target_qname)
-       )
+       ))
      GROUP BY r.id
   `);
   raw.exec(`CREATE UNIQUE INDEX _recv_typed_ref ON _recv_typed(ref_id)`);
@@ -2632,6 +2642,10 @@ function buildInitializerEdges(raw: Raw): void {
  * its subclasses implement), these are the only edges the call gets that name
  * a real target.
  *
+ * PHP's `$this->skin->after()`, on a property or parameter of a stated type, may
+ * run a subclass's method as well. A family of a dozen or more says too little to
+ * list, and an object made with `new` right there is exactly that class.
+ *
  * A call bound to a private method of its own class is left alone: a subclass
  * method of the same name is a different method, and the call never reaches it
  * -- unless the pack marked the call `lateBound`, looked up by name on the
@@ -2642,6 +2656,23 @@ function buildInitializerEdges(raw: Raw): void {
  * is raised to this tier and marked, since the hierarchy now vouches for it.
  */
 function buildOverrideEdges(raw: Raw): void {
+  raw.exec(`DROP TABLE IF EXISTS _family`);
+  raw.exec(`
+    CREATE TEMP TABLE _family AS
+    WITH called AS MATERIALIZED (
+      SELECT DISTINCT v.target_symbol AS type, r.name
+        FROM _recv v
+        JOIN refs r  ON r.id = v.ref_id AND r.role = 'call'
+        JOIN files f ON f.id = r.file_id AND f.lang = 'php'
+       WHERE v.kind IN ('param', 'field', 'inferred') AND v.target_symbol IS NOT NULL
+    )
+    SELECT c.type, c.name
+      FROM called c
+      JOIN _ancestors a ON a.ancestor = c.type
+      JOIN scopes sc    ON sc.symbol_id = a.child
+      JOIN _sym m       ON m.scope_id = sc.id AND m.name = c.name AND m.klass = 'method'
+     GROUP BY c.type, c.name HAVING count(*) < 12
+  `);
   raw.exec(`
     INSERT INTO edges (src, dst, type, confidence, weight, meta)
     SELECT o.symbol_id AS src, m.id AS dst, 'calls', ${OVERRIDE_DISPATCH_CONFIDENCE},
@@ -2652,7 +2683,8 @@ function buildOverrideEdges(raw: Raw): void {
       FROM refs r
       JOIN _target_files t ON r.file_id = t.file_id
       JOIN files f         ON f.id = r.file_id
-      JOIN _recv v         ON v.ref_id = r.id AND v.own_kind = 'this'
+      JOIN _recv v         ON v.ref_id = r.id AND (v.own_kind = 'this'
+                          OR v.kind IN ('param', 'field', 'inferred') AND (v.target_symbol, r.name) IN (SELECT type, name FROM _family))
       JOIN _ancestors a    ON a.ancestor = v.target_symbol
       JOIN scopes msc      ON msc.symbol_id = a.child
       JOIN _sym m          ON m.scope_id = msc.id AND m.name = r.name AND m.klass IN ('method', 'function')
@@ -2834,7 +2866,7 @@ function dropTemp(raw: Raw): void {
   const tables = [
     '_chain', '_sc', '_scope_owner', '_sym', '_want', '_cand',
     '_ambiguous', '_parent', '_ancestors', '_langgroup', '_filegrp', '_filens', '_extmod', '_target_files',
-    '_recv', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
+    '_recv', '_family', '_recv_typed', '_untyped_global', '_recvtype', '_arity', '_global', '_runtime', '_reexport', '_globaltype', '_rettype', '_flow', '_modfile', '_inferred', '_bind', '_builtin',
     '_changed_names', '_spelling',
     '_lookup_files', '_call_shape', '_static_candidates', '_receiver_chain', '_platform', '_platform_ref', '_platform_name', '_built', '_init', '_init_cand', '_late_list',
   ];
